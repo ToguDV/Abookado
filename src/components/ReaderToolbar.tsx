@@ -34,7 +34,7 @@ export function ReaderToolbar({
         <IconButton label="Previous page" size="sm" onClick={onPrev} disabled={page <= 1}>
           <ChevronLeft size={15} aria-hidden />
         </IconButton>
-        <span className="min-w-[62px] text-center font-mono text-[10px] tabular-nums text-ink-soft">
+        <span className="min-w-[62px] text-center font-mono text-caption tabular-nums text-ink-soft">
           {page} / {pages}
         </span>
         <IconButton label="Next page" size="sm" onClick={onNext} disabled={page >= pages}>
@@ -44,10 +44,10 @@ export function ReaderToolbar({
 
       <div className="flex items-center gap-0.5">
         <IconButton label="Smaller text" size="sm">
-          <span className="font-mono text-[9px] leading-none">A−</span>
+          <span className="font-mono text-eyebrow leading-none">A−</span>
         </IconButton>
         <IconButton label="Larger text" size="sm">
-          <span className="font-mono text-[11px] leading-none">A+</span>
+          <span className="font-mono text-meta leading-none">A+</span>
         </IconButton>
       </div>
 

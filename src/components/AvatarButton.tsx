@@ -15,11 +15,11 @@ export function AvatarButton({ name = 'Sofia Lund', className }: { name?: string
       title={name}
       className={cn(
         'inline-flex items-center gap-1 rounded-full p-0.5 pr-1.5 text-ink-soft',
-        'transition-colors duration-300 hover:bg-wash hover:text-ink',
+        'transition-colors duration-base hover:bg-wash hover:text-ink',
         className,
       )}
     >
-      <span className="grid h-8 w-8 place-items-center rounded-full bg-morning font-mono text-[11px] uppercase tracking-wide text-[#26301F] ring-1 ring-inset ring-axolotl/15">
+      <span className="grid h-8 w-8 place-items-center rounded-full bg-morning font-mono text-meta uppercase tracking-wide text-tint-ink ring-1 ring-inset ring-axolotl/15">
         {initials}
       </span>
       <ChevronRight size={14} aria-hidden />

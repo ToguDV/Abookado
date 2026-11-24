@@ -20,7 +20,7 @@ export function Specimen({
     <section id={id} className={cn('scroll-mt-28', className)}>
       <div className="flex h-full flex-col overflow-hidden rounded-[20px] bg-paper ring-1 ring-inset ring-line/80">
         <header className="flex items-center justify-between px-4 pb-2.5 pt-3.5">
-          <h3 className="font-mono text-[9px] uppercase tracking-[0.2em] text-ink-muted">{name}</h3>
+          <h3 className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">{name}</h3>
           <span aria-hidden className="h-1 w-1 rounded-full bg-morning/80" />
         </header>
         <div
@@ -54,10 +54,10 @@ export function Section({
     <section id={id} className="scroll-mt-28 pb-12">
       <header className="mb-5 flex items-baseline justify-between gap-4 border-t border-line pt-6">
         <div className="flex items-baseline gap-3">
-          <span className="font-mono text-[9px] tabular-nums text-ink-muted">{String(index).padStart(2, '0')}</span>
-          <h2 className="font-display text-[22px] tracking-[-0.02em] text-ink">{title}</h2>
+          <span className="font-mono text-eyebrow tabular-nums text-ink-muted">{String(index).padStart(2, '0')}</span>
+          <h2 className="font-display text-display tracking-tight text-ink">{title}</h2>
         </div>
-        <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted">{count}</span>
+        <span className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">{count}</span>
       </header>
       {children}
     </section>

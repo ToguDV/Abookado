@@ -59,7 +59,7 @@ export function Dropzone({
       }}
       className={cn(
         'group flex h-[176px] w-full cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border-2 border-dashed',
-        'transition-colors duration-300 ease-soft',
+        'transition-colors duration-base ease-soft',
         isDragging
           ? 'border-accent bg-jet/45 dark:bg-jet/[0.12]'
           : 'border-opal/70 bg-paper/60 hover:border-morning hover:bg-paper',
@@ -68,7 +68,7 @@ export function Dropzone({
     >
       <span
         className={cn(
-          'grid h-12 w-12 place-items-center rounded-full transition-all duration-300 ease-soft',
+          'grid h-12 w-12 place-items-center rounded-full transition-all duration-base ease-soft',
           isDragging
             ? 'scale-105 bg-accent text-on-accent'
             : 'bg-jet/50 text-accent dark:bg-jet/[0.16] group-hover:scale-105',

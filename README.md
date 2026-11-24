@@ -1,78 +1,134 @@
 # Library — component sheet
 
-Librería virtual (EPUB / PDF) como **lista de componentes aislados**, no como app montada.
-React 19 + TypeScript + Vite + Tailwind 3, con tema claro y oscuro.
+Virtual library (EPUB / PDF) as a **list of isolated components**, not a mounted app.
+React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
 
-## Arrancar
+## Getting started
 
 ```bash
 npm install
-npm run dev     # http://localhost:5173
-npm run build   # tsc --noEmit && vite build
+npm run dev           # http://localhost:5173
+npm run build         # check:tokens && tsc --noEmit && vite build
+npm run check:tokens  # token guard (runs as part of build)
 ```
 
-## Temas
+## Themes
 
-- `ThemeToggle` (sol / luna) vive en el header y también aparece como specimen en `Frame`.
-- El tema se aplica con la clase `dark` en `<html>`; los colores salen de variables CSS
-  declaradas en `src/index.css` (`:root` y `.dark`). Los componentes no llevan `dark:` salvo
-  en los tintes de superficies pequeñas (badges, buscador, navegación activa).
-- Persiste en `localStorage` (`library-theme`). Si no hay elección guardada, respeta
-  `prefers-color-scheme`. Un script inline en `index.html` fija el tema antes del primer
-  pintado, así no hay destello claro.
-- Las portadas y los lomos conservan su color de tapa en ambos temas: son "objetos", no
-  superficies de interfaz.
+- `ThemeToggle` (sun / moon) lives in the header and also shows up as a specimen in `Frame`.
+- The theme is applied with the `dark` class on `<html>`; colors come from CSS variables
+  declared in `src/index.css` (`:root` and `.dark`). Components carry no `dark:` except for
+  the tints of small surfaces (badges, search field, active navigation).
+- Persisted in `localStorage` (`library-theme`). With no stored choice it follows
+  `prefers-color-scheme`. An inline script in `index.html` sets the theme before the first
+  paint, so there is no light flash.
+- Covers and spines keep their jacket color in both themes: they are "objects", not
+  interface surfaces.
 
-| Token | Claro | Oscuro | Uso |
+| Token | Light | Dark | Usage |
 | --- | --- | --- | --- |
-| `canvas` | `#EDE9DE` | `#141A14` | Fondo de la página |
-| `paper` | `#FAF8F1` | `#1F261F` | Tarjetas y superficies |
-| `shell` | `#F4F1E7` | `#1A211A` | Paneles, controles, stage |
-| `page` | `#FAF8F1` | `#242C24` | Página del lector |
-| `ink` | `#2B3127` | `#EDE8DA` | Texto principal |
-| `ink-soft` | `#5C6653` | `#B9C0AF` | Texto secundario |
-| `ink-muted` | `#626A5B` | `#9AA390` | Rótulos y metadatos |
-| `line` | `#E1DAC9` | `#353D33` | Bordes y separadores |
-| `accent` | `#4F5D43` | `#BED2BA` | Acento, foco, botón primario |
-| `on-accent` | `#FAF8F1` | `#151B15` | Texto sobre `accent` |
-| `danger` | `#8A5344` | `#E3B7A6` | Errores, acciones destructivas |
-| `wash` | `#E6ECDC` | `#2A3329` | Hover de controles |
-| `plank` | `#D7CBB2` | `#423C2E` | Frente del estante |
-| `plank-top` | `#EBE4D3` | `#564F3C` | Canto superior del estante |
-| `scrim` | `#2B3127` | `#050805` | Velo del modal |
+| `canvas` | `#EDE9DE` | `#141A14` | Page background |
+| `paper` | `#FAF8F1` | `#1F261F` | Cards and surfaces |
+| `shell` | `#F4F1E7` | `#1A211A` | Panels, controls, stage |
+| `page` | `#FAF8F1` | `#242C24` | Reader page |
+| `ink` | `#2B3127` | `#EDE8DA` | Primary text |
+| `ink-soft` | `#5C6653` | `#B9C0AF` | Secondary text |
+| `ink-muted` | `#626A5B` | `#9AA390` | Labels and metadata |
+| `line` | `#E1DAC9` | `#353D33` | Borders and separators |
+| `accent` | `#4F5D43` | `#BED2BA` | Accent, focus, primary button |
+| `on-accent` | `#FAF8F1` | `#151B15` | Text over `accent` |
+| `danger` | `#8A5344` | `#E3B7A6` | Errors, destructive actions |
+| `wash` | `#E6ECDC` | `#2A3329` | Control hover |
+| `plank` | `#D7CBB2` | `#423C2E` | Shelf front |
+| `plank-top` | `#EBE4D3` | `#564F3C` | Shelf top edge |
+| `scrim` | `#2B3127` | `#050805` | Modal veil |
 
-## Paleta
+## Palette
 
-Los cinco colores del brief se mantienen exactos en portadas, lomos y acentos de marca.
+The five colors from the brief stay exact on covers, spines and brand accents. They live in
+`src/lib/palette.json`, the single source of truth imported by `tailwind.config.js`, `App.tsx`,
+`Wordmark` and `lib/books.ts`.
 
-| Nombre | HEX | Uso |
+| Name | HEX | Usage |
 | --- | --- | --- |
-| Axolotl | `#6A7A5A` | Acento, lomos, marca |
-| Morning Blue | `#8DAF9B` | Avatar, iconos suaves |
-| Jet Stream | `#BED2BA` | Acento en oscuro, campos, progreso |
-| Dark Vanilla | `#D7CBB2` | Estante, papel envejecido |
-| Opal | `#AAC4BC` | Bordes, pistas de progreso |
+| Axolotl | `#6A7A5A` | Accent, spines, brand |
+| Morning Blue | `#8DAF9B` | Avatar, soft icons |
+| Jet Stream | `#BED2BA` | Accent in dark, fields, progress |
+| Dark Vanilla | `#D7CBB2` | Shelf, aged paper |
+| Opal | `#AAC4BC` | Borders, progress tracks |
 
-En interfaz, el acento se profundiza a `#4F5D43` para cumplir contraste AA en claro, y sube a
-Jet Stream en oscuro.
+In the interface the accent deepens to `#4F5D43` to meet AA contrast in light mode, and rises to
+Jet Stream in dark mode.
 
-## Reglas visuales
+## Typography
 
-- Sin degradados. Profundidad con sombras suaves y planos de color.
-- Portadas generadas con la paleta (tipografía + un motivo lineal). Cero imágenes externas.
-- Icono primero. Texto solo cuando es imprescindible: títulos, nombres de archivo, estados.
-- Hover = elevación corta + sombra. Nada de animaciones largas ni rebotes.
-- Foco visible en todo, trampa de foco y `Esc` en el modal, `prefers-reduced-motion` respetado.
-- El estado seleccionado se rellena con `accent`, nunca se marca solo con color tenue.
+The whole scale lives in `tailwind.config.js` (`theme.fontSize`, `letterSpacing` and
+`lineHeight`). Components carry no `text-[9px]` or `tracking-[0.18em]`: they use the token.
+Tailwind's default ramp is disabled, so `text-xs` / `text-sm` / `text-base` do not exist.
 
-## Componentes
+**12px is the floor.** Nothing in the interface renders smaller: the old `micro` (6px),
+`tiny` (7px), `label` (8px) and `body-sm` (12.5px) steps were folded into `eyebrow` and
+`body`, and the fluid cover/page sizes carry a `clamp()` minimum of 12px.
 
-La hoja muestra 37 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` y `PreviewSheet` se ven
-dentro de otros componentes y también se pueden usar por separado. `Badge` es el distintivo
-genérico; `FileBadge` sigue siendo el de formatos de archivo. Las secciones 06–08
-(`Primitives`, `Inputs`, `Overlays`) son el kit genérico, sin dependencias del dominio de libros.
+| Token | Size | Line height | Usage |
+| --- | --- | --- | --- |
+| `text-eyebrow` | 12px | 1.35 | mono small-caps labels, badges, spine metadata, folio (the most used) |
+| `text-caption` | 12.5px | 1.3 | chips, `Kbd`, page counter, palette hex |
+| `text-meta` | 13px | 1.45 | secondary text, hints, tooltips, alert/dialog body |
+| `text-body` | 14px | 1.55 | controls, buttons, paragraphs, list options |
+| `text-title-sm` | 15px | 1.15 | compact preview, active spine |
+| `text-lead` | 16px | 1.5 | inputs (avoids iOS zoom) and smaller titles |
+| `text-title` | 17px | 1.3 | card title, expanded preview |
+| `text-subtitle` | 19px | 1.25 | dialog title, empty state |
+| `text-headline` | 20px | 1.15 | wordmark |
+| `text-display` | 22px | 1.15 | section title of the sheet |
 
-| Componente | Archivo | Props principales |
+Fluid scale (self-sized blocks, not the viewport):
+
+| Token | Size | Usage |
+| --- | --- | --- |
+| `text-hero` | `clamp(2.8rem, 8vw, 4.4rem)` | sheet headline |
+| `text-cover-title` | `clamp(13px, 13.5cqw, 34px)` | title inside the cover |
+| `text-cover-meta` | `clamp(12px, 4.4cqw, 15px)` | author / format on the cover |
+| `text-page-title` | `clamp(13px, 6.4cqw, 26px)` | reader page title |
+| `text-page-kicker` | `clamp(13px, 4.4cqw, 22px)` | chapter numeral |
+
+Below ~72px of cover width 12px type no longer fits, so `CoverArt` drops its lettering
+(container query on `.cover-type` in `src/index.css`) and keeps only the motif, edge and
+progress bar. That is the only place where text disappears instead of shrinking.
+
+Other tokens in the same file:
+
+- `tracking-tighter/tight/snug` (display) and `tracking-wide/wider/widest/caps/eyebrow/index`
+  (mono small caps).
+- `leading-flat/cover/display/heading/body` for line heights outside the ramp.
+- `duration-fast` (200) / `base` (300) / `slow` (500) and `ease-soft`.
+- `z-header` (30) / `popover` (40) / `overlay` (50).
+- "Object" colors, fixed in both themes: `cover-paper`, `cover-edge`, `cover-accent`,
+  `tint-ink`, `vanilla-ink`, `vanilla-ink-dark`.
+- `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-top/shelf/plank`.
+- `aspect-paper` (1 / 1.414) and `aspect-cover` (2 / 3).
+- `max-w-sheet` (1240px) and `max-w-panel` (560px).
+
+`npm run check:tokens` (part of `npm run build`) fails if a `text-[…]`, a `tracking-[…]`, a raw
+duration, a raw z-index, a raw shadow or an inline hex in a `.tsx` comes back.
+
+## Visual rules
+
+- No gradients. Depth with soft shadows and flat color planes.
+- Covers generated from the palette (type + one linear motif). Zero external images.
+- Icon first. Text only when essential: titles, file names, states.
+- Hover = short lift + shadow. No long animations, no bounce.
+- Visible focus everywhere, focus trap and `Esc` in the modal, `prefers-reduced-motion` respected.
+- Selected state fills with `accent`, never marked by faint color alone.
+
+## Components
+
+The sheet shows 37 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` and `PreviewSheet` appear
+inside other components and can also be used on their own. `Badge` is the generic marker;
+`FileBadge` remains the file-format one. Sections 06–08 (`Primitives`, `Inputs`, `Overlays`) are
+the generic kit, with no dependency on the book domain.
+
+| Component | File | Main props |
 | --- | --- | --- |
 | `Wordmark` | `components/Wordmark.tsx` | `size` |
 | `SidebarNav` | `components/SidebarNav.tsx` | `current`, `book`, `onNav` |
@@ -82,7 +138,7 @@ genérico; `FileBadge` sigue siendo el de formatos de archivo. Las secciones 06�
 | `FilterChips` | `components/FilterChips.tsx` | `items`, `value`, `onChange` |
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
 | `BookCover` | `components/BookCover.tsx` | `book`, `progress`, `interactive`, `onClick` |
-| `CoverArt` | `components/CoverArt.tsx` | `book`, `progress` (portada sin interacción) |
+| `CoverArt` | `components/CoverArt.tsx` | `book`, `progress` (non-interactive cover) |
 | `Shelf` | `components/Shelf.tsx` | `title`, `books`, `onOpen`, `progress`, `action` |
 | `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |
@@ -115,30 +171,33 @@ genérico; `FileBadge` sigue siendo el de formatos de archivo. Las secciones 06�
 | `DropdownMenu` | `components/DropdownMenu.tsx` | `label`, `trigger`, `items`, `align` |
 | `Dialog` | `components/Dialog.tsx` | `open`, `title`, `description`, `onClose`, `footer` |
 
-Composición de la hoja: `catalog/Specimen.tsx` (marco) y `catalog/Specimens.tsx` (demos con estado).
-Los demos del kit genérico viven en `catalog/GenericSpecimens.tsx`.
+Sheet composition: `catalog/Specimen.tsx` (frame) and `catalog/Specimens.tsx` (stateful demos).
+The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 
-## Datos y límites
+## Data and limits
 
-- `lib/books.ts` tiene los 12 libros de ejemplo y los seis tonos de portada.
-- La subida es **simulada**: `Dropzone` acepta `.epub` y `.pdf`, pero el progreso se genera en el
-  catálogo con un temporizador. No hay parseo de archivos.
-- La vista previa es **simulada**: páginas con barras de texto. No hay `pdf.js` ni `epub.js`.
-- Para portadas reales: sustituye el contenido de `CoverArt` por `<img src={book.cover} />`
-  manteniendo el `aspect-[2/3]` y el `ring` de la caja.
+- `lib/books.ts` holds the 12 sample books and the six cover tones.
+- Upload is **simulated**: `Dropzone` accepts `.epub` and `.pdf`, but progress is generated in
+  the catalog with a timer. No file parsing.
+- The preview is **simulated**: pages with text bars. No `pdf.js` or `epub.js`.
+- For real covers: replace the contents of `CoverArt` with `<img src={book.cover} />` keeping
+  the `aspect-cover` and the box `ring`.
 
-## Estructura
+## Structure
 
 ```
 src/
-  App.tsx                 hoja de componentes (índice sticky + secciones + toggle de tema)
-  components/             37 componentes reutilizables
-  catalog/                Specimen, Section, SpecimenGrid y demos con estado
-    Specimens.tsx         demos de los componentes de libros
-    GenericSpecimens.tsx  demos de Primitives, Inputs y Overlays
+  App.tsx                 component sheet (sticky index + sections + theme toggle)
+  components/             37 reusable components
+  catalog/                Specimen, Section, SpecimenGrid and stateful demos
+    Specimens.tsx         demos for the book components
+    GenericSpecimens.tsx  demos for Primitives, Inputs and Overlays
   lib/
-    books.ts              mock + tonos de portada
+    books.ts              mock + cover tones
+    palette.json          the five brand colors (shared with tailwind.config.js)
     theme.tsx             ThemeProvider, useTheme
-    useFocusTrap.ts       foco encerrado y Esc para Dialog y PreviewModal
+    useFocusTrap.ts       trapped focus and Esc for Dialog and PreviewModal
     cn.ts
+scripts/
+  check-tokens.mjs        guard against off-scale type, motion, layers and colors
 ```

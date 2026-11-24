@@ -85,21 +85,21 @@ export function CoverArt({
         {motifs[book.motif]}
       </svg>
 
-      <span className="absolute inset-0 flex flex-col justify-between p-[9%]">
-        <span className="cover-meta font-mono uppercase leading-[1.5] opacity-70">{book.author}</span>
+      <span className="cover-type absolute inset-0 flex flex-col justify-between p-[9%]">
+        <span className="text-cover-meta font-mono uppercase opacity-70">{book.author}</span>
 
         <span className="flex flex-col gap-[4%]">
-          <span className="cover-title font-display font-normal">{book.title}</span>
+          <span className="text-cover-title font-display font-normal">{book.title}</span>
           <span className="flex flex-col gap-[4%]">
             <span className="h-px w-full bg-current opacity-20" />
-            <span className="cover-meta font-mono uppercase opacity-60">{book.format}</span>
+            <span className="text-cover-meta font-mono uppercase opacity-60">{book.format}</span>
           </span>
         </span>
       </span>
 
       {progress && book.progress > 0 && (
         <span className="absolute inset-x-0 bottom-0 h-[3px] bg-black/15">
-          <span className="block h-full bg-[#FAF8F1]/90" style={{ width: `${book.progress * 100}%` }} />
+          <span className="block h-full bg-cover-paper/90" style={{ width: `${book.progress * 100}%` }} />
         </span>
       )}
     </div>

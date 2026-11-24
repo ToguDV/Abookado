@@ -32,7 +32,7 @@ export function Dialog({
   if (!open) return null
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end justify-center p-3 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-overlay flex items-end justify-center p-3 sm:items-center sm:p-6">
       <div
         aria-hidden="true"
         onClick={onClose}
@@ -54,12 +54,12 @@ export function Dialog({
           <div className="min-w-0">
             <h2
               id={titleId}
-              className="font-display text-[19px] leading-tight tracking-[-0.015em] text-ink"
+              className="font-display text-subtitle leading-tight tracking-snug text-ink"
             >
               {title}
             </h2>
             {description && (
-              <p id={descriptionId} className="mt-1.5 text-[12.5px] leading-relaxed text-ink-soft">
+              <p id={descriptionId} className="mt-1.5 text-body leading-relaxed text-ink-soft">
                 {description}
               </p>
             )}
@@ -68,7 +68,7 @@ export function Dialog({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-300 ease-soft hover:bg-wash hover:text-ink"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-base ease-soft hover:bg-wash hover:text-ink"
           >
             <X size={14} aria-hidden />
           </button>

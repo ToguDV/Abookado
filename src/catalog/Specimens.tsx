@@ -93,7 +93,7 @@ export function ProgressSpecimen() {
   return (
     <div className="w-full max-w-[240px] space-y-6">
       <div className="space-y-2">
-        <div className="flex items-baseline justify-between font-mono text-[9px] uppercase tracking-[0.12em] text-ink-muted">
+        <div className="flex items-baseline justify-between font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
           <span>62%</span>
           <span>142 / 240</span>
         </div>
@@ -123,7 +123,7 @@ export function SpineSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void 
 export function PreviewSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {
   return (
     <div className="flex w-full justify-center">
-      <PreviewSheet book={books[0]} compact className="max-w-[560px]" onExpand={() => onOpen(books[0])} />
+      <PreviewSheet book={books[0]} compact className="max-w-panel" onExpand={() => onOpen(books[0])} />
     </div>
   )
 }

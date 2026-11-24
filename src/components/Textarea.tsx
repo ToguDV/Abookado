@@ -24,13 +24,13 @@ export function Textarea({
           {label && (
             <label
               htmlFor={fieldId}
-              className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted"
+              className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted"
             >
               {label}
             </label>
           )}
           {maxLength !== undefined && (
-            <span className="font-mono text-[9px] tabular-nums text-ink-muted">
+            <span className="font-mono text-eyebrow tabular-nums text-ink-muted">
               {count}/{maxLength}
             </span>
           )}
@@ -43,14 +43,14 @@ export function Textarea({
         maxLength={maxLength}
         aria-describedby={messageId}
         className={cn(
-          'w-full resize-none rounded-xl bg-paper px-3 py-2.5 text-[16px] leading-relaxed text-ink outline-none',
-          'ring-1 ring-inset ring-line transition-shadow duration-300 focus:ring-axolotl/50',
-          'placeholder:text-ink-muted dark:focus:ring-jet/40 md:text-[13px]',
+          'w-full resize-none rounded-xl bg-paper px-3 py-2.5 text-lead leading-relaxed text-ink outline-none',
+          'ring-1 ring-inset ring-line transition-shadow duration-base focus:ring-axolotl/50',
+          'placeholder:text-ink-muted dark:focus:ring-jet/40 md:text-body',
         )}
         {...rest}
       />
       {hint && (
-        <p id={messageId} className="mt-1.5 text-[11px] leading-snug text-ink-muted">
+        <p id={messageId} className="mt-1.5 text-meta leading-snug text-ink-muted">
           {hint}
         </p>
       )}

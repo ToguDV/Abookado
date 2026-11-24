@@ -25,9 +25,9 @@ export function Tooltip({
       <span
         role="tooltip"
         className={cn(
-          'pointer-events-none absolute z-40 whitespace-nowrap rounded-lg bg-ink px-2 py-1',
-          'text-[11px] leading-none text-paper opacity-0 shadow-lift',
-          'transition-opacity duration-200 ease-soft group-hover:opacity-100 group-focus-within:opacity-100',
+          'pointer-events-none absolute z-popover whitespace-nowrap rounded-lg bg-ink px-2 py-1',
+          'text-meta leading-none text-paper opacity-0 shadow-lift',
+          'transition-opacity duration-fast ease-soft group-hover:opacity-100 group-focus-within:opacity-100',
           sides[side],
         )}
       >

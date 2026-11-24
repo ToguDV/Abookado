@@ -24,7 +24,7 @@ export function FilterChips({
             aria-pressed={active}
             onClick={() => onChange(item.value)}
             className={cn(
-              'h-8 rounded-full px-3 font-mono text-[10px] uppercase tracking-[0.14em] transition-colors duration-300 ease-soft',
+              'h-8 rounded-full px-3 font-mono text-caption uppercase tracking-widest transition-colors duration-base ease-soft',
               active
                 ? 'bg-accent text-on-accent'
                 : 'bg-paper/70 text-ink-soft ring-1 ring-inset ring-line hover:text-ink hover:ring-opal',

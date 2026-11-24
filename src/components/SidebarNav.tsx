@@ -49,7 +49,7 @@ export function SidebarNav({
               }}
               aria-current={active === id ? 'page' : undefined}
               className={cn(
-                'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] transition-colors duration-300 ease-soft',
+                'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-body transition-colors duration-base ease-soft',
                 active === id
                   ? 'bg-jet/60 text-accent dark:bg-jet/[0.14]'
                   : 'text-ink-soft hover:bg-wash hover:text-ink',

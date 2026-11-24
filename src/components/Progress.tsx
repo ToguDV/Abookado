@@ -10,7 +10,7 @@ export function ProgressBar({ value, className }: { value: number; className?: s
       aria-valuemax={100}
     >
       <div
-        className="h-full rounded-full bg-accent transition-[width] duration-500 ease-soft"
+        className="h-full rounded-full bg-accent transition-[width] duration-slow ease-soft"
         style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }}
       />
     </div>
@@ -57,7 +57,7 @@ export function ProgressRing({
           strokeDashoffset={circumference * (1 - value)}
         />
       </svg>
-      <span className="absolute font-mono text-[8px] tracking-[0.06em] text-ink-soft">{Math.round(value * 100)}</span>
+      <span className="absolute font-mono text-eyebrow tracking-wide text-ink-soft">{Math.round(value * 100)}</span>
     </span>
   )
 }

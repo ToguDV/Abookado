@@ -24,6 +24,7 @@ import {
   WordmarkSpecimen,
 } from './catalog/Specimens'
 import { Section, Specimen, SpecimenGrid } from './catalog/Specimen'
+import palette from './lib/palette.json'
 import {
   AlertSpecimen,
   BadgeSpecimen,
@@ -141,12 +142,12 @@ const totalComponents = sections.reduce((total, section) => total + section.item
 
 const countOf = (id: string) => sections.find((section) => section.id === id)?.items.length ?? 0
 
-const palette = [
-  { name: 'Axolotl', hex: '#6A7A5A' },
-  { name: 'Morning Blue', hex: '#8DAF9B' },
-  { name: 'Jet Stream', hex: '#BED2BA' },
-  { name: 'Dark Vanilla', hex: '#D7CBB2' },
-  { name: 'Opal', hex: '#AAC4BC' },
+const swatches = [
+  { name: 'Axolotl', hex: palette.axolotl },
+  { name: 'Morning Blue', hex: palette.morning },
+  { name: 'Jet Stream', hex: palette.jet },
+  { name: 'Dark Vanilla', hex: palette.vanilla },
+  { name: 'Opal', hex: palette.opal },
 ]
 
 function useCurrentSection() {
@@ -174,23 +175,23 @@ function Hero() {
     <section className="pb-10 pt-10 md:pt-14">
       <div className="flex flex-col gap-10 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="mb-3 font-mono text-[9px] uppercase tracking-[0.24em] text-ink-muted">Component library</p>
-          <h1 className="font-display text-[clamp(2.8rem,8vw,4.4rem)] leading-[0.88] tracking-[-0.035em] text-ink">
+          <p className="mb-3 font-mono text-eyebrow uppercase tracking-index text-ink-muted">Component library</p>
+          <h1 className="font-display text-hero text-ink">
             Library
           </h1>
         </div>
 
-        <div className="grid w-full max-w-[560px] grid-cols-5 gap-2 sm:gap-3">
-          {palette.map((color) => (
+        <div className="grid w-full max-w-panel grid-cols-5 gap-2 sm:gap-3">
+          {swatches.map((color) => (
             <div key={color.name}>
               <div
                 className="h-12 rounded-lg ring-1 ring-inset ring-ink/[0.06] sm:h-16"
                 style={{ backgroundColor: color.hex }}
               />
-              <p className="mt-2 min-h-[2.6em] font-mono text-[8px] uppercase leading-[1.3] tracking-[0.1em] text-ink-muted">
+              <p className="mt-2 min-h-[2.6em] font-mono text-eyebrow uppercase leading-heading tracking-wider text-ink-muted">
                 {color.name}
               </p>
-              <p className="font-mono text-[8px] leading-[1.3] text-ink-muted">{color.hex}</p>
+              <p className="font-mono text-eyebrow leading-heading text-ink-muted">{color.hex}</p>
             </div>
           ))}
         </div>
@@ -206,28 +207,28 @@ function Index({ current }: { current: string }) {
         aria-label="Components"
         className="no-scrollbar sticky top-[84px] max-h-[calc(100vh-108px)] overflow-y-auto pb-10"
       >
-        <p className="mb-4 font-mono text-[9px] uppercase tracking-[0.24em] text-ink-muted">Index</p>
+        <p className="mb-4 font-mono text-eyebrow uppercase tracking-index text-ink-muted">Index</p>
         <ul className="space-y-5">
           {sections.map((section, index) => (
             <li key={section.id}>
               <a
                 href={`#${section.id}`}
                 className={cn(
-                  'flex items-baseline gap-2 py-1 transition-colors duration-300',
+                  'flex items-baseline gap-2 py-1 transition-colors duration-base',
                   current === section.id ? 'text-accent' : 'text-ink hover:text-accent',
                 )}
               >
-                <span className="font-mono text-[9px] tabular-nums text-ink-muted">
+                <span className="font-mono text-eyebrow tabular-nums text-ink-muted">
                   {String(index + 1).padStart(2, '0')}
                 </span>
-                <span className="font-display text-[15px] tracking-[-0.01em]">{section.title}</span>
+                <span className="font-display text-title-sm tracking-snug">{section.title}</span>
               </a>
               <ul className="mt-2 space-y-1 border-l border-line pl-3">
                 {section.items.map(([id, name]) => (
                   <li key={id}>
                     <a
                       href={`#${id}`}
-                      className="flex min-h-[24px] items-center py-0.5 font-mono text-[10px] text-ink-muted transition-colors duration-300 hover:text-accent"
+                      className="flex min-h-[24px] items-center py-0.5 font-mono text-caption text-ink-muted transition-colors duration-base hover:text-accent"
                     >
                       {name}
                     </a>
@@ -248,11 +249,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-30 border-b border-line/70 bg-canvas/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 w-full max-w-[1240px] items-center justify-between px-4 sm:px-6">
+      <header className="sticky top-0 z-header border-b border-line/70 bg-canvas/85 backdrop-blur-md">
+        <div className="mx-auto flex h-14 w-full max-w-sheet items-center justify-between px-4 sm:px-6">
           <Wordmark size="small" />
           <div className="flex items-center gap-3">
-            <span className="hidden font-mono text-[9px] uppercase tracking-[0.2em] text-ink-muted sm:block">
+            <span className="hidden font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted sm:block">
               {totalComponents} components
             </span>
             <ThemeToggle />
@@ -260,7 +261,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1240px] px-4 sm:px-6">
+      <main className="mx-auto w-full max-w-sheet px-4 sm:px-6">
         <Hero />
 
         <nav className="no-scrollbar -mx-4 mb-2 flex gap-1.5 overflow-x-auto px-4 pb-5 lg:hidden">
@@ -268,7 +269,7 @@ export default function App() {
             <a
               key={section.id}
               href={`#${section.id}`}
-              className="shrink-0 rounded-full bg-paper px-3 py-1.5 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-soft ring-1 ring-inset ring-line"
+              className="shrink-0 rounded-full bg-paper px-3 py-1.5 font-mono text-eyebrow uppercase tracking-widest text-ink-soft ring-1 ring-inset ring-line"
             >
               {section.title}
             </a>
@@ -437,9 +438,9 @@ export default function App() {
         </div>
       </main>
 
-      <footer className="mx-auto flex w-full max-w-[1240px] items-center justify-between gap-4 px-4 pb-12 pt-2 sm:px-6">
+      <footer className="mx-auto flex w-full max-w-sheet items-center justify-between gap-4 px-4 pb-12 pt-2 sm:px-6">
         <Wordmark size="small" />
-        <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted">
+        <span className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
           {totalComponents} components · 5 colors
         </span>
       </footer>

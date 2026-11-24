@@ -12,7 +12,7 @@ const tones: Record<Tone, { box: string; icon: string; Icon: typeof Info }> = {
   },
   warning: {
     box: 'bg-vanilla/35 ring-vanilla dark:bg-vanilla/[0.1] dark:ring-vanilla/25',
-    icon: 'text-[#6E5B34] dark:text-[#E7D9B4]',
+    icon: 'text-vanilla-ink dark:text-vanilla-ink-dark',
     Icon: TriangleAlert,
   },
   danger: {
@@ -48,8 +48,8 @@ export function Alert({
         <Icon size={14} strokeWidth={1.8} />
       </span>
       <div className="min-w-0 flex-1">
-        {title && <p className="text-[12.5px] font-medium leading-snug text-ink">{title}</p>}
-        {children && <div className="mt-0.5 text-[12px] leading-relaxed text-ink-soft">{children}</div>}
+        {title && <p className="text-body font-medium leading-snug text-ink">{title}</p>}
+        {children && <div className="mt-0.5 text-body leading-relaxed text-ink-soft">{children}</div>}
         {action && <div className="mt-2.5 flex flex-wrap items-center gap-2">{action}</div>}
       </div>
       {onDismiss && (
@@ -57,7 +57,7 @@ export function Alert({
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss message"
-          className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-300 hover:bg-paper hover:text-ink"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-base hover:bg-paper hover:text-ink"
         >
           <X size={12} aria-hidden />
         </button>

@@ -20,20 +20,20 @@ export function BookPage({
   return (
     <div
       className={cn(
-        'page flex aspect-[1/1.414] h-full flex-col overflow-hidden bg-page px-[9%] py-[7%]',
-        'shadow-[0_1px_2px_rgba(43,49,39,0.06)] ring-1 ring-black/[0.04] dark:shadow-[0_2px_10px_rgba(0,0,0,0.35)] dark:ring-white/[0.08]',
+        'page flex aspect-paper h-full flex-col overflow-hidden bg-page px-[9%] py-[7%]',
+        'shadow-page ring-1 ring-black/[0.04] dark:shadow-page-dark dark:ring-white/[0.08]',
         className,
       )}
     >
-      <div className="mb-[10%] flex items-center justify-between font-mono text-[7px] uppercase tracking-[0.18em] text-ink-muted">
+      <div className="mb-[10%] flex items-center justify-between font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
         <span>{book.author}</span>
         <span>{book.format}</span>
       </div>
 
       {number === 1 ? (
-        <h4 className="page-title mb-[9%] font-display leading-[1.05] tracking-[-0.02em] text-ink">{book.title}</h4>
+        <h4 className="text-page-title mb-[9%] font-display tracking-tight text-ink">{book.title}</h4>
       ) : (
-        <h4 className="mb-[9%] font-display text-[clamp(13px,4.4cqw,22px)] leading-none text-ink-muted">
+        <h4 className="mb-[9%] font-display text-page-kicker leading-none text-ink-muted">
           {numerals[(number - 1) % numerals.length]}
         </h4>
       )}
@@ -60,7 +60,7 @@ export function BookPage({
 
       <div className="mt-auto flex items-center justify-between">
         <span className="h-px w-[16%] bg-ink/[0.08]" />
-        <span className="font-mono text-[7px] tabular-nums text-ink-muted">{number}</span>
+        <span className="font-mono text-eyebrow tabular-nums text-ink-muted">{number}</span>
       </div>
     </div>
   )

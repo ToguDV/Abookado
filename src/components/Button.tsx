@@ -21,8 +21,8 @@ export function Button({
     <button
       type="button"
       className={cn(
-        'inline-flex h-10 items-center justify-center gap-2 rounded-full px-4 text-[13px] font-medium',
-        'transition-colors duration-300 ease-soft disabled:pointer-events-none disabled:opacity-40',
+        'inline-flex h-10 items-center justify-center gap-2 rounded-full px-4 text-body font-medium',
+        'transition-colors duration-base ease-soft disabled:pointer-events-none disabled:opacity-40',
         variants[variant],
         className,
       )}
@@ -54,7 +54,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'grid shrink-0 place-items-center rounded-full transition-colors duration-300 ease-soft',
+        'grid shrink-0 place-items-center rounded-full transition-colors duration-base ease-soft',
         size === 'sm' ? 'h-8 w-8' : 'h-9 w-9',
         variant === 'ghost' && 'text-ink-soft hover:bg-wash hover:text-accent',
         variant === 'outline' && 'bg-paper text-ink-soft ring-1 ring-inset ring-line hover:ring-opal hover:text-accent',

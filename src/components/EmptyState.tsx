@@ -7,7 +7,7 @@ export function EmptyState({ onUpload }: { onUpload?: () => void }) {
       <span className="grid h-14 w-14 place-items-center rounded-full border border-dashed border-morning/80 text-morning">
         <BookOpen size={20} strokeWidth={1.5} aria-hidden />
       </span>
-      <h3 className="font-display text-[18px] tracking-[-0.01em] text-ink">Your shelf is empty</h3>
+      <h3 className="font-display text-subtitle tracking-snug text-ink">Your shelf is empty</h3>
       <Button icon={<Plus size={14} aria-hidden />} onClick={onUpload}>
         Upload a book
       </Button>

@@ -18,14 +18,14 @@ export function Toast({
         className,
       )}
     >
-      <span className="grid h-6 w-6 place-items-center rounded-full bg-jet text-[#26301F]">
+      <span className="grid h-6 w-6 place-items-center rounded-full bg-jet text-tint-ink">
         <Check size={12} strokeWidth={2.4} aria-hidden />
       </span>
-      <span className="text-[12px] tracking-[-0.01em]">{message}</span>
+      <span className="text-body tracking-snug">{message}</span>
       <button
         type="button"
         onClick={onUndo}
-        className="inline-flex h-6 items-center rounded-full px-1 font-mono text-[9px] uppercase tracking-[0.14em] text-paper/70 transition-colors duration-300 hover:text-paper focus-visible:[outline-color:#BED2BA]"
+        className="inline-flex h-6 items-center rounded-full px-1 font-mono text-eyebrow uppercase tracking-widest text-paper/70 transition-colors duration-base hover:text-paper focus-visible:outline-jet"
       >
         Undo
       </button>

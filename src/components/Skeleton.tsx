@@ -4,7 +4,7 @@ const shapes = {
   line: 'h-2.5 rounded-full',
   block: 'h-20 rounded-xl',
   circle: 'h-9 w-9 rounded-full',
-  cover: 'aspect-[2/3] rounded-lg',
+  cover: 'aspect-cover rounded-lg',
 } as const
 
 export function Skeleton({

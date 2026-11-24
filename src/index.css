@@ -29,7 +29,10 @@
     --plank-top: 235 228 211;
     --scrim: 43 49 39;
 
-    --focus: #4f5d43;
+    /* text selection and focus ring: derived from accent, no stray hex */
+    --selection: 190 210 186;
+    --selection-ink: 21 27 21;
+    --focus: rgb(var(--accent));
   }
 
   .dark {
@@ -53,8 +56,6 @@
     --plank: 66 60 46;
     --plank-top: 86 79 60;
     --scrim: 5 8 5;
-
-    --focus: #bed2ba;
   }
 
   html {
@@ -69,8 +70,8 @@
   }
 
   ::selection {
-    background: #bed2ba;
-    color: #151b15;
+    background: rgb(var(--selection));
+    color: rgb(var(--selection-ink));
   }
 
   :focus-visible {
@@ -99,28 +100,27 @@
     scrollbar-width: none;
   }
 
-  /* book covers scale their type with their own width */
+  /*
+   * Cover and page containers: their type scales with their own width.
+   * The `text-cover-*` / `text-page-*` classes live in tailwind.config.js.
+   */
   .cover {
     container-type: inline-size;
   }
 
-  .cover-title {
-    font-size: 13.5cqw;
-    line-height: 0.94;
-    letter-spacing: -0.015em;
-  }
-
-  .cover-meta {
-    font-size: 4.4cqw;
-    letter-spacing: 0.18em;
+  /*
+   * 12px is the floor for every type size. A cover narrower than ~72px cannot
+   * hold 12px type at all (thumbnail in ContinueReadingCard), so its lettering
+   * steps aside and only the motif, the edge and the progress bar remain.
+   */
+  @container (max-width: 72px) {
+    .cover-type {
+      display: none;
+    }
   }
 
   .page {
     container-type: inline-size;
-  }
-
-  .page-title {
-    font-size: 6.4cqw;
   }
 
   .spine-text {

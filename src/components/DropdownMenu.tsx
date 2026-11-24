@@ -98,7 +98,7 @@ export function DropdownMenu({
         }}
         className={cn(
           'grid h-9 w-9 place-items-center rounded-full bg-paper text-ink-soft ring-1 ring-inset ring-line',
-          'transition-colors duration-300 ease-soft hover:text-accent hover:ring-opal',
+          'transition-colors duration-base ease-soft hover:text-accent hover:ring-opal',
           open && 'text-accent ring-opal',
         )}
       >
@@ -113,7 +113,7 @@ export function DropdownMenu({
           aria-label={label}
           onKeyDown={onMenuKeyDown}
           className={cn(
-            'absolute top-full z-40 mt-2 min-w-[196px] animate-rise rounded-xl bg-paper p-1',
+            'absolute top-full z-popover mt-2 min-w-[196px] animate-rise rounded-xl bg-paper p-1',
             'shadow-lift ring-1 ring-inset ring-line',
             align === 'end' ? 'right-0' : 'left-0',
           )}
@@ -132,8 +132,8 @@ export function DropdownMenu({
                   close()
                 }}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px]',
-                  'transition-colors duration-200',
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-body',
+                  'transition-colors duration-fast',
                   item.danger ? 'text-danger hover:bg-danger/10' : 'text-ink hover:bg-wash',
                   item.disabled && 'pointer-events-none opacity-40',
                 )}

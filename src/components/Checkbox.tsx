@@ -48,23 +48,23 @@ export function Checkbox({
         aria-hidden
         className={cn(
           'mt-px grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px]',
-          'bg-paper text-on-accent ring-1 ring-inset ring-opal transition-colors duration-300 ease-soft',
+          'bg-paper text-on-accent ring-1 ring-inset ring-opal transition-colors duration-base ease-soft',
           'peer-checked:bg-accent peer-checked:ring-accent',
           'peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2',
           'peer-focus-visible:outline-[color:var(--focus)] peer-checked:[&>svg]:opacity-100',
         )}
       >
-        <Check size={11} strokeWidth={3} className="opacity-0 transition-opacity duration-200" />
+        <Check size={11} strokeWidth={3} className="opacity-0 transition-opacity duration-fast" />
       </span>
       {(label || description) && (
         <span className="min-w-0">
           {label && (
-            <span id={labelId} className="block text-[12.5px] leading-snug text-ink">
+            <span id={labelId} className="block text-body leading-snug text-ink">
               {label}
             </span>
           )}
           {description && (
-            <span id={descriptionId} className="mt-0.5 block text-[11px] leading-snug text-ink-muted">
+            <span id={descriptionId} className="mt-0.5 block text-meta leading-snug text-ink-muted">
               {description}
             </span>
           )}

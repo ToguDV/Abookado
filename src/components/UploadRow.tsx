@@ -33,7 +33,7 @@ export function UploadRow({
 
       <span className="flex min-w-0 flex-1 flex-col gap-1.5">
         <span className="flex items-center gap-2">
-          <span className="truncate text-[12px] text-ink" title={name}>
+          <span className="truncate text-body text-ink" title={name}>
             {name}
           </span>
           <FileBadge format={format} size="sm" />
@@ -41,7 +41,7 @@ export function UploadRow({
         <span className="h-[3px] w-full overflow-hidden rounded-full bg-opal/35 dark:bg-opal/20">
           <span
             className={cn(
-              'block h-full rounded-full transition-[width] duration-500 ease-soft',
+              'block h-full rounded-full transition-[width] duration-slow ease-soft',
               state === 'error' ? 'bg-ink/25' : 'bg-accent',
             )}
             style={{ width: `${progress}%` }}
@@ -49,7 +49,7 @@ export function UploadRow({
         </span>
       </span>
 
-      <span className="font-mono text-[9px] tabular-nums text-ink-muted">
+      <span className="font-mono text-eyebrow tabular-nums text-ink-muted">
         {state === 'done' ? '100%' : state === 'error' ? '—' : `${Math.round(progress)}%`}
       </span>
 
@@ -67,7 +67,7 @@ export function UploadRow({
         type="button"
         onClick={onCancel}
         aria-label={state === 'done' ? `Remove ${name}` : `Cancel ${name}`}
-        className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-300 hover:bg-wash hover:text-ink"
+        className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-muted transition-colors duration-base hover:bg-wash hover:text-ink"
       >
         <X size={12} aria-hidden />
       </button>

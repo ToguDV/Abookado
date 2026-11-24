@@ -27,14 +27,14 @@ export function TextField({
       {label && (
         <label
           htmlFor={fieldId}
-          className="mb-1.5 block font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted"
+          className="mb-1.5 block font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted"
         >
           {label}
         </label>
       )}
       <div
         className={cn(
-          'flex h-10 items-center gap-2 rounded-xl bg-paper px-3 ring-1 ring-inset transition-shadow duration-300',
+          'flex h-10 items-center gap-2 rounded-xl bg-paper px-3 ring-1 ring-inset transition-shadow duration-base',
           error
             ? 'ring-danger/60 focus-within:ring-danger'
             : 'ring-line focus-within:ring-axolotl/50 dark:focus-within:ring-jet/40',
@@ -50,8 +50,8 @@ export function TextField({
           aria-invalid={error ? true : undefined}
           aria-describedby={messageId}
           className={cn(
-            'h-full min-w-0 flex-1 bg-transparent text-[16px] text-ink outline-none',
-            'placeholder:text-ink-muted md:text-[13px]',
+            'h-full min-w-0 flex-1 bg-transparent text-lead text-ink outline-none',
+            'placeholder:text-ink-muted md:text-body',
             inputClassName,
           )}
           {...rest}
@@ -60,7 +60,7 @@ export function TextField({
       {(error || hint) && (
         <p
           id={messageId}
-          className={cn('mt-1.5 text-[11px] leading-snug', error ? 'text-danger' : 'text-ink-muted')}
+          className={cn('mt-1.5 text-meta leading-snug', error ? 'text-danger' : 'text-ink-muted')}
         >
           {error ?? hint}
         </p>

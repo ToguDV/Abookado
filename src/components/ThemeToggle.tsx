@@ -30,7 +30,7 @@ export function ThemeToggle({ className }: { className?: string }) {
             title={label}
             onClick={() => setTheme(value)}
             className={cn(
-              'grid h-8 w-8 place-items-center rounded-full transition-colors duration-300 ease-soft',
+              'grid h-8 w-8 place-items-center rounded-full transition-colors duration-base ease-soft',
               active ? 'bg-accent text-on-accent' : 'text-ink-muted hover:text-ink',
             )}
           >

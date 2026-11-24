@@ -26,7 +26,7 @@ function Spine({
       onClick={active ? onOpen : onSelect}
       className={cn(
         'group relative shrink-0 overflow-hidden rounded-[3px] text-left',
-        'shadow-book ring-1 ring-black/[0.08] transition-all duration-500 ease-soft dark:ring-white/[0.08]',
+        'shadow-book ring-1 ring-black/[0.08] transition-all duration-slow ease-soft dark:ring-white/[0.08]',
         active
           ? 'h-[336px] w-[222px] shadow-lift ring-black/[0.12] dark:ring-white/[0.12]'
           : 'h-[300px] w-[46px] hover:-translate-y-2.5',
@@ -36,18 +36,18 @@ function Spine({
       {/* spine */}
       <span
         className={cn(
-          'absolute inset-0 flex flex-col items-center justify-between py-3 transition-opacity duration-300',
+          'absolute inset-0 flex flex-col items-center justify-between py-3 transition-opacity duration-base',
           active ? 'pointer-events-none opacity-0' : 'opacity-100',
         )}
       >
-        <span className="spine-text whitespace-nowrap font-display text-[12.5px] leading-none tracking-[0.01em]">
+        <span className="spine-text whitespace-nowrap font-display text-body leading-none">
           {book.title}
         </span>
-        <span className="spine-text font-mono text-[7px] uppercase tracking-[0.18em] whitespace-nowrap opacity-65">
+        <span className="spine-text font-mono text-eyebrow uppercase tracking-eyebrow whitespace-nowrap opacity-65">
           {book.author}
         </span>
         <span
-          className="grid h-[15px] w-[27px] place-items-center rounded-[2px] border font-mono text-[6px] uppercase tracking-[0.08em]"
+          className="grid h-5 w-9 place-items-center rounded-[2px] border font-mono text-eyebrow uppercase tracking-wide"
           style={{ borderColor: tone.soft }}
         >
           {book.format}
@@ -57,16 +57,16 @@ function Spine({
       {/* cover face of the active book */}
       <span
         className={cn(
-          'absolute inset-0 transition-opacity duration-500',
+          'absolute inset-0 transition-opacity duration-slow',
           active ? 'opacity-100' : 'opacity-0',
         )}
       >
         <CoverArt book={book} className="rounded-none" />
         <span
           aria-hidden
-          className="absolute inset-y-0 right-0 w-[5px] bg-[#F4F0E3] shadow-[inset_1px_0_0_rgba(43,49,39,0.12)]"
+          className="absolute inset-y-0 right-0 w-[5px] bg-cover-edge shadow-spine-line"
         />
-        <span className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-[#FAF8F1]/95 text-[#26301F] ring-1 ring-inset ring-black/[0.08] transition-colors duration-300 group-hover:bg-[#4F5D43] group-hover:text-[#FAF8F1]">
+        <span className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-cover-paper/95 text-tint-ink ring-1 ring-inset ring-black/[0.08] transition-colors duration-base group-hover:bg-cover-accent group-hover:text-cover-paper">
           <Play size={12} fill="currentColor" aria-hidden />
         </span>
       </span>
@@ -118,20 +118,20 @@ export function SpineShelf({
 
       <div aria-hidden>
         <div className="h-[2px] bg-line/70" />
-        <div className="h-[7px] bg-plank/90 shadow-[0_18px_22px_-20px_rgba(20,26,20,0.8)]" />
+        <div className="h-[7px] bg-plank/90 shadow-plank" />
       </div>
 
       <div className="mt-5 flex h-9 items-center justify-center gap-3">
-        <span className="font-display text-[15px] tracking-[-0.01em] text-ink">{active?.title}</span>
+        <span className="font-display text-title-sm tracking-snug text-ink">{active?.title}</span>
         <span aria-hidden className="h-3 w-px bg-line" />
-        <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-muted">
+        <span className="font-mono text-eyebrow uppercase tracking-caps text-ink-muted">
           {active?.author} · {active?.year}
         </span>
         <button
           type="button"
           aria-label={`Read ${active?.title}`}
           onClick={() => active && onOpen?.(active)}
-          className="grid h-8 w-8 place-items-center rounded-full text-ink-muted ring-1 ring-inset ring-line transition-colors duration-300 hover:text-accent hover:ring-opal"
+          className="grid h-8 w-8 place-items-center rounded-full text-ink-muted ring-1 ring-inset ring-line transition-colors duration-base hover:text-accent hover:ring-opal"
         >
           <Play size={10} fill="currentColor" aria-hidden />
         </button>

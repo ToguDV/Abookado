@@ -57,7 +57,7 @@ export function KbdSpecimen() {
     <div className="w-full max-w-[250px] space-y-3">
       {rows.map((row) => (
         <div key={row.label} className="flex items-center justify-between gap-3">
-          <span className="text-[12px] text-ink-soft">{row.label}</span>
+          <span className="text-body text-ink-soft">{row.label}</span>
           <span className="flex items-center gap-1">
             {row.keys.map((key) => (
               <Kbd key={key}>{key}</Kbd>
@@ -72,7 +72,7 @@ export function KbdSpecimen() {
 export function DividerSpecimen() {
   return (
     <div className="w-full max-w-[240px] space-y-5">
-      <div className="flex h-8 items-center justify-center gap-3 text-[12px] text-ink-soft">
+      <div className="flex h-8 items-center justify-center gap-3 text-body text-ink-soft">
         <span>EPUB</span>
         <Divider orientation="vertical" />
         <span>PDF</span>
@@ -98,15 +98,15 @@ export function CardSpecimen() {
       }
       footer={
         <>
-          <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-ink-muted">62% read</span>
-          <Button variant="quiet" className="h-7 px-2 text-[11px]">
+          <span className="font-mono text-eyebrow uppercase tracking-caps text-ink-muted">62% read</span>
+          <Button variant="quiet" className="h-7 px-2 text-meta">
             Resume
           </Button>
         </>
       }
     >
       <div className="space-y-2">
-        <p className="text-[11px] text-ink-muted">Leon Vasari · 1971 · EPUB</p>
+        <p className="text-meta text-ink-muted">Leon Vasari · 1971 · EPUB</p>
         <ProgressBar value={0.62} />
       </div>
     </Card>
@@ -125,7 +125,7 @@ export function AlertSpecimen() {
         tone="warning"
         title="Storage almost full"
         action={
-          <Button variant="secondary" className="h-7 px-2.5 text-[11px]">
+          <Button variant="secondary" className="h-7 px-2.5 text-meta">
             Manage
           </Button>
         }
@@ -140,7 +140,7 @@ export function AlertSpecimen() {
         <button
           type="button"
           onClick={() => setFailed(true)}
-          className="font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted transition-colors duration-300 hover:text-accent"
+          className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted transition-colors duration-base hover:text-accent"
         >
           Show failed upload
         </button>
@@ -309,7 +309,7 @@ export function RadioSpecimen() {
 export function DropdownSpecimen() {
   return (
     <div className="flex w-full max-w-[300px] items-center justify-between gap-4 self-start">
-      <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted">Noon in Ashes</span>
+      <span className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">Noon in Ashes</span>
       <DropdownMenu
         label="Book actions"
         items={[

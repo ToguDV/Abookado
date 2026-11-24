@@ -23,11 +23,11 @@ export function Shelf({
   return (
     <section className={cn('w-full', className)}>
       <header className="mb-3 flex items-baseline justify-between gap-4 px-0.5">
-        <h3 className="font-display text-[16px] leading-none tracking-[-0.01em] text-ink">{title}</h3>
+        <h3 className="font-display text-lead leading-none tracking-snug text-ink">{title}</h3>
         {action && (
           <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 text-[11px] text-ink-muted transition-colors duration-300 hover:text-accent"
+            className="inline-flex h-7 items-center gap-1 text-meta text-ink-muted transition-colors duration-base hover:text-accent"
           >
             Full shelf
             <ArrowRight size={12} aria-hidden />
@@ -49,8 +49,8 @@ export function Shelf({
       </div>
 
       <div aria-hidden className="mt-0">
-        <div className="h-[2px] bg-plank-top shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]" />
-        <div className="h-[9px] bg-plank shadow-[0_16px_20px_-18px_rgba(20,26,20,0.7)]" />
+        <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+        <div className="h-[9px] bg-plank shadow-shelf" />
       </div>
     </section>
   )

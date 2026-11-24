@@ -30,7 +30,7 @@ export function RadioGroup<T extends string>({
   return (
     <fieldset className={cn('w-full', className)}>
       {label && (
-        <legend className="mb-2 font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted">{label}</legend>
+        <legend className="mb-2 font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">{label}</legend>
       )}
       <div className="space-y-2.5">
         {options.map((option) => {
@@ -53,7 +53,7 @@ export function RadioGroup<T extends string>({
                 aria-hidden
                 className={cn(
                   'mt-px grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-paper',
-                  'ring-1 ring-inset transition-colors duration-300 ease-soft',
+                  'ring-1 ring-inset transition-colors duration-base ease-soft',
                   checked ? 'ring-accent' : 'ring-opal',
                   'peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2',
                   'peer-focus-visible:outline-[color:var(--focus)]',
@@ -61,15 +61,15 @@ export function RadioGroup<T extends string>({
               >
                 <span
                   className={cn(
-                    'h-2 w-2 rounded-full bg-accent transition-transform duration-200 ease-soft',
+                    'h-2 w-2 rounded-full bg-accent transition-transform duration-fast ease-soft',
                     checked ? 'scale-100' : 'scale-0',
                   )}
                 />
               </span>
               <span className="min-w-0">
-                <span className="block text-[12.5px] leading-snug text-ink">{option.label}</span>
+                <span className="block text-body leading-snug text-ink">{option.label}</span>
                 {option.description && (
-                  <span className="mt-0.5 block text-[11px] leading-snug text-ink-muted">
+                  <span className="mt-0.5 block text-meta leading-snug text-ink-muted">
                     {option.description}
                   </span>
                 )}

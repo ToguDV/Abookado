@@ -15,14 +15,16 @@ export type LibraryBook = {
   pages: number
 }
 
+import palette from './palette.json'
+
 /** Only palette colors are used for covers. */
 export const tones: Record<Tone, { bg: string; ink: string; edge: string; soft: string }> = {
   moss: { bg: '#627153', ink: '#F5F2E3', edge: 'rgba(255,255,255,.16)', soft: 'rgba(242,239,223,.24)' },
-  sage: { bg: '#8DAF9B', ink: '#2F3B2C', edge: 'rgba(255,255,255,.3)', soft: 'rgba(47,59,44,.2)' },
-  mist: { bg: '#BED2BA', ink: '#33402F', edge: 'rgba(255,255,255,.5)', soft: 'rgba(51,64,47,.18)' },
-  sand: { bg: '#D7CBB2', ink: '#3E4434', edge: 'rgba(255,255,255,.45)', soft: 'rgba(62,68,52,.16)' },
+  sage: { bg: palette.morning, ink: '#2F3B2C', edge: 'rgba(255,255,255,.3)', soft: 'rgba(47,59,44,.2)' },
+  mist: { bg: palette.jet, ink: '#33402F', edge: 'rgba(255,255,255,.5)', soft: 'rgba(51,64,47,.18)' },
+  sand: { bg: palette.vanilla, ink: '#3E4434', edge: 'rgba(255,255,255,.45)', soft: 'rgba(62,68,52,.16)' },
   stone: { bg: '#E2DCCB', ink: '#535D4A', edge: 'rgba(255,255,255,.6)', soft: 'rgba(92,102,83,.16)' },
-  opal: { bg: '#AAC4BC', ink: '#2C352F', edge: 'rgba(255,255,255,.4)', soft: 'rgba(44,53,47,.16)' },
+  opal: { bg: palette.opal, ink: '#2C352F', edge: 'rgba(255,255,255,.4)', soft: 'rgba(44,53,47,.16)' },
 }
 
 export const books: LibraryBook[] = [

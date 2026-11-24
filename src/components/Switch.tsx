@@ -34,9 +34,9 @@ export function Switch({
     >
       {(label || description) && (
         <span className="min-w-0">
-          {label && <span className="block text-[12.5px] leading-snug text-ink">{label}</span>}
+          {label && <span className="block text-body leading-snug text-ink">{label}</span>}
           {description && (
-            <span id={descriptionId} className="mt-0.5 block text-[11px] leading-snug text-ink-muted">
+            <span id={descriptionId} className="mt-0.5 block text-meta leading-snug text-ink-muted">
               {description}
             </span>
           )}
@@ -56,14 +56,14 @@ export function Switch({
         aria-hidden
         className={cn(
           'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5',
-          'bg-opal/70 transition-colors duration-300 ease-soft dark:bg-line/80',
+          'bg-opal/70 transition-colors duration-base ease-soft dark:bg-line/80',
           'peer-checked:bg-accent peer-focus-visible:outline peer-focus-visible:outline-2',
           'peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[color:var(--focus)]',
         )}
       >
         <span
           className={cn(
-            'h-5 w-5 rounded-full bg-paper shadow-[0_1px_2px_rgba(20,26,20,0.35)] transition-transform duration-300 ease-soft',
+            'h-5 w-5 rounded-full bg-paper shadow-knob transition-transform duration-base ease-soft',
             checked && 'translate-x-5',
           )}
         />

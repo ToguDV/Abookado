@@ -16,7 +16,7 @@ export function PreviewModal({ book, onClose }: { book: LibraryBook | null; onCl
       role="dialog"
       aria-modal="true"
       aria-label={`${book.title} preview`}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-overlay flex items-center justify-center p-3 sm:p-6"
     >
       <div
         aria-hidden="true"

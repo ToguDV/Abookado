@@ -13,8 +13,8 @@ type BookCoverProps = {
 
 export function BookCover({ book, className, progress, interactive, onClick, alt }: BookCoverProps) {
   const base = cn(
-    'relative block aspect-[2/3] shrink-0 overflow-hidden rounded-[3px] text-left shadow-book ring-1 ring-black/[0.07] dark:ring-white/[0.08]',
-    interactive && 'transition-transform duration-500 ease-soft hover:-translate-y-1.5',
+    'relative block aspect-cover shrink-0 overflow-hidden rounded-[3px] text-left shadow-book ring-1 ring-black/[0.07] dark:ring-white/[0.08]',
+    interactive && 'transition-transform duration-slow ease-soft hover:-translate-y-1.5',
     onClick && 'cursor-pointer',
     className,
   )

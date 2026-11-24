@@ -15,7 +15,7 @@ export function SearchField({
     <div
       className={cn(
         'flex h-10 items-center gap-2 rounded-full bg-jet/35 pl-3.5 pr-2 dark:bg-jet/[0.12]',
-        'ring-1 ring-inset ring-jet/70 transition-shadow duration-300 focus-within:ring-axolotl/45 dark:ring-jet/20 dark:focus-within:ring-jet/45',
+        'ring-1 ring-inset ring-jet/70 transition-shadow duration-base focus-within:ring-axolotl/45 dark:ring-jet/20 dark:focus-within:ring-jet/45',
         className,
       )}
     >
@@ -25,7 +25,7 @@ export function SearchField({
         onChange={(event) => setValue(event.target.value)}
         placeholder={placeholder}
         aria-label={placeholder}
-        className="h-full min-w-0 flex-1 bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-soft md:text-[13px]"
+        className="h-full min-w-0 flex-1 bg-transparent text-lead text-ink outline-none placeholder:text-ink-soft md:text-body"
       />
       {value && (
         <button

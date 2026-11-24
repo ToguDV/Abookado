@@ -47,14 +47,14 @@ export function PreviewSheet({
       <header className="flex items-center gap-2.5 px-1 py-0.5">
         <h3
           className={cn(
-            'min-w-0 truncate font-display tracking-[-0.01em] text-ink',
-            compact ? 'text-[15px]' : 'text-[17px]',
+            'min-w-0 truncate font-display tracking-snug text-ink',
+            compact ? 'text-title-sm' : 'text-title',
           )}
         >
           {book.title}
         </h3>
         <FileBadge format={book.format} size="sm" />
-        <span className="ml-auto font-mono text-[9px] uppercase tracking-[0.14em] text-ink-muted">
+        <span className="ml-auto font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
           {book.year} · {book.pages}p
         </span>
         {onExpand && (
@@ -64,7 +64,7 @@ export function PreviewSheet({
         )}
         {onClose && (
           <IconButton label="Close reader" size="sm" variant="outline" onClick={onClose}>
-            <span aria-hidden className="text-[13px] leading-none">
+            <span aria-hidden className="text-body leading-none">
               ×
             </span>
           </IconButton>
@@ -88,7 +88,7 @@ export function PreviewSheet({
           <BookPage book={book} number={page} className="rounded-[3px] md:rounded-l-[3px] md:rounded-r-none" />
           <span
             aria-hidden
-            className="hidden w-[3px] bg-shell shadow-[inset_1px_0_0_rgba(43,49,39,0.12),inset_-1px_0_0_rgba(255,255,255,0.7)] md:block"
+            className="hidden w-[3px] bg-shell shadow-gutter md:block"
           />
           <BookPage
             book={book}

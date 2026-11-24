@@ -27,7 +27,7 @@ export function Divider({
   return (
     <div role="separator" aria-label={typeof label === 'string' ? label : undefined} className={cn('flex items-center gap-3', className)}>
       <span aria-hidden className="h-px flex-1 bg-line" />
-      <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted">{label}</span>
+      <span className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">{label}</span>
       <span aria-hidden className="h-px flex-1 bg-line" />
     </div>
   )

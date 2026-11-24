@@ -21,7 +21,7 @@ export function Select({
       {label && (
         <label
           htmlFor={fieldId}
-          className="mb-1.5 block font-mono text-[9px] uppercase tracking-[0.18em] text-ink-muted"
+          className="mb-1.5 block font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted"
         >
           {label}
         </label>
@@ -30,8 +30,8 @@ export function Select({
         <select
           id={fieldId}
           className={cn(
-            'h-10 w-full appearance-none rounded-xl bg-paper pl-3 pr-9 text-[16px] text-ink outline-none md:text-[13px]',
-            'ring-1 ring-inset ring-line transition-shadow duration-300 focus:ring-axolotl/50 dark:focus:ring-jet/40',
+            'h-10 w-full appearance-none rounded-xl bg-paper pl-3 pr-9 text-lead text-ink outline-none md:text-body',
+            'ring-1 ring-inset ring-line transition-shadow duration-base focus:ring-axolotl/50 dark:focus:ring-jet/40',
           )}
           {...rest}
         >
