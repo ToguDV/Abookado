@@ -1,0 +1,130 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+
+    /* semantic surfaces */
+    --canvas: 237 233 222;
+    --paper: 250 248 241;
+    --shell: 244 241 231;
+    --page: 250 248 241;
+    --line: 225 218 201;
+
+    /* ink */
+    --ink: 43 49 39;
+    --ink-soft: 92 102 83;
+    --ink-muted: 98 106 91;
+
+    /* accents */
+    --accent: 79 93 67;
+    --on-accent: 250 248 241;
+    --wash: 230 236 220;
+    --danger: 138 83 68;
+
+    /* objects */
+    --plank: 215 203 178;
+    --plank-top: 235 228 211;
+    --scrim: 43 49 39;
+
+    --focus: #4f5d43;
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    --canvas: 20 26 20;
+    --paper: 31 38 31;
+    --shell: 26 33 26;
+    --page: 36 44 36;
+    --line: 53 61 51;
+
+    --ink: 237 232 218;
+    --ink-soft: 185 192 175;
+    --ink-muted: 154 163 144;
+
+    --accent: 190 210 186;
+    --on-accent: 21 27 21;
+    --wash: 42 51 41;
+    --danger: 227 183 166;
+
+    --plank: 66 60 46;
+    --plank-top: 86 79 60;
+    --scrim: 5 8 5;
+
+    --focus: #bed2ba;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+    scroll-padding-top: 96px;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-ink;
+  }
+
+  ::selection {
+    background: #bed2ba;
+    color: #151b15;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+
+  /* book covers scale their type with their own width */
+  .cover {
+    container-type: inline-size;
+  }
+
+  .cover-title {
+    font-size: 13.5cqw;
+    line-height: 0.94;
+    letter-spacing: -0.015em;
+  }
+
+  .cover-meta {
+    font-size: 4.4cqw;
+    letter-spacing: 0.18em;
+  }
+
+  .page {
+    container-type: inline-size;
+  }
+
+  .page-title {
+    font-size: 6.4cqw;
+  }
+
+  .spine-text {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+  }
+}
