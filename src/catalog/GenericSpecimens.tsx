@@ -1,22 +1,32 @@
-import { Bookmark, Download, FolderPlus, Mail, MoreHorizontal, Trash2 } from 'lucide-react'
+import { BookOpen, Bookmark, Download, FolderPlus, Mail, Menu, MoreHorizontal, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { Accordion, type AccordionItem } from '../components/Accordion'
 import { Alert } from '../components/Alert'
 import { Badge } from '../components/Badge'
 import { Button, IconButton } from '../components/Button'
 import { Card } from '../components/Card'
 import { Checkbox } from '../components/Checkbox'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Dialog } from '../components/Dialog'
 import { Divider } from '../components/Divider'
+import { Drawer } from '../components/Drawer'
 import { DropdownMenu } from '../components/DropdownMenu'
+import { FilterChips } from '../components/FilterChips'
 import { Kbd } from '../components/Kbd'
+import { Popover } from '../components/Popover'
 import { ProgressBar } from '../components/Progress'
 import { RadioGroup } from '../components/RadioGroup'
+import { RangeSlider, Slider } from '../components/Slider'
 import { Select } from '../components/Select'
 import { Skeleton } from '../components/Skeleton'
+import { Spinner } from '../components/Spinner'
 import { Switch } from '../components/Switch'
+import { SidebarNav } from '../components/SidebarNav'
 import { TextField } from '../components/TextField'
 import { Textarea } from '../components/Textarea'
+import { useToast } from '../components/ToastProvider'
 import { Tooltip } from '../components/Tooltip'
+import { books } from '../lib/books'
 
 export function BadgeSpecimen() {
   return (
@@ -350,6 +360,226 @@ export function DialogSpecimen() {
       >
         <Checkbox label="Also delete the downloaded file" checked={file} onChange={setFile} />
       </Dialog>
+    </div>
+  )
+}
+
+export function PopoverSpecimen() {
+  const [format, setFormat] = useState('all')
+  const [applied, setApplied] = useState('all')
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <Popover
+        label="Filter library"
+        placement="bottom-start"
+        panelClassName="space-y-3"
+        trigger={
+          <IconButton label="Filter library" variant="outline">
+            <SlidersHorizontal size={15} aria-hidden />
+          </IconButton>
+        }
+      >
+        {(close) => (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">Filter by</p>
+              <button
+                type="button"
+                onClick={close}
+                className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted transition-colors duration-base hover:text-accent"
+              >
+                Close
+              </button>
+            </div>
+            <FilterChips
+              items={[
+                { value: 'all', label: 'All' },
+                { value: 'epub', label: 'EPUB' },
+                { value: 'pdf', label: 'PDF' },
+              ]}
+              value={format}
+              onChange={setFormat}
+            />
+            <Button
+              className="h-8 w-full text-meta"
+              onClick={() => {
+                setApplied(format)
+                close()
+              }}
+            >
+              Apply filter
+            </Button>
+          </>
+        )}
+      </Popover>
+      <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">Applied: {applied}</p>
+    </div>
+  )
+}
+
+const accordionItems: AccordionItem[] = [
+  {
+    id: 'chapters',
+    title: 'Chapters',
+    subtitle: '8 entries',
+    icon: <BookOpen size={14} aria-hidden />,
+    content: (
+      <ul className="space-y-1">
+        <li>Part One · The letter</li>
+        <li>Noon</li>
+        <li>Ashes</li>
+      </ul>
+    ),
+  },
+  {
+    id: 'download',
+    title: 'Download options',
+    subtitle: 'EPUB · 1.2 MB',
+    icon: <Download size={14} aria-hidden />,
+    content: <p>Original file, cover image and reading progress are kept on this device.</p>,
+  },
+  {
+    id: 'offline',
+    title: 'Unavailable offline',
+    subtitle: 'Needs a connection',
+    icon: <BookOpen size={14} aria-hidden />,
+    disabled: true,
+    content: null,
+  },
+]
+
+export function AccordionSpecimen() {
+  return (
+    <Accordion
+      className="max-w-[300px] rounded-2xl bg-paper px-1 py-1 ring-1 ring-inset ring-line"
+      items={accordionItems}
+      type="single"
+      defaultValue={['chapters']}
+    />
+  )
+}
+
+export function SliderSpecimen() {
+  const [size, setSize] = useState(110)
+  const [years, setYears] = useState<[number, number]>([1960, 1980])
+
+  return (
+    <div className="w-full max-w-[280px] space-y-5">
+      <Slider
+        label="Text size"
+        min={80}
+        max={140}
+        step={5}
+        value={size}
+        onChange={setSize}
+        formatValue={(value) => `${value}%`}
+      />
+      <RangeSlider
+        label="Published"
+        min={1950}
+        max={1990}
+        value={years}
+        onChange={setYears}
+        formatValue={(value) => String(value)}
+      />
+      <Slider label="Page margin" value={35} onChange={() => undefined} disabled />
+    </div>
+  )
+}
+
+export function ConfirmDialogSpecimen() {
+  const [open, setOpen] = useState(false)
+  const [removed, setRemoved] = useState(false)
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <Button
+        variant="secondary"
+        icon={<Trash2 size={14} aria-hidden />}
+        onClick={() => setOpen(true)}
+      >
+        Remove book
+      </Button>
+      <p role="status" className="min-h-[1.4em] text-meta text-ink-muted">
+        {removed ? '“Noon in Ashes” removed from this device.' : ''}
+      </p>
+      <ConfirmDialog
+        open={open}
+        title="Remove from library?"
+        description="The book and its reading progress will be removed from this device."
+        confirmLabel="Remove book"
+        onConfirm={() => {
+          setOpen(false)
+          setRemoved(true)
+        }}
+        onClose={() => setOpen(false)}
+      />
+    </div>
+  )
+}
+
+export function DrawerSpecimen() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      <Button variant="secondary" icon={<Menu size={14} aria-hidden />} onClick={() => setOpen(true)}>
+        Open navigation
+      </Button>
+      <Drawer
+        open={open}
+        title="Library"
+        description="Browse shelves and uploads."
+        onClose={() => setOpen(false)}
+      >
+        <SidebarNav book={books[0]} className="h-full" />
+      </Drawer>
+    </>
+  )
+}
+
+export function SpinnerSpecimen() {
+  return (
+    <div className="flex flex-col items-center gap-4">
+      <div className="flex items-center gap-6">
+        <Spinner label="Loading book" />
+        <Spinner size="sm" label="Syncing progress" />
+      </div>
+      <div className="flex items-center gap-2 rounded-full bg-paper px-3 py-1.5 ring-1 ring-inset ring-line">
+        <Spinner size="sm" label="Importing file" />
+        <span className="text-meta text-ink-soft">Importing “Noon in Ashes.epub”…</span>
+      </div>
+    </div>
+  )
+}
+
+export function ToastProviderSpecimen() {
+  const { toast } = useToast()
+
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <Button
+        icon={<Plus size={14} aria-hidden />}
+        onClick={() =>
+          toast({
+            message: 'Added to shelf',
+            action: {
+              label: 'Undo',
+              onClick: () => toast({ message: 'Undone', tone: 'info', duration: 3000 }),
+            },
+          })
+        }
+      >
+        Show success toast
+      </Button>
+      <Button
+        variant="secondary"
+        onClick={() => toast({ message: 'Import failed', tone: 'danger', duration: 8000 })}
+      >
+        Show error toast
+      </Button>
+      <p className="mt-1 text-meta text-ink-muted">Hover or focus a toast to pause its timer.</p>
     </div>
   )
 }

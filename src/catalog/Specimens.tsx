@@ -1,5 +1,6 @@
 import { Bookmark, Download, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { AnnotationsPanel, type Annotation } from '../components/AnnotationsPanel'
 import { AvatarButton } from '../components/AvatarButton'
 import { BookCover } from '../components/BookCover'
 import { BookPage } from '../components/BookPage'
@@ -11,10 +12,12 @@ import { FileBadge } from '../components/FileBadge'
 import { FilterChips } from '../components/FilterChips'
 import { PreviewSheet } from '../components/PreviewSheet'
 import { ProgressBar, ProgressRing } from '../components/Progress'
+import { ReaderSettings, type ReaderSettingsValue } from '../components/ReaderSettings'
 import { ReaderToolbar } from '../components/ReaderToolbar'
 import { SearchField } from '../components/SearchField'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { Shelf } from '../components/Shelf'
+import { TableOfContents, type Chapter } from '../components/TableOfContents'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { SidebarNav } from '../components/SidebarNav'
 import { SpineShelf } from '../components/SpineShelf'
@@ -23,6 +26,7 @@ import { UploadRow, type UploadState } from '../components/UploadRow'
 import { Wordmark } from '../components/Wordmark'
 import type { LibraryBook } from '../lib/books'
 import { books, byStatus } from '../lib/books'
+import { usePersistentState } from '../lib/usePersistentState'
 
 const reading = byStatus('reading')
 const next = byStatus('next')
@@ -248,4 +252,92 @@ export function ToastSpecimen() {
 
 export function EmptySpecimen() {
   return <EmptyState />
+}
+
+const chapters: Chapter[] = [
+  { id: 'part-1', title: 'Part One', page: 1, progress: 1 },
+  { id: 'ch-1', title: 'The letter', depth: 1, page: 3, progress: 1 },
+  { id: 'ch-2', title: 'Noon', depth: 1, page: 24, progress: 0.6 },
+  { id: 'ch-3', title: 'Ashes', depth: 1, page: 48, progress: 1 },
+  { id: 'part-2', title: 'Part Two', page: 74, progress: 0.2 },
+  { id: 'ch-4', title: 'The second letter', depth: 1, page: 76 },
+  { id: 'ch-5', title: 'A quiet house', depth: 2, page: 91 },
+  { id: 'ch-6', title: 'Epilogue', depth: 1, page: 220 },
+]
+
+export function TableOfContentsSpecimen() {
+  const [current, setCurrent] = useState('ch-2')
+  const label = chapters.find((chapter) => chapter.id === current)?.title ?? current
+
+  return (
+    <div className="w-full max-w-[280px]">
+      <div className="rounded-2xl bg-paper p-3 ring-1 ring-inset ring-line">
+        <TableOfContents chapters={chapters} currentId={current} onSelect={(id) => setCurrent(id)} />
+      </div>
+      <p className="mt-2 px-1 font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+        Current: {label}
+      </p>
+    </div>
+  )
+}
+
+export function ReaderSettingsSpecimen() {
+  const [settings, setSettings] = usePersistentState<ReaderSettingsValue>('library-reader-settings-demo', {
+    size: 100,
+    lineHeight: 1.55,
+    theme: 'paper',
+    margins: 'normal',
+  })
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <ReaderSettings value={settings} onChange={setSettings} />
+      <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+        {settings.size}% · {settings.lineHeight.toFixed(2)}× · {settings.theme} · {settings.margins}
+      </p>
+    </div>
+  )
+}
+
+const initialAnnotations: Annotation[] = [
+  {
+    id: 'a1',
+    kind: 'highlight',
+    page: 42,
+    excerpt: 'The letter arrives twice, and nobody mentions it.',
+    color: 'sage',
+    createdAt: '12 Mar',
+  },
+  {
+    id: 'a2',
+    kind: 'note',
+    page: 57,
+    excerpt: 'She kept the second envelope in the drawer.',
+    note: 'Compare with the opening of chapter two.',
+    color: 'sand',
+    createdAt: '14 Mar',
+  },
+  { id: 'a3', kind: 'bookmark', page: 88, color: 'moss', createdAt: '18 Mar' },
+]
+
+export function AnnotationsSpecimen() {
+  const [annotations, setAnnotations] = useState(initialAnnotations)
+  const [status, setStatus] = useState<string | null>(null)
+
+  return (
+    <div className="w-full max-w-[330px]">
+      <AnnotationsPanel
+        annotations={annotations}
+        onJump={(annotation) => setStatus(`Jumped to page ${annotation.page}`)}
+        onEdit={(annotation) => setStatus(`Editing the ${annotation.kind} on page ${annotation.page}`)}
+        onDelete={(annotation) => {
+          setAnnotations((current) => current.filter((item) => item.id !== annotation.id))
+          setStatus(`Deleted the ${annotation.kind} on page ${annotation.page}`)
+        }}
+      />
+      <p role="status" className="mt-2 min-h-[1.4em] px-1 font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+        {status}
+      </p>
+    </div>
+  )
 }

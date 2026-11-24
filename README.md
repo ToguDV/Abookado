@@ -3,6 +3,9 @@
 Virtual library (EPUB / PDF) as a **list of isolated components**, not a mounted app.
 React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
 
+> What is still missing (44 components, 28 improvable ones, 16 tooling gaps), why, and
+> in what order to add them: [`MISSING.md`](./MISSING.md).
+
 ## Getting started
 
 ```bash
@@ -64,6 +67,9 @@ Jet Stream in dark mode.
 The whole scale lives in `tailwind.config.js` (`theme.fontSize`, `letterSpacing` and
 `lineHeight`). Components carry no `text-[9px]` or `tracking-[0.18em]`: they use the token.
 Tailwind's default ramp is disabled, so `text-xs` / `text-sm` / `text-base` do not exist.
+`src/index.css` holds the theme variables, the container-query helpers, the disclosure grid,
+the native range track/thumb (pseudo-elements cannot be a static class) and the reading-theme
+preview colors; everything expressible as a class lives in `tailwind.config.js`.
 
 **12px is the floor.** Nothing in the interface renders smaller: the old `micro` (6px),
 `tiny` (7px), `label` (8px) and `body-sm` (12.5px) steps were folded into `eyebrow` and
@@ -103,6 +109,9 @@ Other tokens in the same file:
 - `leading-flat/cover/display/heading/body` for line heights outside the ramp.
 - `duration-fast` (200) / `base` (300) / `slow` (500) and `ease-soft`.
 - `z-header` (30) / `popover` (40) / `overlay` (50).
+- `max-w-drawer` (320px) and `max-w-popover` (288px).
+- `animate-spin` (900 ms linear) for `Spinner`; `animate-slide-start` / `animate-slide-end` for
+  `Drawer` (`animate-rise` and `animate-fade` already existed).
 - "Object" colors, fixed in both themes: `cover-paper`, `cover-edge`, `cover-accent`,
   `tint-ink`, `vanilla-ink`, `vanilla-ink-dark`.
 - `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-top/shelf/plank`.
@@ -123,10 +132,21 @@ duration, a raw z-index, a raw shadow or an inline hex in a `.tsx` comes back.
 
 ## Components
 
-The sheet shows 37 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` and `PreviewSheet` appear
+The sheet shows 47 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` and `PreviewSheet` appear
 inside other components and can also be used on their own. `Badge` is the generic marker;
 `FileBadge` remains the file-format one. Sections 06–08 (`Primitives`, `Inputs`, `Overlays`) are
 the generic kit, with no dependency on the book domain.
+
+Ten components of Hito 1 in `MISSING.md` are implemented (all except `C9`, the icon-size tokens):
+`Popover`, `Collapsible`/`Accordion`, `Slider`/`RangeSlider`, `TableOfContents`,
+`ReaderSettings`, `AnnotationsPanel`/`AnnotationCard`, `ConfirmDialog`, `Drawer`, `Spinner` and
+`ToastProvider`/`useToast`/`ToastStack`. The reader now has a table of contents, typography
+controls, annotations, destructive confirmation, feedback and mobile navigation.
+
+`ToastProvider` wraps the whole sheet in `App.tsx`; `useToast()` must be used inside it. Reader
+settings stay controlled: the specimen persists them with `usePersistentState`. An overlay
+control can request initial focus with `data-autofocus` (used by `ConfirmDialog` to start on
+Cancel).
 
 | Component | File | Main props |
 | --- | --- | --- |
@@ -149,27 +169,40 @@ the generic kit, with no dependency on the book domain.
 | `UploadRow` | `components/UploadRow.tsx` | `name`, `format`, `progress`, `state`, `onCancel` |
 | `BookPage` | `components/BookPage.tsx` | `book`, `number` |
 | `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `onPrev`, `onNext`, `bookmarked`, `onBookmark` |
+| `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
+| `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets` |
+| `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete` |
+| `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation`, `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |
 | `PreviewModal` | `components/PreviewModal.tsx` | `book`, `onClose` |
 | `Button` | `components/Button.tsx` | `variant`, `icon` |
 | `IconButton` | `components/Button.tsx` | `label`, `variant`, `size` |
-| `Toast` | `components/Toast.tsx` | `message`, `onUndo` |
-| `EmptyState` | `components/EmptyState.tsx` | `onUpload` |
+| `Toast` | `components/Toast.tsx` | `message`, `tone`, `actionLabel`, `onAction`, `onUndo`, `onDismiss` |
+| `ToastProvider` / `useToast` / `ToastStack` | `components/ToastProvider.tsx` | `max`, `duration`; `toast({ message, tone, duration, action })` |
+| `Spinner` | `components/Spinner.tsx` | `size` (`sm`, `md`), `label` |
+| `EmptyState` | `components/EmptyState.tsx` | `icon`, `title`, `description`, `action`, `onUpload`, `showUpload`, `compact` |
 | `Badge` | `components/Badge.tsx` | `tone`, `size`, `dot`, `icon` |
 | `Kbd` | `components/Kbd.tsx` | `children` |
 | `Divider` | `components/Divider.tsx` | `label`, `orientation` |
 | `Card` | `components/Card.tsx` | `eyebrow`, `title`, `actions`, `footer` |
+| `Collapsible` | `components/Accordion.tsx` | `trigger`, `open`, `defaultOpen`, `onOpenChange` |
+| `Accordion` | `components/Accordion.tsx` | `items`, `type`, `value`, `defaultValue`, `onValueChange` |
 | `Alert` | `components/Alert.tsx` | `tone`, `title`, `action`, `onDismiss` |
 | `Tooltip` | `components/Tooltip.tsx` | `label`, `side` |
 | `Skeleton` | `components/Skeleton.tsx` | `variant` (`line`, `block`, `circle`, `cover`) |
 | `TextField` | `components/TextField.tsx` | `label`, `hint`, `error`, `icon` |
 | `Textarea` | `components/Textarea.tsx` | `label`, `hint`, `maxLength` |
 | `Select` | `components/Select.tsx` | `label`, `options` |
+| `Slider` | `components/Slider.tsx` | `label`, `value`, `onChange`, `min`, `max`, `step`, `formatValue` |
+| `RangeSlider` | `components/Slider.tsx` | `label`, `value` tuple, `onChange`, `min`, `max`, `step`, `formatValue` |
 | `Switch` | `components/Switch.tsx` | `label`, `description`, `checked`, `onChange` |
 | `Checkbox` | `components/Checkbox.tsx` | `label`, `description`, `checked`, `onChange` |
 | `RadioGroup` | `components/RadioGroup.tsx` | `label`, `options`, `value`, `onChange` |
 | `DropdownMenu` | `components/DropdownMenu.tsx` | `label`, `trigger`, `items`, `align` |
 | `Dialog` | `components/Dialog.tsx` | `open`, `title`, `description`, `onClose`, `footer` |
+| `Popover` | `components/Popover.tsx` | `trigger`, `label`, `placement`, `open`, `onOpenChange`, `modal` |
+| `ConfirmDialog` | `components/ConfirmDialog.tsx` | `open`, `title`, `description`, `confirmLabel`, `tone`, `onConfirm`, `onClose` |
+| `Drawer` | `components/Drawer.tsx` | `open`, `title`, `description`, `side`, `onClose`, `footer` |
 
 Sheet composition: `catalog/Specimen.tsx` (frame) and `catalog/Specimens.tsx` (stateful demos).
 The generic kit demos live in `catalog/GenericSpecimens.tsx`.
@@ -188,7 +221,7 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ```
 src/
   App.tsx                 component sheet (sticky index + sections + theme toggle)
-  components/             37 reusable components
+  components/             47 reusable components
   catalog/                Specimen, Section, SpecimenGrid and stateful demos
     Specimens.tsx         demos for the book components
     GenericSpecimens.tsx  demos for Primitives, Inputs and Overlays
@@ -196,7 +229,9 @@ src/
     books.ts              mock + cover tones
     palette.json          the five brand colors (shared with tailwind.config.js)
     theme.tsx             ThemeProvider, useTheme
-    useFocusTrap.ts       trapped focus and Esc for Dialog and PreviewModal
+    useControllableState.ts  controlled/uncontrolled state for Popover, Accordion…
+    usePersistentState.ts    localStorage-backed useState (reader settings demo)
+    useFocusTrap.ts       trapped focus, Esc and `[data-autofocus]` for overlays
     cn.ts
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors

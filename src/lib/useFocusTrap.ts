@@ -26,7 +26,10 @@ export function useFocusTrap(
     const previousOverflow = document.body.style.overflow
     const previouslyFocused = document.activeElement as HTMLElement | null
     document.body.style.overflow = 'hidden'
-    panel?.querySelector<HTMLElement>(focusableSelector)?.focus()
+    ;(
+      panel?.querySelector<HTMLElement>('[data-autofocus]') ??
+      panel?.querySelector<HTMLElement>(focusableSelector)
+    )?.focus()
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && closeOnEscape) {

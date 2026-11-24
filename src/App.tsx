@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  AnnotationsSpecimen,
   AvatarSpecimen,
   ButtonSpecimen,
   ChipsSpecimen,
@@ -12,10 +13,12 @@ import {
   PageSpecimen,
   PreviewSpecimen,
   ProgressSpecimen,
+  ReaderSettingsSpecimen,
   SearchSpecimen,
   ShelfSpecimen,
   SidebarSpecimen,
   SpineSpecimen,
+  TableOfContentsSpecimen,
   TabsSpecimen,
   ThemeToggleSpecimen,
   ToastSpecimen,
@@ -26,24 +29,32 @@ import {
 import { Section, Specimen, SpecimenGrid } from './catalog/Specimen'
 import palette from './lib/palette.json'
 import {
+  AccordionSpecimen,
   AlertSpecimen,
   BadgeSpecimen,
   CardSpecimen,
   CheckboxSpecimen,
+  ConfirmDialogSpecimen,
   DialogSpecimen,
   DividerSpecimen,
+  DrawerSpecimen,
   DropdownSpecimen,
   KbdSpecimen,
+  PopoverSpecimen,
   RadioSpecimen,
   SelectSpecimen,
   SkeletonSpecimen,
+  SliderSpecimen,
+  SpinnerSpecimen,
   SwitchSpecimen,
   TextareaSpecimen,
   TextFieldSpecimen,
+  ToastProviderSpecimen,
   TooltipSpecimen,
 } from './catalog/GenericSpecimens'
 import { PreviewModal } from './components/PreviewModal'
 import { ThemeToggle } from './components/ThemeToggle'
+import { ToastProvider } from './components/ToastProvider'
 import { Wordmark } from './components/Wordmark'
 import type { LibraryBook } from './lib/books'
 import { cn } from './lib/cn'
@@ -88,6 +99,9 @@ const sections = [
     items: [
       ['page', 'BookPage'],
       ['toolbar', 'ReaderToolbar'],
+      ['toc', 'TableOfContents'],
+      ['reader-settings', 'ReaderSettings'],
+      ['annotations', 'AnnotationsPanel'],
       ['preview', 'PreviewModal'],
     ],
   },
@@ -98,6 +112,8 @@ const sections = [
       ['button', 'Button'],
       ['icon-button', 'IconButton'],
       ['toast', 'Toast'],
+      ['toasts', 'ToastProvider'],
+      ['spinner', 'Spinner'],
       ['empty', 'EmptyState'],
     ],
   },
@@ -112,6 +128,7 @@ const sections = [
       ['alert', 'Alert'],
       ['tooltip', 'Tooltip'],
       ['skeleton', 'Skeleton'],
+      ['accordion', 'Accordion'],
     ],
   },
   {
@@ -121,6 +138,7 @@ const sections = [
       ['textfield', 'TextField'],
       ['textarea', 'Textarea'],
       ['select', 'Select'],
+      ['slider', 'Slider'],
       ['switch', 'Switch'],
       ['checkbox', 'Checkbox'],
       ['radio', 'RadioGroup'],
@@ -132,6 +150,9 @@ const sections = [
     items: [
       ['dropdown', 'DropdownMenu'],
       ['dialog', 'Dialog'],
+      ['popover', 'Popover'],
+      ['confirm', 'ConfirmDialog'],
+      ['drawer', 'Drawer'],
     ],
   },
 ] as const
@@ -244,6 +265,14 @@ function Index({ current }: { current: string }) {
 }
 
 export default function App() {
+  return (
+    <ToastProvider>
+      <Sheet />
+    </ToastProvider>
+  )
+}
+
+function Sheet() {
   const [preview, setPreview] = useState<LibraryBook | null>(null)
   const current = useCurrentSection()
 
@@ -349,6 +378,17 @@ export default function App() {
                   <ToolbarSpecimen />
                 </Specimen>
               </SpecimenGrid>
+              <SpecimenGrid className="mt-3">
+                <Specimen id="toc" name="TableOfContents" stageClassName="items-start py-5">
+                  <TableOfContentsSpecimen />
+                </Specimen>
+                <Specimen id="reader-settings" name="ReaderSettings">
+                  <ReaderSettingsSpecimen />
+                </Specimen>
+                <Specimen id="annotations" name="AnnotationsPanel" stageClassName="items-start py-5">
+                  <AnnotationsSpecimen />
+                </Specimen>
+              </SpecimenGrid>
               <Specimen id="preview" name="PreviewModal" wide className="mt-3">
                 <PreviewSpecimen onOpen={setPreview} />
               </Specimen>
@@ -364,6 +404,12 @@ export default function App() {
                 </Specimen>
                 <Specimen id="toast" name="Toast">
                   <ToastSpecimen />
+                </Specimen>
+                <Specimen id="toasts" name="ToastProvider">
+                  <ToastProviderSpecimen />
+                </Specimen>
+                <Specimen id="spinner" name="Spinner">
+                  <SpinnerSpecimen />
                 </Specimen>
                 <Specimen id="empty" name="EmptyState">
                   <EmptySpecimen />
@@ -395,6 +441,9 @@ export default function App() {
               <Specimen id="skeleton" name="Skeleton" wide className="mt-3" stageClassName="md:px-10">
                 <SkeletonSpecimen />
               </Specimen>
+              <Specimen id="accordion" name="Accordion" className="mt-3" stageClassName="items-start py-5">
+                <AccordionSpecimen />
+              </Specimen>
             </Section>
 
             <Section id="inputs" index={7} title="Inputs" count={countOf('inputs')}>
@@ -407,6 +456,9 @@ export default function App() {
                 </Specimen>
                 <Specimen id="select" name="Select">
                   <SelectSpecimen />
+                </Specimen>
+                <Specimen id="slider" name="Slider">
+                  <SliderSpecimen />
                 </Specimen>
                 <Specimen id="switch" name="Switch">
                   <SwitchSpecimen />
@@ -431,6 +483,15 @@ export default function App() {
                 </Specimen>
                 <Specimen id="dialog" name="Dialog" stageClassName="min-h-[240px]">
                   <DialogSpecimen />
+                </Specimen>
+                <Specimen id="popover" name="Popover" stageClassName="min-h-[140px]">
+                  <PopoverSpecimen />
+                </Specimen>
+                <Specimen id="confirm" name="ConfirmDialog" stageClassName="min-h-[140px]">
+                  <ConfirmDialogSpecimen />
+                </Specimen>
+                <Specimen id="drawer" name="Drawer" stageClassName="min-h-[140px]">
+                  <DrawerSpecimen />
                 </Specimen>
               </SpecimenGrid>
             </Section>

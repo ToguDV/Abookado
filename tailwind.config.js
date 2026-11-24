@@ -117,6 +117,8 @@ export default {
       maxWidth: {
         sheet: '1240px',
         panel: '560px',
+        popover: '288px',
+        drawer: '320px',
       },
       /* elevation and detail of the "objects" (spine, page, shelf) */
       boxShadow: {
@@ -156,10 +158,25 @@ export default {
           '0%': { opacity: '0' },
           '100%': { opacity: '1' },
         },
+        spin: {
+          '0%': { transform: 'rotate(0deg)' },
+          '100%': { transform: 'rotate(360deg)' },
+        },
+        'slide-start': {
+          '0%': { opacity: '0', transform: 'translateX(-100%)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
+        'slide-end': {
+          '0%': { opacity: '0', transform: 'translateX(100%)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
       },
       animation: {
         rise: 'rise 0.5s cubic-bezier(0.22,0.8,0.24,1) both',
         fade: 'fade 0.35s ease-out both',
+        spin: 'spin 900ms linear infinite',
+        'slide-start': 'slide-start 0.4s cubic-bezier(0.22,0.8,0.24,1) both',
+        'slide-end': 'slide-end 0.4s cubic-bezier(0.22,0.8,0.24,1) both',
       },
     },
   },
