@@ -3,8 +3,15 @@
 Virtual library (EPUB / PDF) as a **list of isolated components**, not a mounted app.
 React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
 
-> What is still missing (44 components, 28 improvable ones, 16 tooling gaps), why, and
-> in what order to add them: [`MISSING.md`](./MISSING.md).
+> This sheet is the visual contract for a **personal library app** (EPUB / PDF / AZW3) that will
+> run on a small VPS: books, progress and annotations server-side, synced across devices. The app
+> itself does not exist yet. The reading engine was chosen and validated with a throwaway
+> prototype; the evidence is in `docs/ARCHITECTURE.md`, the reasoning in `docs/DECISIONS.md`.
+>
+> Where to read next: [`AGENTS.md`](./AGENTS.md) (how to work here, invariants),
+> [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) (product, constraints, planned stack),
+> [`docs/DECISIONS.md`](./docs/DECISIONS.md) (why, with evidence) and
+> [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) (the component contract).
 
 ## Getting started
 
@@ -137,11 +144,10 @@ inside other components and can also be used on their own. `Badge` is the generi
 `FileBadge` remains the file-format one. Sections 06–08 (`Primitives`, `Inputs`, `Overlays`) are
 the generic kit, with no dependency on the book domain.
 
-Ten components of Hito 1 in `MISSING.md` are implemented (all except `C9`, the icon-size tokens):
-`Popover`, `Collapsible`/`Accordion`, `Slider`/`RangeSlider`, `TableOfContents`,
-`ReaderSettings`, `AnnotationsPanel`/`AnnotationCard`, `ConfirmDialog`, `Drawer`, `Spinner` and
-`ToastProvider`/`useToast`/`ToastStack`. The reader now has a table of contents, typography
-controls, annotations, destructive confirmation, feedback and mobile navigation.
+The reader layer (`TableOfContents`, `ReaderSettings`, `AnnotationsPanel`, `ConfirmDialog`,
+`Drawer`, `Spinner`, `ToastProvider`) came out of the first round of additions and is now wired
+through the specimens: the reader has a table of contents, typography controls, annotations,
+destructive confirmation, feedback and mobile navigation.
 
 `ToastProvider` wraps the whole sheet in `App.tsx`; `useToast()` must be used inside it. Reader
 settings stay controlled: the specimen persists them with `usePersistentState`. An overlay

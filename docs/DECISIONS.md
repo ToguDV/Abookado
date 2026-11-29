@@ -1,0 +1,282 @@
+# Decisions
+
+Append-only. New decisions go at the bottom with the next number; never rewrite an accepted one.
+If a decision is reversed, add a new ADR that supersedes it and mark this one `Superseded by
+ADR-XXXX`. Each entry carries the evidence that justified it, because the reason is the part that
+disappears first.
+
+---
+
+## ADR-0001 — Design tokens instead of arbitrary utilities
+
+**Status** Accepted · 2026-11-29
+
+**Context.** A component sheet with 47 specimens drifts: someone writes `text-[13px]`, someone else
+`text-[12.5px]`, and two months later the type scale is fiction.
+
+**Decision.** The whole scale lives in `tailwind.config.js`. Tailwind's default type ramp is
+**disabled**, so `text-xs`/`text-sm`/`text-base` literally do not exist. Arbitrary values are
+banned by `scripts/check-tokens.mjs`, which runs inside `npm run build`.
+
+**Consequences.** Adding a size means adding a token, which forces a deliberate decision and a
+README row. The guard is a plain Node script, not an ESLint plugin, so it also covers `.tsx`
+strings and inline styles; the cost is that it is regex-based and can be fooled by dynamic class
+names — accept it, the alternative is a lint stack nobody maintains.
+
+---
+
+## ADR-0002 — 12 px is the typographic floor
+
+**Status** Accepted · 2026-11-29
+
+**Context.** Earlier steps (`micro` 6 px, `tiny` 7 px, `label` 8 px) rendered text that was
+decoration pretending to be content.
+
+**Decision.** Nothing in the interface renders below 12 px. Those steps were folded into
+`eyebrow` and `body`, and the fluid cover/page sizes carry a `clamp()` minimum of 12 px.
+
+**Consequences.** Dense small text uses `eyebrow` (12 px, mono, caps) instead of shrinking.
+The one exception is behavioural: below ~72 px of cover width, `CoverArt` drops its lettering
+entirely rather than shrinking further.
+
+---
+
+## ADR-0003 — `palette.json` is the single source of the five brand colours
+
+**Status** Accepted · 2026-11-29
+
+**Context.** Five colours were being retyped in `tailwind.config.js`, in covers, in the wordmark
+and in mock data. They had already diverged once.
+
+**Decision.** `src/lib/palette.json` holds them. Tailwind, `App.tsx`, `Wordmark` and `lib/books.ts`
+import it. Hex values in `.tsx` fail the token guard.
+
+**Consequences.** The UI accent is *derived*, not equal: `#4F5D43` in light mode to clear AA
+contrast, Jet Stream in dark. Covers keep the exact palette because they are objects, not surfaces.
+
+---
+
+## ADR-0004 — No external images, no gradients; covers are generated
+
+**Status** Accepted · 2026-11-29
+
+**Context.** A library UI needs book art. Fetching covers means an external dependency, an API key,
+a cache and a legal grey area.
+
+**Decision.** Covers are generated from the palette: a type treatment plus one linear motif. No
+`<img>` from the network, no gradients anywhere in the interface.
+
+**Consequences.** Zero network cost and perfect light/dark behaviour; the app will need a real
+cover path later (`CoverArt` swaps to `<img>` keeping `aspect-cover` and the ring), plus extracted
+cover caching on the server.
+
+---
+
+## ADR-0005 — Components are controlled by default
+
+**Status** Accepted · 2026-11-29
+
+**Context.** Half the kit kept its own `useState` for the value, which makes a component unusable
+inside a form or a persisted flow.
+
+**Decision.** Internal state only for ephemeral UI (open/closed, focus, hover). `useControllableState`
+provides the two modes: pass `value` and it is controlled, omit it and it keeps its own state.
+
+**Consequences.** Two specimens currently violate it (`SearchField`, `UploadRow` demos) and are
+expected to be fixed when touched. Every new value-bearing component must accept `value` +
+`onChange`.
+
+---
+
+## ADR-0006 — The sheet simulates upload and reading on purpose
+
+**Status** Accepted · 2026-11-29
+
+**Context.** The natural next step after a component sheet is "make it real", which would mean a
+parser, a store and a PDF engine inside the catalogue.
+
+**Decision.** Upload progress is a timer; the reader preview is text bars on hard-coded pages; the
+library is 12 mock books. Documented as simulated in the README and in `AGENTS.md`.
+
+**Consequences.** `src/` stays a design artefact that renders instantly with no fixtures. The real
+pipeline lives in the app; the engine was validated separately in `spike/` instead of polluting
+the catalogue.
+
+---
+
+## ADR-0007 — `foliate-js` as the reading engine
+
+**Status** Accepted · 2026-11-29
+
+**Context.** `epub.js` is the obvious default and it is dead: last npm release `0.3.93` in
+February 2022, 519 open issues, and both Foliate 3.0 and KDE's Arianna migrated off it. Alternatives
+evaluated: `foliate-js`, `@readium/navigator`, `@prose-reader/core`, `@likecoin/epub-ts`.
+
+**Decision.** `foliate-js`, vendored at commit `78914aef`, MIT.
+
+**Consequences.**
+- Wins on *one surface for both formats*: its `pdf.js` module plugs pdf.js into the same paginator,
+  so EPUB and PDF share the reader UI and one position model. Readium meant two readers and two
+  models to reconcile — unacceptable for a one-person project.
+- No TypeScript: zero `.d.ts` across 240 files, so we own a shim and keep it out of `tsc`.
+- No releases or tags: pin by commit SHA, never by semver range.
+- No React: the glue is ours (~200–300 lines for a real reader).
+- Small community (1.1k stars) but readable MIT source, so forking is an option.
+- Rejected: `epub.js` (abandoned), `@likecoin/epub-ts` (24 stars, one org, inherits the epub.js
+  iframe model), `@prose-reader/core` (v47, solo, no React package), `@readium/navigator` (correct
+  but heavy conceptual surface for a single user).
+
+---
+
+## ADR-0008 — Reading is client-side; the server only serves bytes
+
+**Status** Accepted · 2026-11-29
+
+**Context.** A 1-core, 2 GB VPS cannot afford server-side pagination, EPUB extraction or thumbnail
+generation in the request path.
+
+**Decision.** The browser parses, paginates and renders. The server stores files, keeps SQLite and
+answers HTTP.
+
+**Consequences.** Per-book open times are 374–876 ms locally even for 89 MB PDFs. The trade-off is
+paid on the wire, not on the CPU: opening fetches the whole file (see ADR-0014). Server-side
+extraction was rejected because it also freezes the sanitisation strategy at import time.
+
+---
+
+## ADR-0009 — `vendor/foliate-js/pdf.js` is patched for Vite
+
+**Status** Accepted · 2026-11-29
+
+**Context.** Its line 1 resolved pdf.js assets with ``new URL(`vendor/pdfjs/${path}`, import.meta.url)``.
+Vite's `assetImportMetaUrl` plugin turns that dynamic form into an import glob that eagerly imports
+every sibling — including `.map` JSON files, which the browser refuses to load as modules. Opening
+a PDF returned **500**, then a MIME error, then a worker 404. Three failures, one root cause.
+
+**Decision.** Patch the vendored file: resolve against a static base, and restore the trailing slash
+that Vite drops when rewriting the URL. Delete the vendored source maps (7.4 MB of dead weight).
+Both patches are commented inline in the file.
+
+**Consequences.** PDF works in dev. A production build still needs `vendor/pdfjs/` reachable as
+static assets; that is an open gap, and the reason re-vendoring requires re-running the spike.
+
+---
+
+## ADR-0010 — Positions and annotations are keyed by book id, never by format
+
+**Status** Accepted · 2026-11-29
+
+**Context.** The prototype stored reading position under a key derived from the file format
+(`spike:pos:epub`). Opening a second EPUB restored the first book's CFI into it, and `epubcfi.js`
+threw `setEnd: parameter 1 is not of type 'Node'` — the reader failed to open at all.
+
+**Decision.** Every position and annotation row carries the book id. Nothing is keyed by format,
+file extension, list index or slug.
+
+**Consequences.** A corrupted restore is impossible by construction instead of by careful review.
+The same rule applies to cached covers, offline blobs and annotation lookups.
+
+---
+
+## ADR-0011 — Single-user authentication, no registration
+
+**Status** Accepted · 2026-11-29
+
+**Context.** "Sign in with my credentials" for a library of one. A users table, password reset,
+email verification and roles would be pure surface area.
+
+**Decision.** One credential, verified against a hash, session in an `httpOnly` cookie. No
+registration, no roles, no password reset flow.
+
+**Consequences.** The login is a door for exposing the site to the internet, not an identity
+system. If the library is ever shared, this is the decision that must be superseded first — the
+data model already assumes a single owner (`book.added_at`, no `owner_id`).
+
+---
+
+## ADR-0012 — Offline is explicit per book, last write wins
+
+**Status** Accepted · 2026-11-29
+
+**Context.** "PWA" can mean anything from an installable shell to a fully offline catalogue.
+Precaching everything is impossible (340 MB today) and full offline sync needs conflict resolution.
+
+**Decision.** The shell loads offline. A book is available offline only when explicitly saved, and
+its bytes are cached client-side. Progress is last-write-wins with a timestamp.
+
+**Consequences.** No merge UI, no vector clocks, no operation log. The cost is that reading the
+same book on two devices offline loses one side's progress; acceptable for a single reader.
+
+---
+
+## ADR-0013 — Node/TS + SQLite on the server
+
+**Status** Accepted · 2026-11-29
+
+**Context.** The VPS has 1 core and 2 GB. The client is TypeScript. The data is a catalogue plus a
+few hundred MB of files — relational, small, single-user.
+
+**Decision.** Node with TypeScript, `better-sqlite3` (synchronous, in-process), one process behind a
+reverse proxy.
+
+**Consequences.** One language and shared types between client and server; ~60–100 MB RSS, which
+leaves room for the OS page cache that makes SQLite fast. Go would use less memory (~15–30 MB) and
+is the fallback if RAM ever becomes the binding constraint; Python was rejected as the most
+memory-hungry and the most deployment friction. Postgres was rejected: a second daemon on a 2 GB
+box to serve one user.
+
+---
+
+## ADR-0014 — Accept full-file downloads for now
+
+**Status** Open · 2026-11-29
+
+**Context.** `foliate-js` fetches the whole file before opening (`fetchFile`), ignoring `Range`.
+The prototype server already answers `206` correctly; the engine just does not ask. Over a network,
+an 89 MB PDF is an 89 MB download before the first page.
+
+**Decision (provisional).** Ship with full downloads for EPUB (typically < 20 MB) and revisit for
+PDF, where pdf.js supports range loading natively.
+
+**Consequences.** If revisited, the clean path is a custom loader: pdf.js `getDocument({ url, range })`
+instead of foliate's `makePDF(file)`, keeping the same `Book` interface. Not worth the patch until
+there is a real network to measure.
+
+---
+
+## ADR-0015 — The prototype was removed; the engine is documented, not vendored
+
+**Status** Accepted · 2026-11-29
+
+**Context.** A throwaway prototype validated the reading engine against the real library: EPUB,
+PDF and AZW3 opened, positions restored, highlights painted. It lived in three untracked trees —
+`spike/` (~112 KB of app and test scripts), `vendor/foliate-js/` (5.8 MB, pinned at `78914aef` plus
+two patches) and `public/books/` (1.7 MB of fixtures). The owner asked to keep only the
+documentation, and removing untracked trees also removes the only working copy.
+
+**Decision.** Remove all three. Keep the measurements and the patch knowledge here. Do not vendor
+the engine into the repository again until the application that consumes it is being written.
+
+**Consequences.**
+
+- Every number in `ARCHITECTURE.md` stays valid as a record, but nothing in the repo can reproduce
+  it until the app exists. The provenance is this ADR.
+- Re-vendoring means re-applying two patches to `pdf.js`. The code is exactly:
+
+  ```js
+  // replace:  new URL(`vendor/pdfjs/${path}`, import.meta.url)
+  const pdfjsBase = new URL('./vendor/pdfjs/', import.meta.url)
+  // Vite rewrites the URL above and drops the trailing slash
+  if (!pdfjsBase.pathname.endsWith('/')) pdfjsBase.pathname += '/'
+  const pdfjsPath = path => new URL(path, pdfjsBase).toString()
+  ```
+
+  and then delete `vendor/pdfjs/*.map` (7.4 MB of source maps that the glob would otherwise import
+  as modules). Rationale in ADR-0009.
+- **Ordering matters more than it looks.** Attach `load`, `relocate`, `create-overlay` and
+  `draw-annotation` listeners **before** `await view.open(...)`. Attaching them afterwards misses
+  the first section's events, which produced a false conclusion during the prototype ("PDF does not
+  emit `relocate` on open"). It does: 1 event on open, 2 for EPUB.
+- The prototype's browser checks (25 fixture assertions, 15 annotation assertions, a 10-book sweep)
+  are gone with it. They were worth writing and should come back as the app's smoke suite, not as a
+  side project.
