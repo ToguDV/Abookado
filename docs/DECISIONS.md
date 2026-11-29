@@ -588,8 +588,9 @@ are stored without inventing a sync protocol before there is a second device.
   into a runtime guard.
 - **Highlights are created from a text selection on flowable EPUB.** The selection gives the
   CFI and the excerpt; the annotation is painted through the engine's `draw-annotation` event
-  with the app's own SVG highlight, and `create-overlay` re-adds every annotation that resolves
-  to the new section. Notes are annotations of kind `note` and are edited through `PATCH`.
+  with the app's own SVG highlight, and `create-overlay` replays every annotation that resolves
+  to the new section, oldest first, because the engine keeps one paint per CFI (ADR-0023).
+  Notes are annotations of kind `note` and are edited through `PATCH`.
 - **PDF/fixed-layout offers bookmarks, not text highlights.** A bookmark is a base page CFI and
   works; drawing a range highlight on a canvas remains unverified and is not offered rather than
   shipped broken.
@@ -605,3 +606,47 @@ are stored without inventing a sync protocol before there is a second device.
 - Highlight painting lives in the app, not in the vendored engine; updating foliate-js does not
   change the stored CFI or the drawing code.
 - PDF text highlights remain a known gap, now explicit in the UI instead of a crash.
+
+---
+
+## ADR-0023 — Annotation identity is positional, and the engine keeps one paint per CFI
+
+**Status** Accepted · 2026-11-30
+
+**Context.** ADR-0022 keyed annotations by a CFI and let the client paint them. Two
+consequences only surfaced in use. The vendored `Overlayer` keeps a `Map` keyed by the raw
+CFI and `add()` removes that key first, so two annotations sharing a CFI — a highlight and a
+note from one selection, or one passage in two colours — share a slot, and deleting either
+un-painted the other. And a bookmark stored `relocate`'s page CFI, which encodes the visible
+range and therefore changes on every reflow: the toolbar compared strings, so the icon
+hollowed out after A+/A− and the duplicate guard stopped matching.
+
+**Decision.**
+
+- **One paint per CFI is accepted, not hidden.** The newest of two annotations that share a
+  CFI is the one painted: the client repaints the newest survivor after a delete, and
+  `create-overlay` replays oldest-first so the newest lands in the slot last. Bookmarks are
+  never painted and take no part. `draw-annotation` stays the single painter.
+- **A bookmark is the page on screen, not a string.** New bookmarks store the precise page
+  CFI (`relocate`'s, as before), so "go to" lands on the page. Matching resolves that CFI to
+  a `Range` in the displayed section and asks whether its start point falls inside the
+  visible range; with no comparable anchor it falls back to the resolved section index, and
+  for fixed layout, where the CFI already is the base page CFI, it compares verbatim. One
+  predicate decides the toolbar state, the add/remove decision and the duplicate guard.
+- **A CFI is resolved before the engine sees it.** `resolveNavigation` reports failure as
+  `undefined`, which `addAnnotation`/`deleteAnnotation` destructure, so paint, repaint and
+  delete are all gated on resolution. A bookmark with a dead CFI stays listed and deletable.
+- **Clearing a note is explicit.** A note PATCH is skipped when the text is unchanged, an
+  empty draft cannot be submitted, and an empty textarea only sends when the button says
+  "Clear note"; a response that outlives its dialog no longer resets a newer draft.
+
+**Consequences.**
+
+- A highlight and a note on one passage both survive deleting the other; while both exist,
+  the paint shows the newer colour.
+- Bookmarking is page-precise and survives text size, line height, margins and window width,
+  at the cost of resolving each bookmark's CFI on render (a string parse, no I/O).
+- Nothing migrates: a bookmark stored under the old range CFI matches by position, so a
+  reflow moves the page it points at only as far as the text moved.
+- The client may no longer assume a stored CFI resolves. Progress keeps the ADR-0022 rule:
+  resolve after `open`, discard on failure.

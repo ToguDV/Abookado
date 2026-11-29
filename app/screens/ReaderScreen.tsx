@@ -184,6 +184,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /* which note dialog a pending request belongs to; a late response must not
    * reset a draft the user has moved on to */
   const noteOwnerRef = useRef(0)
+  /* the range the engine currently displays; bookmark identity is positional */
+  const visibleRangeRef = useRef<Range | null>(null)
 
   const progressTimer = useRef<number | null>(null)
   const pendingProgress = useRef<{ bookId: number; progress: SaveProgressRequest } | null>(null)
@@ -249,6 +251,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setNoteDraft(null)
       setEditingNote(null)
       annotationsRef.current = []
+      visibleRangeRef.current = null
       setAnnotations([])
 
       try {
@@ -302,6 +305,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           /* PDF and fixed-layout positions are page indices; a range CFI in a
            * canvas text layer is not verified (see ADR-0022). */
           const cfi = fixedRef.current ? mounted.getCFI(section) : detail.cfi
+          visibleRangeRef.current = detail.range ?? null
 
           setCurrentHref(detail.tocItem?.href)
           setSelection(null)
@@ -381,12 +385,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             .sort((left, right) => left.id - right.id)
 
           for (const annotation of paintable) {
+            /* the engine destructures the anchor it resolves, so a CFI that no
+             * longer resolves would reject `addAnnotation`: skip those */
+            let target: number | undefined
             try {
-              if (mounted.resolveNavigation(annotation.cfi)?.index !== index) continue
-              void mounted.addAnnotation({ value: annotation.cfi, ...annotation })
+              target = mounted.resolveNavigation(annotation.cfi)?.index
             } catch {
-              /* an annotation that no longer resolves to this section */
+              target = undefined
             }
+            if (target !== index) continue
+            void mounted.addAnnotation({ value: annotation.cfi, ...annotation })
           }
         })
 
@@ -580,26 +588,64 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     toast({ message, tone: 'danger' })
   }
 
-  /* A page CFI carries the layout of the visible range, so it changes on every
-   * reflow. A bookmark is identified by its section index instead: resolve
-   * whatever CFI it was stored with (old range CFIs still resolve). */
-  function cfiSection(cfi: string): number | undefined {
+  /** Does a CFI still resolve? The engine destructures the anchor it resolves
+   * and throws on `undefined`, so nothing may be passed on unless it does. */
+  function cfiResolves(cfi: string): boolean {
+    const view = viewRef.current?.book ? viewRef.current : null
+    if (!view) return false
+    try {
+      return view.resolveNavigation(cfi) !== undefined
+    } catch {
+      return false
+    }
+  }
+
+  /** The anchor of a CFI as a `Range` in `doc`, when the engine offers one. */
+  function cfiRange(cfi: string, doc: Document): Range | undefined {
     const view = viewRef.current?.book ? viewRef.current : null
     if (!view) return undefined
     try {
-      return view.resolveNavigation(cfi)?.index
+      const anchor = view.resolveNavigation(cfi)?.anchor
+      if (typeof anchor !== 'function') return undefined
+      const anchored = anchor(doc) as Range | null
+      return anchored?.startContainer ? anchored : undefined
     } catch {
       return undefined
     }
   }
 
-  function sectionCfi(section: number): string | undefined {
-    const view = viewRef.current?.book ? viewRef.current : null
-    if (!view) return undefined
+  /**
+   * Is this bookmark the page on screen? A page CFI carries the layout of the
+   * visible range, so text size, margins or width replace it: compare position,
+   * never the string. Most precise test first:
+   *  1. flowable EPUB: the bookmark's start point lies inside the displayed
+   *     range (a live `Range` test, so a reflow can move both and still agree);
+   *  2. no comparable anchor (image-only page, unusable CFI): same section, by
+   *     the index `resolveNavigation` reports;
+   *  3. fixed layout: the CFI *is* the base page CFI, so compare it verbatim.
+   */
+  function bookmarkOnCurrentPage(annotation: ReaderAnnotation): boolean {
+    if (!ready || !position) return false
+    if (fixedLayout) return annotation.cfi === position.cfi
+
+    let index: number | undefined
     try {
-      return view.getCFI(section)
+      index = viewRef.current?.resolveNavigation(annotation.cfi)?.index
     } catch {
-      return undefined
+      index = undefined
+    }
+    if (index === undefined || index !== position.section) return false
+
+    const range = visibleRangeRef.current
+    const doc = range?.startContainer.ownerDocument ?? null
+    if (!range || !doc) return true
+
+    const anchored = cfiRange(annotation.cfi, doc)
+    if (!anchored) return true
+    try {
+      return range.comparePoint(anchored.startContainer, anchored.startOffset) === 0
+    } catch {
+      return true
     }
   }
 
@@ -608,22 +654,24 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const view = viewRef.current
     if (!view) return
     const survivor = newestAtCfi(annotationsRef.current, cfi)
-    if (survivor) void view.addAnnotation({ value: survivor.cfi, ...survivor })
-    else void view.deleteAnnotation({ value: cfi })
+    if (survivor && cfiResolves(survivor.cfi)) {
+      void view.addAnnotation({ value: survivor.cfi, ...survivor })
+      return
+    }
+    if (cfiResolves(cfi)) void view.deleteAnnotation({ value: cfi })
   }
 
   async function saveAnnotation(input: CreateAnnotationRequest) {
     if (annotationPending) return
-    if (input.kind === 'bookmark') {
-      const section = cfiSection(input.cfi)
-      if (
-        section !== undefined &&
-        annotationsRef.current.some(
-          (item) => item.kind === 'bookmark' && cfiSection(item.cfi) === section,
-        )
-      ) {
-        return
-      }
+    /* a new bookmark always marks the page on screen, so the page test that
+     * decides the toolbar state also decides whether this card is a duplicate */
+    if (
+      input.kind === 'bookmark' &&
+      annotationsRef.current.some(
+        (item) => item.kind === 'bookmark' && bookmarkOnCurrentPage(item),
+      )
+    ) {
+      return
     }
     /* a note request belongs to the dialog that started it */
     const owner = input.kind === 'note' ? noteOwnerRef.current : null
@@ -636,7 +684,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setAnnotations(next)
 
       const view = viewRef.current
-      if (view && created.kind !== 'bookmark') {
+      if (view && created.kind !== 'bookmark' && cfiResolves(created.cfi)) {
         /* replaces the slot, so this annotation is the one painted */
         void view.addAnnotation({ value: created.cfi, ...created })
       }
@@ -693,23 +741,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     }
   }
 
-  const bookmarkSection = ready && position ? position.section : undefined
-  const bookmark =
-    bookmarkSection === undefined
-      ? undefined
-      : annotations.find(
-          (item) => item.kind === 'bookmark' && cfiSection(item.cfi) === bookmarkSection,
-        )
+  const bookmark = annotations.find(
+    (item) => item.kind === 'bookmark' && bookmarkOnCurrentPage(item),
+  )
 
   const toggleBookmark = () => {
-    if (bookmarkSection === undefined) return
+    const cfi = ready ? position?.cfi : undefined
+    if (!cfi) return
     if (bookmark) {
       void removeAnnotation(bookmark)
       return
     }
-    /* a base CFI is stable across text size, margins and window width */
-    const cfi = sectionCfi(bookmarkSection)
-    if (cfi) void saveAnnotation({ kind: 'bookmark', cfi, color: 'opal' })
+    /* the precise page CFI, so "go to" lands on the page and a reflow only
+     * moves the position, not the identity */
+    void saveAnnotation({ kind: 'bookmark', cfi, color: 'opal' })
   }
 
   function jumpTo(annotation: ReaderAnnotation) {
