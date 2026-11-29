@@ -394,7 +394,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               target = undefined
             }
             if (target !== index) continue
-            void mounted.addAnnotation({ value: annotation.cfi, ...annotation })
+            void mounted
+              .addAnnotation({ value: annotation.cfi, ...annotation })
+              .catch(() => undefined)
           }
         })
 
@@ -588,13 +590,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     toast({ message, tone: 'danger' })
   }
 
-  /** Does a CFI still resolve? The engine destructures the anchor it resolves
-   * and throws on `undefined`, so nothing may be passed on unless it does. */
+  /** Does a CFI still resolve to a position? `resolveNavigation` is not an
+   * oracle: `resolveHref` answers `null` for a miss and `resolveCFI` answers
+   * index -1 once the spine item is gone, so `undefined` alone is not enough.
+   * The engine destructures the anchor it resolves and throws when it cannot
+   * use it, so nothing is passed on unless this holds. */
   function cfiResolves(cfi: string): boolean {
     const view = viewRef.current?.book ? viewRef.current : null
     if (!view) return false
     try {
-      return view.resolveNavigation(cfi) !== undefined
+      const resolved = view.resolveNavigation(cfi)
+      return resolved != null && resolved.index >= 0
     } catch {
       return false
     }
@@ -605,7 +611,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const view = viewRef.current?.book ? viewRef.current : null
     if (!view) return undefined
     try {
-      const anchor = view.resolveNavigation(cfi)?.anchor
+      const resolved = view.resolveNavigation(cfi)
+      if (!resolved || resolved.index < 0) return undefined
+      const anchor = resolved.anchor
       if (typeof anchor !== 'function') return undefined
       const anchored = anchor(doc) as Range | null
       return anchored?.startContainer ? anchored : undefined
@@ -617,15 +625,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /**
    * Is this bookmark the page on screen? A page CFI carries the layout of the
    * visible range, so text size, margins or width replace it: compare position,
-   * never the string. Most precise test first:
-   *  1. flowable EPUB: the bookmark's start point lies inside the displayed
-   *     range (a live `Range` test, so a reflow can move both and still agree);
-   *  2. no comparable anchor (image-only page, unusable CFI): same section, by
-   *     the index `resolveNavigation` reports;
-   *  3. fixed layout: the CFI *is* the base page CFI, so compare it verbatim.
+   * never the string.
    */
   function bookmarkOnCurrentPage(annotation: ReaderAnnotation): boolean {
     if (!ready || !position) return false
+    /* fixed layout: the CFI *is* the base page CFI, so compare it verbatim */
     if (fixedLayout) return annotation.cfi === position.cfi
 
     let index: number | undefined
@@ -634,18 +638,34 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     } catch {
       index = undefined
     }
-    if (index === undefined || index !== position.section) return false
+    if (index === undefined || index < 0 || index !== position.section) return false
 
+    /* `relocate` always ships the range it painted (`#afterScroll`), and it is
+     * the event that sets `position`, so this only misses before the first one;
+     * an unknown range never marks a page */
     const range = visibleRangeRef.current
     const doc = range?.startContainer.ownerDocument ?? null
-    if (!range || !doc) return true
-
+    if (!range || !doc) return false
     const anchored = cfiRange(annotation.cfi, doc)
-    if (!anchored) return true
+    if (!anchored) return false
+
+    const start = anchored.startContainer
+    const offset = anchored.startOffset
     try {
-      return range.comparePoint(anchored.startContainer, anchored.startOffset) === 0
+      /* Compare points, not strings: `comparePoint` is 0 for a point at or after
+       * the range start and at or before its end, so the end has to be excluded
+       * by hand — the paginator gives page N's end offset and page N+1's start
+       * offset the same boundary point in a straddling text node, and that point
+       * belongs to page N+1. Containment is therefore half-open [start, end): a
+       * bookmark starting exactly at the range start is inside, exactly at the
+       * range end is not. */
+      if (range.comparePoint(start, offset) !== 0) return false
+      const end = doc.createRange()
+      end.setStart(range.endContainer, range.endOffset)
+      end.collapse(true)
+      return end.comparePoint(start, offset) === -1
     } catch {
-      return true
+      return false
     }
   }
 
@@ -654,11 +674,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const view = viewRef.current
     if (!view) return
     const survivor = newestAtCfi(annotationsRef.current, cfi)
+    /* the engine's async body throws on a CFI it cannot use, and the caller does
+     * not await: every paint call carries its own catch */
     if (survivor && cfiResolves(survivor.cfi)) {
-      void view.addAnnotation({ value: survivor.cfi, ...survivor })
+      void view
+        .addAnnotation({ value: survivor.cfi, ...survivor })
+        .catch(() => undefined)
       return
     }
-    if (cfiResolves(cfi)) void view.deleteAnnotation({ value: cfi })
+    if (cfiResolves(cfi)) {
+      void view.deleteAnnotation({ value: cfi }).catch(() => undefined)
+    }
   }
 
   async function saveAnnotation(input: CreateAnnotationRequest) {
@@ -686,7 +712,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       const view = viewRef.current
       if (view && created.kind !== 'bookmark' && cfiResolves(created.cfi)) {
         /* replaces the slot, so this annotation is the one painted */
-        void view.addAnnotation({ value: created.cfi, ...created })
+        void view
+          .addAnnotation({ value: created.cfi, ...created })
+          .catch(() => undefined)
       }
 
       if (owner !== null && noteOwnerRef.current !== owner) return
