@@ -1,8 +1,19 @@
-import { ArrowLeft, ListTree } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Highlighter, ListTree, MessageSquarePlus } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { BookDetail } from '../../shared/books.ts'
+import type {
+  AnnotationColor,
+  CreateAnnotationRequest,
+  ReaderAnnotation,
+  ReadingProgress,
+  SaveProgressRequest,
+} from '../../shared/reader.ts'
 import { Alert } from '../../src/components/Alert'
+import { AnnotationsPanel } from '../../src/components/AnnotationsPanel'
+import type { Annotation as PanelAnnotation } from '../../src/components/AnnotationsPanel'
 import { Button, IconButton } from '../../src/components/Button'
+import { Dialog } from '../../src/components/Dialog'
 import { Drawer } from '../../src/components/Drawer'
 import { ProgressBar } from '../../src/components/Progress'
 import { ReaderSettings } from '../../src/components/ReaderSettings'
@@ -11,13 +22,22 @@ import { ReaderToolbar } from '../../src/components/ReaderToolbar'
 import { Spinner } from '../../src/components/Spinner'
 import { TableOfContents } from '../../src/components/TableOfContents'
 import type { Chapter } from '../../src/components/TableOfContents'
+import { Textarea } from '../../src/components/Textarea'
+import { useToast } from '../../src/components/ToastProvider'
+import palette from '../../src/lib/palette.json'
 import { usePersistentState } from '../../src/lib/usePersistentState'
 import {
   ApiError,
   bookFileUrl,
+  createAnnotation,
+  deleteAnnotation,
   downloadBookFile,
   getBook,
+  getProgress,
   libraryErrorMessage,
+  listAnnotations,
+  saveProgress,
+  updateAnnotation,
 } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import {
@@ -34,11 +54,60 @@ import { useSession } from '../lib/session'
 type Phase = 'loading' | 'downloading' | 'preparing' | 'ready' | 'error'
 
 type Position = {
+  cfi: string
   fraction: number
   section: number
   sections: number
-  location: number
-  locations: number
+}
+
+type Selection = {
+  cfi: string
+  excerpt: string
+  /** Viewport coordinates of the selected range. */
+  left: number
+  top: number
+  bottom: number
+}
+
+type DrawHighlight = (
+  rects: Array<Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>>,
+  options: { color: string },
+) => SVGGElement
+
+const HIGHLIGHT_COLORS: Record<AnnotationColor, string> = {
+  moss: palette.axolotl,
+  sage: palette.morning,
+  sand: palette.vanilla,
+  opal: palette.opal,
+}
+
+const HIGHLIGHT_ORDER: AnnotationColor[] = ['moss', 'sage', 'sand', 'opal']
+
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/**
+ * The engine hands `draw` a function and the rects; this is our highlight
+ * painter, equivalent to `Overlayer.highlight` but without reaching into the
+ * vendor module from the app bundle.
+ */
+function drawHighlight(
+  rects: Array<Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>>,
+  { color }: { color: string },
+): SVGGElement {
+  const group = document.createElementNS(SVG_NS, 'g') as SVGGElement
+  group.setAttribute('fill', color)
+  group.style.opacity = '0.32'
+
+  for (const { left, top, width, height } of rects) {
+    const rect = document.createElementNS(SVG_NS, 'rect')
+    rect.setAttribute('x', String(left))
+    rect.setAttribute('y', String(top))
+    rect.setAttribute('width', String(width))
+    rect.setAttribute('height', String(height))
+    group.append(rect)
+  }
+
+  return group
 }
 
 function toChapters(items: FoliateTocItem[], depth = 0): Chapter[] {
@@ -46,6 +115,10 @@ function toChapters(items: FoliateTocItem[], depth = 0): Chapter[] {
     { id: item.href, title: tocLabel(item.label), depth },
     ...toChapters(item.subitems ?? [], depth + 1),
   ])
+}
+
+function shortDate(milliseconds: number): string {
+  return new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' }).format(milliseconds)
 }
 
 function readerError(error: unknown): string {
@@ -57,10 +130,11 @@ function readerError(error: unknown): string {
 
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
   const { signOut } = useSession()
+  const { toast } = useToast()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<FoliateView | null>(null)
   const closeRef = useRef(onClose)
-  closeRef.current = onClose
+  const selectionMenuRef = useRef<HTMLDivElement>(null)
 
   const [book, setBook] = useState<BookDetail | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -70,7 +144,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const [currentHref, setCurrentHref] = useState<string | undefined>(undefined)
   const [position, setPosition] = useState<Position | null>(null)
   const [fixedLayout, setFixedLayout] = useState(false)
-  const [drawer, setDrawer] = useState<'toc' | null>(null)
+  const [drawer, setDrawer] = useState<'toc' | 'annotations' | null>(null)
+  const [annotations, setAnnotations] = useState<ReaderAnnotation[]>([])
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [noteDraft, setNoteDraft] = useState<Selection | null>(null)
+  const [editingNote, setEditingNote] = useState<ReaderAnnotation | null>(null)
+  const [noteText, setNoteText] = useState('')
+  const [annotationPending, setAnnotationPending] = useState(false)
+
   const [textSettings, setTextSettings] = usePersistentState<ReaderSettingsValue>(
     'library-reader-settings',
     defaultReaderSettings,
@@ -83,6 +164,51 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   settingsRef.current = settings
   const fixedRef = useRef(false)
   fixedRef.current = fixedLayout
+  const annotationsRef = useRef<ReaderAnnotation[]>([])
+
+  const progressTimer = useRef<number | null>(null)
+  const pendingProgress = useRef<{ bookId: number; progress: SaveProgressRequest } | null>(null)
+
+  const flushProgress = useCallback(
+    (keepalive = false) => {
+      if (progressTimer.current !== null) {
+        window.clearTimeout(progressTimer.current)
+        progressTimer.current = null
+      }
+
+      const pending = pendingProgress.current
+      if (!pending) return
+      pendingProgress.current = null
+
+      void saveProgress(pending.bookId, pending.progress, { keepalive }).catch((failure: unknown) => {
+        if (failure instanceof ApiError && failure.status === 401) {
+          void signOut()
+          return
+        }
+        /* keep it for the next relocate or the next visit */
+        pendingProgress.current ??= pending
+      })
+    },
+    [signOut],
+  )
+
+  const queueProgress = useCallback(
+    (id: number, next: SaveProgressRequest) => {
+      pendingProgress.current = { bookId: id, progress: next }
+      if (progressTimer.current !== null) return
+      progressTimer.current = window.setTimeout(() => {
+        progressTimer.current = null
+        flushProgress()
+      }, 900)
+    },
+    [flushProgress],
+  )
+
+  const closeReader = useCallback(() => {
+    flushProgress(true)
+    onClose()
+  }, [flushProgress, onClose])
+  closeRef.current = closeReader
 
   /* open the book once per id; StrictMode's extra pass aborts the first one */
   useEffect(() => {
@@ -100,14 +226,36 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setPosition(null)
       setFixedLayout(false)
       fixedRef.current = false
+      setSelection(null)
+      setNoteDraft(null)
+      setEditingNote(null)
+      annotationsRef.current = []
+      setAnnotations([])
 
       try {
-        const detail = await getBook(bookId)
+        /* detail is required; memory failures fall back to a fresh start */
+        const optional = async <T,>(promise: Promise<T>, fallback: T): Promise<T> => {
+          try {
+            return await promise
+          } catch (failure) {
+            if (failure instanceof ApiError && failure.status === 401) throw failure
+            return fallback
+          }
+        }
+
+        const [detail, savedProgress, savedAnnotations] = await Promise.all([
+          getBook(bookId),
+          optional<ReadingProgress | null>(getProgress(bookId), null),
+          optional<ReaderAnnotation[]>(listAnnotations(bookId), []),
+        ])
         if (disposed) return
+
         setBook(detail)
         const pdf = detail.format === 'pdf'
         setFixedLayout(pdf)
         fixedRef.current = pdf
+        annotationsRef.current = savedAnnotations
+        setAnnotations(savedAnnotations)
         setPhase('downloading')
 
         const file = await downloadBookFile(bookId, {
@@ -130,20 +278,31 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         const onRelocate = (event: Event) => {
           const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
+          const section = detail.section?.current ?? 0
+
+          /* PDF and fixed-layout positions are page indices; a range CFI in a
+           * canvas text layer is not verified (see ADR-0022). */
+          const cfi = fixedRef.current ? mounted.getCFI(section) : detail.cfi
+
           setCurrentHref(detail.tocItem?.href)
+          setSelection(null)
           setPosition({
+            cfi,
             fraction: detail.fraction ?? 0,
-            section: detail.section?.current ?? 0,
+            section,
             sections: detail.section?.total ?? 1,
-            location: detail.location?.current ?? 0,
-            locations: detail.location?.total ?? 1,
+          })
+
+          queueProgress(bookId, {
+            cfi,
+            fraction: detail.fraction ?? 0,
+            section,
           })
         }
 
-        /* listeners must exist before `open`, or the first section's events are lost */
-        mounted.addEventListener('relocate', onRelocate)
-        mounted.addEventListener('load', (event) => {
-          const { doc } = (event as CustomEvent<{ doc: Document }>).detail
+        const onLoad = (event: Event) => {
+          const { doc, index } = (event as CustomEvent<{ doc: Document; index: number }>).detail
+
           doc.addEventListener('keydown', (key) => {
             if (key.key === 'ArrowLeft') {
               key.preventDefault()
@@ -156,7 +315,71 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               closeRef.current()
             }
           })
+
+          doc.addEventListener('mouseup', () => {
+            if (fixedRef.current) return
+            /* the selection is final after the mouseup has bubbled */
+            window.setTimeout(() => {
+              const selected = doc.getSelection()
+              if (!selected || selected.isCollapsed || selected.rangeCount === 0) return
+
+              const range = selected.getRangeAt(0)
+              const excerpt = selected.toString().replace(/\s+/g, ' ').trim().slice(0, 4000)
+              if (excerpt.length < 2) return
+
+              let cfi: string
+              try {
+                cfi = mounted.getCFI(index, range)
+              } catch {
+                return
+              }
+
+              const rect = range.getBoundingClientRect()
+              const frame = doc.defaultView?.frameElement as HTMLElement | null
+              const frameRect = frame?.getBoundingClientRect()
+
+              setSelection({
+                cfi,
+                excerpt,
+                left: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
+                top: (frameRect?.top ?? 0) + rect.top,
+                bottom: (frameRect?.top ?? 0) + rect.bottom,
+              })
+            }, 10)
+          })
+        }
+
+        /* listeners must exist before `open`, or the first section's events are lost */
+        mounted.addEventListener('relocate', onRelocate)
+        mounted.addEventListener('load', onLoad)
+
+        mounted.addEventListener('create-overlay', (event) => {
+          const { index } = (event as CustomEvent<{ index: number }>).detail
+          for (const annotation of annotationsRef.current) {
+            if (annotation.kind === 'bookmark') continue
+            try {
+              if (mounted.resolveNavigation(annotation.cfi)?.index !== index) continue
+              void mounted.addAnnotation({ value: annotation.cfi, ...annotation })
+            } catch {
+              /* an annotation that no longer resolves to this section */
+            }
+          }
         })
+
+        mounted.addEventListener('draw-annotation', (event) => {
+          const { draw, annotation } = (
+            event as CustomEvent<{
+              draw: (func: DrawHighlight, options: { color: string }) => void
+              annotation: { kind: string; color: AnnotationColor }
+            }>
+          ).detail
+
+          if (annotation.kind === 'bookmark') return
+          const color = HIGHLIGHT_COLORS[annotation.color] ?? palette.axolotl
+          draw(drawHighlight, { color })
+        })
+
+        mounted.addEventListener('show-annotation', () => setDrawer('annotations'))
 
         await mounted.open(file)
         if (disposed) {
@@ -170,7 +393,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         applyReaderSettings(mounted, settingsRef.current, fixed)
         setChapters(toChapters(mounted.book?.toc ?? []))
 
-        await mounted.init({ showTextStart: true })
+        /* A saved CFI is only valid inside this book; resolve before trusting it. */
+        let lastLocation: string | undefined
+        if (savedProgress?.cfi) {
+          try {
+            if (mounted.resolveNavigation(savedProgress.cfi)) lastLocation = savedProgress.cfi
+          } catch {
+            lastLocation = undefined
+          }
+        }
+
+        await mounted.init({
+          lastLocation,
+          showTextStart: !lastLocation,
+        })
         if (disposed) return
         setPhase('ready')
       } catch (failure) {
@@ -193,7 +429,24 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       viewRef.current = null
       hostRef.current?.replaceChildren()
     }
-  }, [bookId, signOut])
+  }, [bookId, queueProgress, signOut])
+
+  /* flush the last page on unload and on the way out */
+  useEffect(() => {
+    const onPageHide = () => flushProgress(true)
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushProgress(true)
+    }
+
+    window.addEventListener('pagehide', onPageHide)
+    document.addEventListener('visibilitychange', onVisibility)
+
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flushProgress(true)
+    }
+  }, [flushProgress])
 
   /* settings are applied without reopening the file */
   useEffect(() => {
@@ -205,6 +458,30 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       fixedLayout,
     )
   }, [textSettings, zoom, fixedLayout])
+
+  /* keep the selection menu focused and dismissible */
+  useEffect(() => {
+    if (!selection) return
+    const menu = selectionMenuRef.current
+    menu?.querySelector<HTMLButtonElement>('button')?.focus()
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setSelection(null)
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      if (menu?.contains(event.target as Node)) return
+      setSelection(null)
+    }
+
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [selection])
 
   /* window-level keys: the iframe handles its own */
   useEffect(() => {
@@ -221,7 +498,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         }
         return
       }
-      if (drawer) return
+      if (drawer || selection) return
 
       if (event.key === 'ArrowLeft') {
         event.preventDefault()
@@ -234,7 +511,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawer])
+  }, [drawer, selection])
 
   const ready = phase === 'ready'
   const fraction = position?.fraction ?? 0
@@ -253,7 +530,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const min = fixedLayout ? 50 : 80
     const max = fixedLayout ? 200 : 140
     if (fixedLayout) setZoom(Math.min(max, Math.max(min, zoom + delta)))
-    else setTextSettings({ ...textSettings, size: Math.min(max, Math.max(min, textSettings.size + delta)) })
+    else {
+      setTextSettings({
+        ...textSettings,
+        size: Math.min(max, Math.max(min, textSettings.size + delta)),
+      })
+    }
   }
 
   const saveFile = () => {
@@ -266,12 +548,148 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     link.remove()
   }
 
+  function reportAnnotationError(failure: unknown, message: string) {
+    if (failure instanceof ApiError && failure.status === 401) {
+      void signOut()
+      return
+    }
+    toast({ message, tone: 'danger' })
+  }
+
+  async function saveAnnotation(input: CreateAnnotationRequest) {
+    if (annotationPending) return
+    if (
+      input.kind === 'bookmark' &&
+      annotationsRef.current.some(
+        (item) => item.kind === 'bookmark' && item.cfi === input.cfi,
+      )
+    ) {
+      return
+    }
+    setAnnotationPending(true)
+
+    try {
+      const created = await createAnnotation(bookId, input)
+      const next = [created, ...annotationsRef.current]
+      annotationsRef.current = next
+      setAnnotations(next)
+
+      const view = viewRef.current
+      if (view) {
+        if (created.kind !== 'bookmark') {
+          void view.addAnnotation({ value: created.cfi, ...created })
+        }
+        view.deselect()
+      }
+
+      setSelection(null)
+      setNoteDraft(null)
+      setNoteText('')
+    } catch (failure) {
+      reportAnnotationError(failure, 'The annotation could not be saved. Try again.')
+    } finally {
+      setAnnotationPending(false)
+    }
+  }
+
+  async function saveEditedNote() {
+    if (!editingNote || annotationPending) return
+    const note = noteText.trim()
+
+    setAnnotationPending(true)
+    try {
+      const updated = await updateAnnotation(bookId, editingNote.id, { note })
+      const next = annotationsRef.current.map((item) =>
+        item.id === updated.id ? updated : item,
+      )
+      annotationsRef.current = next
+      setAnnotations(next)
+      setEditingNote(null)
+      setNoteText('')
+    } catch (failure) {
+      reportAnnotationError(failure, 'The note could not be updated. Try again.')
+    } finally {
+      setAnnotationPending(false)
+    }
+  }
+
+  async function removeAnnotation(annotation: ReaderAnnotation) {
+    try {
+      await deleteAnnotation(bookId, annotation.id)
+      const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
+      annotationsRef.current = next
+      setAnnotations(next)
+      void viewRef.current?.deleteAnnotation({ value: annotation.cfi })
+    } catch (failure) {
+      reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
+    }
+  }
+
+  const bookmarkCfi = ready ? position?.cfi : undefined
+  const bookmark = bookmarkCfi
+    ? annotations.find((item) => item.kind === 'bookmark' && item.cfi === bookmarkCfi)
+    : undefined
+
+  const toggleBookmark = () => {
+    if (!bookmarkCfi) return
+    if (bookmark) void removeAnnotation(bookmark)
+    else void saveAnnotation({ kind: 'bookmark', cfi: bookmarkCfi, color: 'opal' })
+  }
+
+  function jumpTo(annotation: ReaderAnnotation) {
+    void viewRef.current?.goTo(annotation.cfi).then(() => setDrawer(null))
+  }
+
+  const annotationView = viewRef.current?.book ? viewRef.current : null
+  const panelAnnotations: PanelAnnotation[] = annotations.map((annotation) => {
+    let index: number | undefined
+    try {
+      index = annotationView?.resolveNavigation(annotation.cfi)?.index
+    } catch {
+      index = undefined
+    }
+
+    return {
+      id: String(annotation.id),
+      kind: annotation.kind,
+      page: (index ?? 0) + 1,
+      location:
+        index === undefined ? undefined : fixedLayout ? `p. ${index + 1}` : `Ch. ${index + 1}`,
+      excerpt: annotation.excerpt ?? undefined,
+      note: annotation.note ?? undefined,
+      color: annotation.color,
+      createdAt: shortDate(annotation.createdAt),
+    }
+  })
+
+  const panelById = new Map(annotations.map((annotation) => [String(annotation.id), annotation]))
+
+  const menuWidth = 204
+  const menuHeight = 92
+  const menuTop = selection
+    ? Math.min(
+        Math.max(
+          8,
+          selection.bottom + 8 > window.innerHeight - menuHeight
+            ? selection.top - menuHeight - 8
+            : selection.bottom + 8,
+        ),
+        window.innerHeight - menuHeight - 8,
+      )
+    : 0
+  const menuLeft = selection
+    ? Math.min(
+        Math.max(8, selection.left - menuWidth / 2),
+        window.innerWidth - menuWidth - 8,
+      )
+    : 0
+
   const stageBackground = fixedLayout ? undefined : readerThemeColor(settings.theme)
 
   return (
     <div className="flex h-dvh flex-col bg-canvas">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b border-line/80 bg-canvas px-1.5 sm:px-3">
-        <IconButton label="Back to library" onClick={onClose}>
+        <IconButton label="Back to library" onClick={closeReader}>
           <ArrowLeft size={16} aria-hidden />
         </IconButton>
 
@@ -284,12 +702,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           </p>
         </div>
 
-        <IconButton
-          label="Table of contents"
-          onClick={() => setDrawer('toc')}
-          disabled={chapters.length === 0}
-        >
+        <IconButton label="Table of contents" onClick={() => setDrawer('toc')} disabled={chapters.length === 0}>
           <ListTree size={16} aria-hidden />
+        </IconButton>
+
+        <IconButton label="Annotations" onClick={() => setDrawer('annotations')}>
+          <Highlighter size={16} aria-hidden />
         </IconButton>
 
         <ReaderSettings
@@ -300,7 +718,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       </header>
 
       <main
-        className={fixedLayout ? 'relative min-h-0 flex-1 overflow-hidden bg-shell' : 'relative min-h-0 flex-1 overflow-hidden'}
+        className={
+          fixedLayout
+            ? 'relative min-h-0 flex-1 overflow-hidden bg-shell'
+            : 'relative min-h-0 flex-1 overflow-hidden'
+        }
         style={stageBackground ? { background: stageBackground } : undefined}
       >
         <div ref={hostRef} className="absolute inset-0" />
@@ -313,7 +735,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                 title="The book could not be opened"
                 className="w-full max-w-panel"
                 action={
-                  <Button variant="secondary" onClick={onClose}>
+                  <Button variant="secondary" onClick={closeReader}>
                     Back to the library
                   </Button>
                 }
@@ -357,8 +779,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           onDecrease={() => nudge(-5)}
           onIncrease={() => nudge(5)}
           scaleLabel={fixedLayout ? 'page' : 'text'}
-          onDownload={book ? saveFile : undefined}
-          onClose={onClose}
+          bookmarked={Boolean(bookmark)}
+          onBookmark={ready ? toggleBookmark : undefined}
+          onDownload={ready && book ? saveFile : undefined}
+          onClose={closeReader}
         />
       </footer>
 
@@ -378,6 +802,149 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }}
         />
       </Drawer>
+
+      <Drawer
+        open={drawer === 'annotations'}
+        title="Annotations"
+        description={book?.title}
+        onClose={() => setDrawer(null)}
+        side="end"
+      >
+        <AnnotationsPanel
+          title="In this book"
+          emptyDescription={
+            fixedLayout
+              ? 'Bookmark a page from the toolbar. Text highlights are available in EPUB.'
+              : undefined
+          }
+          annotations={panelAnnotations}
+          onJump={(annotation) => {
+            const target = panelById.get(annotation.id)
+            if (target) jumpTo(target)
+          }}
+          onEdit={(annotation) => {
+            const target = panelById.get(annotation.id)
+            if (!target) return
+            setDrawer(null)
+            setEditingNote(target)
+            setNoteText(target.note ?? '')
+          }}
+          onDelete={(annotation) => {
+            const target = panelById.get(annotation.id)
+            if (target) void removeAnnotation(target)
+          }}
+        />
+      </Drawer>
+
+      {selection &&
+        createPortal(
+          <div
+            ref={selectionMenuRef}
+            role="toolbar"
+            aria-label="Add annotation"
+            className="fixed z-popover flex w-[204px] flex-col gap-1.5 rounded-xl bg-paper p-2 shadow-lift ring-1 ring-inset ring-line"
+            style={{ top: menuTop, left: menuLeft }}
+          >
+            <p className="px-1 font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
+              Highlight
+            </p>
+            <div className="flex items-center gap-1.5">
+              {HIGHLIGHT_ORDER.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  aria-label={`${color} highlight`}
+                  disabled={annotationPending}
+                  onClick={() =>
+                    void saveAnnotation({
+                      kind: 'highlight',
+                      cfi: selection.cfi,
+                      excerpt: selection.excerpt,
+                      color,
+                    })
+                  }
+                  className="h-7 w-7 rounded-full ring-1 ring-inset ring-line transition-transform duration-fast ease-soft hover:scale-110"
+                  style={{ backgroundColor: HIGHLIGHT_COLORS[color] }}
+                />
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  viewRef.current?.deselect()
+                  setNoteDraft(selection)
+                  setNoteText('')
+                  setSelection(null)
+                }}
+                disabled={annotationPending}
+                className="ml-1 inline-flex h-7 items-center gap-1 rounded-full px-2 text-meta text-ink-soft transition-colors duration-base hover:bg-wash hover:text-accent disabled:opacity-40"
+              >
+                <MessageSquarePlus size={12} aria-hidden />
+                Note
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      <Dialog
+        open={Boolean(noteDraft || editingNote)}
+        title={editingNote ? 'Edit note' : 'Add a note'}
+        description={
+          noteDraft || editingNote
+            ? (() => {
+                const excerpt = noteDraft?.excerpt ?? editingNote?.excerpt ?? ''
+                return `“${excerpt.length > 120 ? `${excerpt.slice(0, 120)}…` : excerpt}”`
+              })()
+            : undefined
+        }
+        onClose={() => {
+          setNoteDraft(null)
+          setEditingNote(null)
+          setNoteText('')
+        }}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setNoteDraft(null)
+                setEditingNote(null)
+                setNoteText('')
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (editingNote) {
+                  void saveEditedNote()
+                  return
+                }
+                if (!noteDraft || !noteText.trim()) return
+                void saveAnnotation({
+                  kind: 'note',
+                  cfi: noteDraft.cfi,
+                  excerpt: noteDraft.excerpt,
+                  note: noteText.trim(),
+                  color: 'sand',
+                })
+              }}
+              disabled={annotationPending || (!editingNote && !noteText.trim())}
+            >
+              {annotationPending ? 'Saving…' : editingNote ? 'Update note' : 'Save note'}
+            </Button>
+          </>
+        }
+      >
+        <Textarea
+          label="Note"
+          value={noteText}
+          onChange={(event) => setNoteText(event.target.value)}
+          maxLength={2000}
+          rows={4}
+          hint="It is attached to the passage and lives on the server."
+        />
+      </Dialog>
     </div>
   )
 }

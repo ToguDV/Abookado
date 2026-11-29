@@ -6,6 +6,7 @@ import type { Db } from './db.ts'
 import { registerAuthRoutes } from './auth/routes.ts'
 import { registerBookRoutes } from './catalogue/routes.ts'
 import { createStorage } from './catalogue/storage.ts'
+import { registerReaderRoutes } from './reader/routes.ts'
 
 export type AppOptions = {
   db: Db
@@ -46,6 +47,7 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
 
   registerAuthRoutes(app, { db, config })
   registerBookRoutes(app, { db, config, storage })
+  registerReaderRoutes(app, { db, config })
 
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'not_found' }))
 

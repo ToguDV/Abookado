@@ -15,7 +15,7 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, sync | auth, catalogue and reader live; progress next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, sync | auth, catalogue, reader and memory live; sync next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -32,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 21 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 22 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -74,8 +74,15 @@ applies. The toolbar turns pages, `A−`/`A+` changes text size or zoom, the dra
 of contents, and the settings popover controls theme, margins, line height and text size (EPUB)
 or zoom (PDF). Arrow keys work both in the app chrome and inside the book iframe; `Escape` closes
 the reader unless a drawer or popover is open. `GET /api/books/:id/file?download=1` is the
-download button. Positions and annotations are the next delivery, so the reader opens at the
-text start every time for now.
+download button.
+
+The reader remembers. On open it fetches the saved CFI and annotations, resolves the position
+against **this** book and drops it if it no longer resolves. Relocations are written back after
+900 ms and flushed on close, `pagehide` and `visibilitychange`. Selecting a passage on flowable
+EPUB opens a small palette: four highlight colours or a note. The annotations drawer lists
+bookmarks, highlights and notes, jumps to them and edits/deletes them. PDF and fixed-layout EPUB
+get page bookmarks; text highlights there are deliberately not offered until the range model is
+verified. A CFI is never reused across books (ADR-0010, ADR-0022).
 
 ### Catalogue API
 
@@ -98,6 +105,20 @@ are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info`, XMP fal
 the palette. `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment.
 `DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
+
+Reading memory is book-scoped and last-write-wins:
+
+```bash
+curl -b cookies.txt http://localhost:8787/api/books/1/progress
+curl -b cookies.txt -X PUT -H 'content-type: application/json' \
+  -d '{"cfi":"epubcfi(/6/10!/4/2,/3:0,/3:90)","fraction":0.24,"section":4}' \
+  http://localhost:8787/api/books/1/progress
+
+curl -b cookies.txt http://localhost:8787/api/books/1/annotations
+curl -b cookies.txt -X POST -H 'content-type: application/json' \
+  -d '{"kind":"highlight","cfi":"epubcfi(/6/10!/4/2,/3:0,/3:60)","excerpt":"…","color":"moss"}' \
+  http://localhost:8787/api/books/1/annotations
+```
 
 ## Themes
 
@@ -255,7 +276,7 @@ Cancel).
 | `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `counter`, `unit`, `canPrev`, `canNext`, `onPrev`, `onNext`, `onDecrease`, `onIncrease`, `bookmarked`, `onBookmark`, `onDownload` |
 | `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
 | `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets`, `variant` (`text`/`pdf`) |
-| `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete` |
+| `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete`, `emptyDescription` |
 | `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation`, `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |
 | `PreviewModal` | `components/PreviewModal.tsx` | `book`, `onClose` |

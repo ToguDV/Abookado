@@ -13,6 +13,8 @@ export type Annotation = {
   id: string
   kind: AnnotationKind
   page: number
+  /** Format-specific label, e.g. `Ch. 3`; falls back to `p. {page}`. */
+  location?: string
   excerpt?: string
   note?: string
   color?: AnnotationColor
@@ -66,7 +68,9 @@ export function AnnotationCard({
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon size={13} aria-hidden className="shrink-0 text-ink-muted" />
           <span className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">{label}</span>
-          <span className="font-mono text-eyebrow tabular-nums text-ink-muted">p. {annotation.page}</span>
+          <span className="font-mono text-eyebrow tabular-nums text-ink-muted">
+            {annotation.location ?? `p. ${annotation.page}`}
+          </span>
         </span>
         <span className="shrink-0 font-mono text-eyebrow text-ink-muted">{annotation.createdAt}</span>
       </header>
@@ -94,7 +98,7 @@ export function AnnotationCard({
         </button>
 
         <span className="flex items-center gap-0.5">
-          {onEdit && (
+          {onEdit && annotation.kind !== 'bookmark' && (
             <IconButton label="Edit annotation" size="sm" onClick={() => onEdit(annotation)}>
               <Pencil size={13} aria-hidden />
             </IconButton>
@@ -146,6 +150,7 @@ export function AnnotationsPanel({
   onEdit,
   onDelete,
   title = 'Annotations',
+  emptyDescription = 'Select a passage to add a highlight or a note.',
   className,
 }: {
   annotations: Annotation[]
@@ -155,6 +160,7 @@ export function AnnotationsPanel({
   onEdit?: (annotation: Annotation) => void
   onDelete?: (annotation: Annotation) => void
   title?: string
+  emptyDescription?: string
   className?: string
 }) {
   const [internalFilter, setInternalFilter] = useState('all')
@@ -200,7 +206,7 @@ export function AnnotationsPanel({
             showUpload={false}
             icon={<Bookmark size={16} aria-hidden />}
             title={filter === 'all' ? 'No annotations yet' : `No ${filter}s yet`}
-            description="Select a passage to add a highlight or a note."
+            description={emptyDescription}
           />
         ) : (
           visible.map((annotation) => (
