@@ -475,18 +475,18 @@ test('a second book owns its progress and annotations and book 1 stays untouched
     'a cross-book PATCH or DELETE must not move the row to book 1',
   )
 
-  /* Progress for a book that does not exist: 404 and nothing inserted. */
+  /* A progress write for a book that does not exist inserts nothing (the 404
+   * itself is covered by the first test). */
   const progressRows = () =>
     (db.prepare('select count(*) as count from progress').get() as { count: number }).count
   const before = progressRows()
   const ghostCfi = 'epubcfi(/6/12!/4/2,/1:0,/1:4)'
-  const ghostSave = await app.inject({
+  await app.inject({
     method: 'PUT',
     url: '/api/books/9999/progress',
     headers: { cookie },
     payload: { cfi: ghostCfi, fraction: 0.5, section: 0 },
   })
-  assert.equal(ghostSave.statusCode, 404)
   assert.equal(progressRows(), before)
   const ghostRows = db
     .prepare('select count(*) as count from progress where cfi = ?')
@@ -599,14 +599,35 @@ test('the annotation list payload carries every field, newest first', async () =
     insert.run(book.id, 'bookmark', 'epubcfi(/6/12!/4/2)', null, null, 'opal', tieAt, tieAt)
       .lastInsertRowid,
   )
-  assert.ok(higherId > lowerId)
+
+  /* The newest id inserted, with the oldest timestamp: `created_at` decides the
+   * order and `id` only breaks ties, so it has to sort last. */
+  const staleAt = highlight.createdAt - 5_000
+  const staleCfi = 'epubcfi(/6/2!/4/2)'
+  const staleId = Number(
+    insert.run(book.id, 'note', staleCfi, 'Earlier words', 'Older note', 'moss', staleAt, staleAt)
+      .lastInsertRowid,
+  )
 
   const tied = await listAnnotationsOf(app, cookie, book.id)
   const tiedAnnotations = (tied.json() as AnnotationListResponse).annotations
-  assert.equal(tiedAnnotations.length, 5)
-  assert.equal(tiedAnnotations[0].id, higherId)
-  assert.equal(tiedAnnotations[1].id, lowerId)
-  assert.deepEqual(tiedAnnotations.slice(2), annotations)
+  assert.deepEqual(
+    tiedAnnotations.map((item) => item.id),
+    [higherId, lowerId, bookmark.id, note.id, highlight.id, staleId],
+    'created_at desc decides the order; id desc only breaks ties',
+  )
+  assert.deepEqual(tiedAnnotations[5], {
+    id: staleId,
+    bookId: book.id,
+    kind: 'note',
+    cfi: staleCfi,
+    excerpt: 'Earlier words',
+    note: 'Older note',
+    color: 'moss',
+    createdAt: staleAt,
+    updatedAt: staleAt,
+  })
+  assert.deepEqual(tiedAnnotations.slice(2, 5), annotations)
 
   /* PATCH moves `updatedAt` only; `createdAt` is immutable. */
   await delay(10)
@@ -628,6 +649,9 @@ test('the annotation list payload carries every field, newest first', async () =
     payload: { note: '' },
   })
   assert.equal(clearedResponse.statusCode, 200)
+  const clearedNote = (clearedResponse.json() as AnnotationResponse).annotation
+  assert.ok(clearedNote.updatedAt > note.updatedAt, 'a PATCH must move updatedAt forward')
+  assert.equal(clearedNote.note, null)
 
   const afterPatch = await listAnnotationsOf(app, cookie, book.id)
   const afterPatchAnnotations = (afterPatch.json() as AnnotationListResponse).annotations
@@ -636,18 +660,8 @@ test('the annotation list payload carries every field, newest first', async () =
     tiedAnnotations.map((item) => item.id),
     'the list is ordered by created_at, so a PATCH must not reorder it',
   )
-  assert.deepEqual(afterPatchAnnotations[3], {
-    id: note.id,
-    bookId: book.id,
-    kind: 'note',
-    cfi: noteCfi,
-    excerpt: 'Selected words',
-    note: null,
-    color: 'sand',
-    createdAt: note.createdAt,
-    updatedAt: afterPatchAnnotations[3].updatedAt,
-  })
-  assert.ok(afterPatchAnnotations[3].updatedAt > note.createdAt)
+  assert.deepEqual(afterPatchAnnotations[3], clearedNote)
+  assert.equal(afterPatchAnnotations[3].createdAt, note.createdAt)
   assert.deepEqual(afterPatchAnnotations[4], {
     id: highlight.id,
     bookId: book.id,
@@ -659,6 +673,7 @@ test('the annotation list payload carries every field, newest first', async () =
     createdAt: highlight.createdAt,
     updatedAt: patched.updatedAt,
   })
+  assert.deepEqual(afterPatchAnnotations[5], tiedAnnotations[5])
 
   await app.close()
 })
