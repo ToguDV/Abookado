@@ -65,7 +65,11 @@ export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   return row ? toProgress(row) : null
 }
 
-/** Last write wins. The caller has already validated the CFI and the fraction. */
+/**
+ * Last write wins, but only forward in time: a write captured before the stored
+ * one is refused, so a slow or retried PUT cannot resurrect an older position.
+ * The caller has already validated the CFI and the fraction.
+ */
 export function saveProgress(
   db: Db,
   bookId: number,
@@ -74,6 +78,14 @@ export function saveProgress(
 ): ReadingProgress | null {
   if (!bookExists(db, bookId)) return null
 
+  const stored = db.prepare('select updated_at from progress where book_id = ?').get(bookId) as
+    | { updated_at: number }
+    | undefined
+
+  /* A client that sends no timestamp keeps plain last-write-wins, so two writes
+   * inside the same millisecond still both land. */
+  const updatedAt = input.updatedAt ?? Math.max(now, (stored?.updated_at ?? 0) + 1)
+
   db.prepare(
     `insert into progress (book_id, cfi, fraction, section, updated_at)
      values (?, ?, ?, ?, ?)
@@ -81,9 +93,11 @@ export function saveProgress(
        cfi = excluded.cfi,
        fraction = excluded.fraction,
        section = excluded.section,
-       updated_at = excluded.updated_at`,
-  ).run(bookId, input.cfi, input.fraction, input.section, now)
+       updated_at = excluded.updated_at
+     where excluded.updated_at > progress.updated_at`,
+  ).run(bookId, input.cfi, input.fraction, input.section, updatedAt)
 
+  /* the stored row, which is the input only when the write was accepted */
   return getProgress(db, bookId)
 }
 

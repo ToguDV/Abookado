@@ -45,6 +45,7 @@ const progressBody = {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
+    updatedAt: { type: 'integer', minimum: 0 },
   },
 } as const
 
@@ -102,6 +103,7 @@ export function registerReaderRoutes(
         cfi,
         fraction: request.body.fraction,
         section: request.body.section,
+        updatedAt: request.body.updatedAt,
       })
       if (!progress) return reply.code(404).send({ error: 'not_found' })
       return { progress }

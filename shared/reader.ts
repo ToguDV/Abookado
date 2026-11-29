@@ -22,6 +22,11 @@ export type SaveProgressRequest = {
   cfi: string
   fraction: number
   section: number
+  /**
+   * When the position was captured, so the server can refuse a write that is
+   * older than the stored one. Omitted by older clients; the server stamps it.
+   */
+  updatedAt?: number
 }
 
 export type AnnotationKind = 'bookmark' | 'highlight' | 'note'
