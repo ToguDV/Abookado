@@ -216,15 +216,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const controller = new AbortController()
     let disposed = false
     let view: FoliateView | null = null
-    /* the paginator only holds a view element once a section has displayed;
-     * asking it to close before that throws */
-    let engineReady = false
 
     const teardown = () => {
       disposed = true
       controller.abort()
       viewRef.current = null
-      if (view) releaseFoliateView(view, { close: engineReady })
+      if (view) releaseFoliateView(view)
       hostRef.current?.replaceChildren()
     }
 
@@ -396,7 +393,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         await mounted.open(file)
         /* the book exists now even if the reader closed while it was made */
         if (disposed) {
-          releaseFoliateView(mounted, { close: false })
+          releaseFoliateView(mounted)
           return
         }
 
@@ -420,16 +417,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           lastLocation,
           showTextStart: !lastLocation,
         })
-        /* from here the paginator owns a view element, so `close()` is safe */
-        engineReady = true
         if (disposed) {
-          releaseFoliateView(mounted, { close: true })
+          releaseFoliateView(mounted)
           return
         }
         setPhase('ready')
       } catch (failure) {
         if (disposed || controller.signal.aborted) {
-          if (view) releaseFoliateView(view, { close: false })
+          if (view) releaseFoliateView(view)
           return
         }
         if (failure instanceof ApiError && failure.status === 401) {

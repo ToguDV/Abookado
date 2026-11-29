@@ -125,7 +125,7 @@ function appendEngineScript(): Promise<void> {
   })
 }
 
-/* each release is at most once; two teardown paths can reach the same view */
+/* closing is at most once per view; two teardown paths can reach the same one */
 const closedViews = new WeakSet<FoliateView>()
 const destroyedBooks = new WeakSet<FoliateBook>()
 
@@ -134,16 +134,25 @@ const destroyedBooks = new WeakSet<FoliateBook>()
  *
  * `close()` reaches the renderer's private view, which the paginator creates
  * only once its first section has displayed — before that it throws a
- * `TypeError`. The book itself is never destroyed by `close()`, yet it owns
- * the pdf.js document and worker and the EPUB blob URLs, so it is destroyed
- * explicitly, once per book. Nothing here may throw: it runs from an effect
- * cleanup, where a throw would skip the rest of the teardown.
+ * `TypeError`. It is still attempted: the paginator unobserves itself and
+ * drops its media-query listener before the statement that throws, so a
+ * failed close releases more than skipping it would. A view that closed is
+ * never closed twice; one that threw stays retryable.
+ *
+ * The book is never destroyed by `close()`, yet it owns the pdf.js document
+ * and worker and the EPUB blob URLs, so it is destroyed explicitly, once per
+ * book.
+ *
+ * Nothing here may throw: it runs from an effect cleanup, where a throw would
+ * skip the rest of the teardown. (The vendored paginator still leaks a
+ * `ResizeObserver` on its container — `paginator.js:558` observes it,
+ * `destroy()` only unobserves the paginator itself. Not ours to patch.)
  */
-export function releaseFoliateView(view: FoliateView, options: { close: boolean }): void {
-  if (options.close && !closedViews.has(view)) {
-    closedViews.add(view)
+export function releaseFoliateView(view: FoliateView): void {
+  if (!closedViews.has(view)) {
     try {
       view.close()
+      closedViews.add(view)
     } catch {
       /* the renderer never initialised; the book can still be freed */
     }
@@ -155,7 +164,7 @@ export function releaseFoliateView(view: FoliateView, options: { close: boolean 
 
   try {
     const pending: unknown = book.destroy?.()
-    if (pending instanceof Promise) void pending.catch(() => undefined)
+    if (pending) void Promise.resolve(pending).catch(() => undefined)
   } catch {
     /* a book that failed mid-open */
   }
