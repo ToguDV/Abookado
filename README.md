@@ -242,3 +242,7 @@ src/
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
 ```
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE). Copyright (c) 2026 Andrey Villegas.
