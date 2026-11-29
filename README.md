@@ -31,7 +31,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 18 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 19 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -48,12 +48,21 @@ npm run check:tokens  # token guard (runs as part of build)
 ```
 
 `npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
-The **app** (`/app/`) is the login gate; the **sheet** stays at `/` so the visual contract
+The **app** (`/app/`) is the library: sign in, import EPUB/PDF/AZW3, search and filter, open a
+book's details, edit its metadata, delete it. The **sheet** stays at `/` so the visual contract
 remains browsable. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
 password with `npm run auth:create --reset`, which revokes every open session.
 
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
 `COOKIE_SECURE=true` and `TRUST_PROXY=true` once HTTPS is in front.
+
+### The library screen
+
+`/app/` after sign-in: a grid of jackets (the extracted EPUB cover over the generated art), a
+diacritic-insensitive search, format and `needsReview` filters, and an import dialog that uploads
+one file at a time with real progress. Clicking a book opens a drawer with its metadata, subjects
+and a note that the reader is next; from there you can edit title/authors/subjects or delete the
+book (with a confirmation, no trash). There is no router yet — the reader will add one.
 
 ### Catalogue API
 
@@ -212,7 +221,7 @@ Cancel).
 | `SidebarNav` | `components/SidebarNav.tsx` | `current`, `book`, `onNav` |
 | `AvatarButton` | `components/AvatarButton.tsx` | `name` |
 | `SegmentedTabs` | `components/SegmentedTabs.tsx` | `tabs`, `value`, `onChange` |
-| `SearchField` | `components/SearchField.tsx` | `placeholder` |
+| `SearchField` | `components/SearchField.tsx` | `placeholder`, `value`, `defaultValue`, `onChange` |
 | `FilterChips` | `components/FilterChips.tsx` | `items`, `value`, `onChange` |
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
 | `BookCover` | `components/BookCover.tsx` | `book`, `progress`, `interactive`, `onClick` |
@@ -223,7 +232,7 @@ Cancel).
 | `ProgressRing` | `components/Progress.tsx` | `value`, `size`, `strokeWidth` |
 | `ContinueReadingCard` | `components/ContinueReadingCard.tsx` | `book`, `onOpen` |
 | `FileBadge` | `components/FileBadge.tsx` | `format`, `size` |
-| `Dropzone` | `components/Dropzone.tsx` | `onFiles`, `forceDragging` |
+| `Dropzone` | `components/Dropzone.tsx` | `onFiles` (each `DroppedFile` carries the `File`), `forceDragging` |
 | `UploadRow` | `components/UploadRow.tsx` | `name`, `format`, `progress`, `state`, `onCancel` |
 | `BookPage` | `components/BookPage.tsx` | `book`, `number` |
 | `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `onPrev`, `onNext`, `bookmarked`, `onBookmark` |
@@ -269,7 +278,7 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ## What is simulated
 
 - `lib/books.ts` holds the 12 sample books and the six cover tones.
-- Upload is **simulated in the sheet**: `Dropzone` accepts `.epub` and `.pdf`, but progress is
+- Upload is **simulated in the sheet**: `Dropzone` accepts `.epub`, `.pdf` and `.azw3`, but progress is
   generated in the catalog with a timer. The application's upload is real and parses the file
   server-side.
 - The preview is **simulated**: pages with text bars. No `pdf.js` or `epub.js`.
@@ -294,10 +303,16 @@ src/
     useFocusTrap.ts       trapped focus, Esc and `[data-autofocus]` for overlays
     cn.ts
 app/
-  index.html              application entry (login gate today)
-  App.tsx                 session gate: splash, LoginScreen, signed-in placeholder
-  lib/api.ts              typed fetch against /api/auth
+  index.html              application entry at /app/
+  App.tsx                 session gate: splash, LoginScreen or the library
+  screens/LibraryScreen.tsx  grid, search, filters, import, edit, delete
+  components/             BookCard, LibraryCover (real cover + generated), BookDrawer,
+                          EditBookDialog, UploadDialog
+  lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
+  lib/useLibrary.ts       the catalogue list, patched locally after edits
+  lib/covers.ts           tone/motif derived from a book's identity
+  lib/format.ts           bytes, dates, diacritic-insensitive search
 server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
   app.ts                  the Fastify instance (cookies, hooks, error shape)
@@ -316,7 +331,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            18 append-only ADRs, each with its evidence
+  DECISIONS.md            19 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed

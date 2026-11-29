@@ -1,6 +1,19 @@
-import type { ApiErrorBody, LoginRequest, LoginResponse, SessionInfo } from '../../shared/auth.ts'
+import type {
+  AuthErrorCode,
+  LoginRequest,
+  LoginResponse,
+  SessionInfo,
+} from '../../shared/auth.ts'
+import type {
+  BookDetail,
+  BookErrorCode,
+  BookListResponse,
+  BookResponse,
+  UpdateBookRequest,
+  UploadBookResponse,
+} from '../../shared/books.ts'
 
-export type ApiErrorCode = ApiErrorBody['error'] | 'network_error'
+export type ApiErrorCode = AuthErrorCode | BookErrorCode | 'network_error'
 
 export class ApiError extends Error {
   readonly status: number
@@ -15,6 +28,11 @@ export class ApiError extends Error {
     this.code = code
     this.retryAfter = retryAfter
   }
+}
+
+type ErrorBody = {
+  error?: ApiErrorCode
+  retryAfter?: number
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -35,9 +53,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    let body: ApiErrorBody | null = null
+    let body: ErrorBody | null = null
     try {
-      body = (await response.json()) as ApiErrorBody
+      body = (await response.json()) as ErrorBody
     } catch {
       /* a proxy or an HTML error page: keep the status */
     }
@@ -71,6 +89,78 @@ export function logout(): Promise<void> {
   return request<void>('/api/auth/logout', { method: 'POST' })
 }
 
+/* ------------------------------------------------------------ catalogue -- */
+
+export function listBooks(): Promise<BookListResponse> {
+  return request<BookListResponse>('/api/books')
+}
+
+export function getBook(id: number): Promise<BookDetail> {
+  return request<BookResponse>(`/api/books/${id}`).then((response) => response.book)
+}
+
+export function updateBook(id: number, patch: UpdateBookRequest): Promise<BookDetail> {
+  return request<BookResponse>(`/api/books/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  }).then((response) => response.book)
+}
+
+export function deleteBook(id: number): Promise<void> {
+  return request<void>(`/api/books/${id}`, { method: 'DELETE' })
+}
+
+export function coverUrl(id: number): string {
+  return `/api/books/${id}/cover`
+}
+
+/**
+ * `fetch` cannot report upload progress, and importing a 65 MB book over a
+ * network is exactly when progress matters. XHR sends the cookie because it is
+ * same-origin.
+ */
+export function uploadBook(
+  file: File,
+  handlers: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {},
+): Promise<UploadBookResponse> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('POST', '/api/books')
+    request.responseType = 'json'
+
+    let settled = false
+    const fail = (error: ApiError) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+
+    request.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable) handlers.onProgress?.(event.loaded / event.total)
+    })
+
+    request.addEventListener('load', () => {
+      const body = request.response as UploadBookResponse | ErrorBody | null
+      if (request.status >= 200 && request.status < 300) {
+        settled = true
+        resolve(body as UploadBookResponse)
+      } else {
+        fail(new ApiError(request.status, (body as ErrorBody | null)?.error ?? 'server_error'))
+      }
+    })
+    request.addEventListener('error', () => fail(new ApiError(0, 'network_error')))
+    request.addEventListener('abort', () => fail(new ApiError(0, 'network_error')))
+
+    handlers.signal?.addEventListener('abort', () => request.abort(), { once: true })
+
+    const form = new FormData()
+    form.append('file', file)
+    request.send(form)
+  })
+}
+
+/* -------------------------------------------------------------- messages -- */
+
 /** One message per failure mode; the server never says which field was wrong. */
 export function loginErrorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Something went wrong. Try again.'
@@ -88,4 +178,20 @@ export function loginErrorMessage(error: unknown): string {
   if (error.status === 400) return 'Enter a username and a password.'
 
   return 'Could not sign in. Try again in a moment.'
+}
+
+export function libraryErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) return 'Something went wrong. Try again.'
+
+  if (error.code === 'network_error') {
+    return 'Cannot reach the library server. Check that it is running, then try again.'
+  }
+  if (error.status === 401) return 'Your session ended. Sign in again.'
+  if (error.status === 413) return 'That file is larger than the server accepts.'
+  if (error.status === 415) return 'Only EPUB, PDF and AZW3 files can be imported.'
+  if (error.status === 404) return 'That book is no longer in the library.'
+  if (error.code === 'unsupported_format') return 'Only EPUB, PDF and AZW3 files can be imported.'
+  if (error.code === 'file_too_large') return 'That file is larger than the server accepts.'
+
+  return 'The library could not be updated. Try again in a moment.'
 }

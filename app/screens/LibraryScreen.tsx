@@ -1,0 +1,267 @@
+import { LogOut, Plus, SearchX } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import type { BookSummary, UploadBookResponse } from '../../shared/books.ts'
+import { Alert } from '../../src/components/Alert'
+import { Button, IconButton } from '../../src/components/Button'
+import { ConfirmDialog } from '../../src/components/ConfirmDialog'
+import { EmptyState } from '../../src/components/EmptyState'
+import { FilterChips } from '../../src/components/FilterChips'
+import { SearchField } from '../../src/components/SearchField'
+import { Skeleton } from '../../src/components/Skeleton'
+import { ThemeToggle } from '../../src/components/ThemeToggle'
+import { useToast } from '../../src/components/ToastProvider'
+import { Wordmark } from '../../src/components/Wordmark'
+import { ApiError, deleteBook, libraryErrorMessage } from '../lib/api'
+import { formatBytes, normalizeForSearch } from '../lib/format'
+import { useSession } from '../lib/session'
+import { useLibrary } from '../lib/useLibrary'
+import { BookCard } from '../components/BookCard'
+import { BookDrawer } from '../components/BookDrawer'
+import { EditBookDialog } from '../components/EditBookDialog'
+import { UploadDialog } from '../components/UploadDialog'
+
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'epub', label: 'EPUB' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'azw3', label: 'AZW3' },
+  { value: 'review', label: 'Unclassified' },
+]
+
+/** Same shape everywhere, so the grid does not jump between states. */
+const GRID = 'grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'
+
+function SkeletonGrid() {
+  return (
+    <ul className={GRID} aria-hidden>
+      {Array.from({ length: 10 }, (_, index) => (
+        <li key={index} className="space-y-2.5">
+          <Skeleton variant="cover" />
+          <Skeleton variant="line" className="w-4/5" />
+          <Skeleton variant="line" className="w-2/5" />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function LibraryScreen() {
+  const { user, signOut } = useSession()
+  const { toast } = useToast()
+  const { books, loading, error, reload, add, replace, remove } = useLibrary({
+    onUnauthorized: () => {
+      void signOut()
+    },
+  })
+
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [selected, setSelected] = useState<BookSummary | null>(null)
+  const [editing, setEditing] = useState<BookSummary | null>(null)
+  const [deleting, setDeleting] = useState<BookSummary | null>(null)
+  const [deletePending, setDeletePending] = useState(false)
+
+  const totalBytes = useMemo(
+    () => (books ?? []).reduce((sum, book) => sum + book.size, 0),
+    [books],
+  )
+
+  const visible = useMemo(() => {
+    const needle = normalizeForSearch(query)
+
+    return (books ?? []).filter((book) => {
+      if (filter === 'review' && !book.needsReview) return false
+      if (filter !== 'all' && filter !== 'review' && book.format !== filter) return false
+      if (!needle) return true
+
+      return normalizeForSearch(
+        [book.title, ...book.authors, ...book.subjects].join(' '),
+      ).includes(needle)
+    })
+  }, [books, filter, query])
+
+  function handleImported(result: UploadBookResponse) {
+    add(result.book)
+    toast({
+      message: result.duplicate
+        ? `"${result.book.title}" was already in your library`
+        : `Imported "${result.book.title}"`,
+      tone: result.duplicate ? 'info' : 'success',
+    })
+  }
+
+  function handleSaved(book: BookSummary) {
+    replace(book)
+    setSelected((current) => (current?.id === book.id ? book : current))
+    toast({ message: `Updated "${book.title}"`, tone: 'success' })
+  }
+
+  async function confirmDelete() {
+    if (!deleting || deletePending) return
+
+    const target = deleting
+    setDeletePending(true)
+
+    try {
+      await deleteBook(target.id)
+      remove(target.id)
+      setSelected((current) => (current?.id === target.id ? null : current))
+      setDeleting(null)
+      toast({ message: `Deleted "${target.title}"`, tone: 'success' })
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        void signOut()
+        return
+      }
+      toast({ message: libraryErrorMessage(failure), tone: 'danger' })
+    } finally {
+      setDeletePending(false)
+    }
+  }
+
+  function clearFilters() {
+    setQuery('')
+    setFilter('all')
+  }
+
+  let content: ReactNode
+
+  if (loading && !books) {
+    content = <SkeletonGrid />
+  } else if (error && !books) {
+    content = (
+      <Alert
+        tone="danger"
+        title="The library could not load"
+        action={
+          <Button variant="secondary" onClick={() => void reload()}>
+            Try again
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    )
+  } else if (books && books.length === 0) {
+    content = (
+      <div className="rounded-2xl bg-paper p-8 ring-1 ring-inset ring-line/80">
+        <EmptyState
+          title="Your shelf is empty"
+          description="Import an EPUB, PDF or AZW3. The title and author come from the file when it has them."
+          onUpload={() => setUploadOpen(true)}
+        />
+      </div>
+    )
+  } else if (visible.length === 0) {
+    content = (
+      <EmptyState
+        compact
+        showUpload={false}
+        icon={<SearchX size={18} strokeWidth={1.5} aria-hidden />}
+        title="No books match"
+        description={
+          query
+            ? `Nothing matches “${query}” with this filter.`
+            : 'No book in the library has this format or needs review.'
+        }
+        action={
+          <Button variant="secondary" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        }
+      />
+    )
+  } else {
+    content = (
+      <ul className={GRID}>
+        {visible.map((book) => (
+          <BookCard key={book.id} book={book} onOpen={setSelected} />
+        ))}
+      </ul>
+    )
+  }
+
+  return (
+    <div className="min-h-dvh bg-canvas">
+      <header className="sticky top-0 z-header border-b border-line/80 bg-canvas/95 backdrop-blur">
+        <div className="mx-auto flex h-14 w-full max-w-sheet items-center justify-between gap-3 px-4 sm:px-6">
+          <Wordmark size="small" />
+          <div className="flex items-center gap-1.5">
+            <ThemeToggle />
+            <Button
+              icon={<Plus size={14} strokeWidth={2} aria-hidden />}
+              onClick={() => setUploadOpen(true)}
+            >
+              Import
+            </Button>
+            <IconButton label="Sign out" onClick={() => void signOut()}>
+              <LogOut size={15} strokeWidth={1.8} aria-hidden />
+            </IconButton>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-sheet px-4 pb-16 pt-8 sm:px-6">
+        <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
+              Your library
+            </p>
+            <h1 className="mt-1.5 font-display text-display tracking-tight text-ink">Shelf</h1>
+            <p className="mt-1 text-meta text-ink-soft">
+              {books
+                ? `${books.length} ${books.length === 1 ? 'book' : 'books'} · ${formatBytes(totalBytes)} on the server`
+                : 'Opening your shelf…'}
+              {user && ` · signed in as ${user.username}`}
+            </p>
+          </div>
+
+          <div className="flex w-full flex-col gap-2.5 lg:w-auto lg:items-end">
+            <SearchField
+              placeholder="Search title, author or subject"
+              value={query}
+              onChange={setQuery}
+              className="w-full lg:w-80"
+            />
+            <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
+          </div>
+        </div>
+
+        {content}
+      </main>
+
+      <UploadDialog
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        onImported={handleImported}
+        onUnauthorized={() => void signOut()}
+      />
+
+      <BookDrawer
+        book={selected}
+        onClose={() => setSelected(null)}
+        onEdit={(book) => setEditing(book)}
+        onDelete={(book) => setDeleting(book)}
+      />
+
+      <EditBookDialog
+        book={editing}
+        onClose={() => setEditing(null)}
+        onSaved={handleSaved}
+        onUnauthorized={() => void signOut()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title={deleting ? `Delete "${deleting.title}"?` : 'Delete this book?'}
+        description="The file, its cover and its metadata are removed from the server. This cannot be undone."
+        confirmLabel={deletePending ? 'Deleting…' : 'Delete'}
+        onConfirm={() => void confirmDelete()}
+        onClose={() => {
+          if (!deletePending) setDeleting(null)
+        }}
+      />
+    </div>
+  )
+}

@@ -28,8 +28,8 @@ runtimes:
 
 ```
 src/            component sheet — design system, simulated reading on purpose
-app/            the application client — session gate today, catalogue next
-server/         Node/TS + Fastify + SQLite, single process (auth shipped)
+app/            the application client — session gate, library screen, imports
+server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
 shared/         wire types both runtimes import
 vendor/         (planned) the pinned reading engine, patched — see ADR-0015
 ```
@@ -167,6 +167,21 @@ Rules that are not optional:
 - **Delete is hard** and prunes unreferenced `person` / `tag` rows.
 - **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming.
 
+## Client (shipped)
+
+`app/` is one Vite entry at `/app/`, no router. It asks `/api/auth/me` once, shows
+`LoginScreen` or the library, and keeps the cookie as the only source of session truth.
+
+- **LibraryScreen** — grid of jackets, search (title/authors/subjects), format and
+  `needsReview` filters, import dialog, detail drawer, edit dialog, delete confirmation.
+- **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top;
+  the generated jacket is the fallback, never an empty box (ADR-0019).
+- **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
+- **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
+  broken screen.
+
+Not implemented yet, on purpose: routing, the reader, progress and sync.
+
 ## Data model
 
 Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`.
@@ -230,5 +245,6 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
    delivery adds it with range support.
 8. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-9. `tag.kind` reserves `genre`, but only `subject` is written today; genres are an edit surface
-   that comes with the library screen.
+9. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
+10. The library screen filters client-side over one list request; pagination is unbuilt and would
+    be the first thing to change for a much larger library.

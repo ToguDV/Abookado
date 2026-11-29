@@ -14,8 +14,8 @@ Two things share this repo, and confusing them is the most common mistake:
 2. **The application** (`app/` + `server/` + `shared/`) — a single-user personal library
    (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Authentication and the catalogue are real
    today: Fastify, SQLite, scrypt, an `httpOnly` session cookie, streamed uploads with metadata
-   import, and content-addressed files. Progress, sync and the reader are still ahead; see
-   `docs/ARCHITECTURE.md`.
+   import, content-addressed files, and the library screen that browses, edits and deletes them.
+   Progress, sync and the reader are still ahead; see `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
 hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` — the reading
@@ -145,11 +145,15 @@ Violating any of these is a review reject, not a style preference.
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
-| `app/` | the application client: session gate and logout; the library screen is next |
+| `app/` | the application client: session gate, library grid, import, edit, delete |
 | `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI |
 | `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real |
+
+`app/` components are compositions of `src/components/` — they are not specimens. A new visual
+primitive belongs in `src/` with the five registration steps; a screen-specific arrangement
+belongs in `app/`.
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
 
