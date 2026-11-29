@@ -52,7 +52,7 @@ jobs:
           code=false
           docs=false
           # anything that can change the bundle, the tokens, the types or the tooling
-          echo "$files" | grep -Eq '^(src/|scripts/|index\.html|tailwind\.config\.js|postcss\.config\.js|tsconfig\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
+          echo "$files" | grep -Eq '^(src/|app/|server/|shared/|scripts/|index\.html|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
           echo "$files" | grep -Eq '\.md$' && docs=true || true
 
@@ -75,13 +75,19 @@ jobs:
       - name: Install
         run: npm ci
 
-      # The three steps of `npm run build`, split so a failure says which
-      # invariant broke instead of dumping one combined log.
+      # `npm run build` split into steps, plus the server suite, so a failure
+      # says which invariant broke instead of dumping one combined log.
       - name: Token guard
         run: npm run check:tokens
 
-      - name: Types
+      - name: Client types
         run: npx tsc --noEmit
+
+      - name: Server types
+        run: npx tsc -p tsconfig.server.json
+
+      - name: Auth tests
+        run: npm test
 
       - name: Bundle
         run: npx vite build

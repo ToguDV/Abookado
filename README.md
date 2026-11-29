@@ -14,8 +14,8 @@ It is being built in two stages, and this repository reflects both:
 
 | Stage | State | Where |
 | --- | --- | --- |
-| **Design system** — 47 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, sync | not started | planned shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
+| **Application** — Node/TS + SQLite server, real reader, sync | authentication live, catalogue next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -31,17 +31,29 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 16 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 17 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
 
 ```bash
 npm install
-npm run dev           # http://localhost:5173
-npm run build         # check:tokens && tsc --noEmit && vite build
+cp .env.example .env  # port, database path, session lifetime
+npm run auth:create   # the single credential; stored as a scrypt hash
+
+npm run dev           # sheet at http://localhost:5173 · app at /app/
+npm test              # auth suite: node:test against fastify.inject
+npm run build         # check:tokens && typecheck (client + server) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 ```
+
+`npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
+The **app** (`/app/`) is the login gate; the **sheet** stays at `/` so the visual contract
+remains browsable. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
+password with `npm run auth:create --reset`, which revokes every open session.
+
+Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
+`COOKIE_SECURE=true` and `TRUST_PROXY=true` once HTTPS is in front.
 
 ## Themes
 
@@ -160,10 +172,11 @@ duration, a raw z-index, a raw shadow or an inline hex in a `.tsx` comes back.
 
 ## Components
 
-The sheet shows 47 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` and `PreviewSheet` appear
+The sheet shows 48 specimens. `CoverArt`, `ProgressBar`/`ProgressRing` and `PreviewSheet` appear
 inside other components and can also be used on their own. `Badge` is the generic marker;
 `FileBadge` remains the file-format one. Sections 06–08 (`Primitives`, `Inputs`, `Overlays`) are
-the generic kit, with no dependency on the book domain.
+the generic kit, with no dependency on the book domain. Section 09 (`Access`) is the composed
+screen the app mounts first: `LoginScreen`.
 
 The reader layer (`TableOfContents`, `ReaderSettings`, `AnnotationsPanel`, `ConfirmDialog`,
 `Drawer`, `Spinner`, `ToastProvider`) came out of the first round of additions and is now wired
@@ -217,7 +230,7 @@ Cancel).
 | `Alert` | `components/Alert.tsx` | `tone`, `title`, `action`, `onDismiss` |
 | `Tooltip` | `components/Tooltip.tsx` | `label`, `side` |
 | `Skeleton` | `components/Skeleton.tsx` | `variant` (`line`, `block`, `circle`, `cover`) |
-| `TextField` | `components/TextField.tsx` | `label`, `hint`, `error`, `icon` |
+| `TextField` | `components/TextField.tsx` | `label`, `hint`, `error`, `icon`, `trailing` |
 | `Textarea` | `components/Textarea.tsx` | `label`, `hint`, `maxLength` |
 | `Select` | `components/Select.tsx` | `label`, `options` |
 | `Slider` | `components/Slider.tsx` | `label`, `value`, `onChange`, `min`, `max`, `step`, `formatValue` |
@@ -230,6 +243,7 @@ Cancel).
 | `Popover` | `components/Popover.tsx` | `trigger`, `label`, `placement`, `open`, `onOpenChange`, `modal` |
 | `ConfirmDialog` | `components/ConfirmDialog.tsx` | `open`, `title`, `description`, `confirmLabel`, `tone`, `onConfirm`, `onClose` |
 | `Drawer` | `components/Drawer.tsx` | `open`, `title`, `description`, `side`, `onClose`, `footer` |
+| `LoginScreen` | `components/LoginScreen.tsx` | `onSubmit({ username, password })`, `pending`, `error`, `footer` |
 
 Sheet composition: `catalog/Specimen.tsx` (frame) and `catalog/Specimens.tsx` (stateful demos).
 The generic kit demos live in `catalog/GenericSpecimens.tsx`.
@@ -248,7 +262,7 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ```
 src/
   App.tsx                 component sheet (sticky index + sections + theme toggle)
-  components/             47 reusable components
+  components/             48 reusable components
   catalog/                Specimen, Section, SpecimenGrid and stateful demos
     Specimens.tsx         demos for the book components
     GenericSpecimens.tsx  demos for Primitives, Inputs and Overlays
@@ -260,12 +274,26 @@ src/
     usePersistentState.ts    localStorage-backed useState (reader settings demo)
     useFocusTrap.ts       trapped focus, Esc and `[data-autofocus]` for overlays
     cn.ts
+app/
+  index.html              application entry (login gate today)
+  App.tsx                 session gate: splash, LoginScreen, signed-in placeholder
+  lib/api.ts              typed fetch against /api/auth
+  lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
+server/
+  index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
+  app.ts                  the Fastify instance (cookies, hooks, error shape)
+  db.ts                   schema migrations, WAL, foreign keys
+  auth/                   password (scrypt), sessions, throttle, guard, routes
+  scripts/create-user.ts  create or rotate the single credential
+  auth.test.ts            node:test suite over fastify.inject
+shared/
+  auth.ts                 wire types imported by app/ and server/
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            16 append-only ADRs, each with its evidence
+  DECISIONS.md            17 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
@@ -280,7 +308,7 @@ its base and decides; `build` and `docs` are guarded by that decision.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → `tsc --noEmit` → `vite build`, as three steps so the log names the invariant that broke |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → auth tests → `vite build`, one step per invariant |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report

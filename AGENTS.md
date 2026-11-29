@@ -7,13 +7,14 @@ pointers — do not duplicate what lives in `docs/`, and do not trust this file 
 
 Two things share this repo, and confusing them is the most common mistake:
 
-1. **A component sheet** (`src/`) — a virtual library UI (EPUB/PDF) built as ~47 isolated
+1. **A component sheet** (`src/`) — a virtual library UI (EPUB/PDF) built as ~48 isolated
    specimens across 8 sections. This is real, working, and the source of truth for the visual
    system. It is **not** the application: there is no router, no API, no persistence beyond
    `localStorage` for demo state.
-2. **The planned application** — a single-user personal library (EPUB, PDF, AZW3) that runs on
-   a cheap VPS (2 GB RAM, 1 core). Books, progress and annotations live server-side and sync
-   across devices. Not built yet; see `docs/ARCHITECTURE.md`.
+2. **The application** (`app/` + `server/` + `shared/`) — a single-user personal library
+   (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Authentication is real today: Fastify,
+   SQLite, a scrypt credential and an `httpOnly` session cookie. The catalogue, uploads, sync and
+   the reader are still ahead; see `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
 hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` — the reading
@@ -98,13 +99,19 @@ branch someone else may have pulled; never merge with red, pending or missing ch
 
 ```bash
 npm install
-npm run dev            # http://localhost:5173
-npm run build          # check:tokens && tsc --noEmit && vite build
+npm run auth:create    # create/rotate the single credential (reads .env)
+npm run dev            # sheet :5173 and API :8787 together, /api proxied
+npm run dev:web        # only the Vite server
+npm run dev:server     # only the API, watch mode
+npm run start          # API only (NODE_ENV=production on the VPS)
+npm run test           # auth suite, node:test + fastify.inject
+npm run typecheck      # tsc for src/ + app/ and for server/ + shared/
+npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
 ```
 
 `npm run build` fails on purpose if hand-written type, motion, layer or colour values creep back
-into components. Never bypass the guard by relaxing the script — add a token instead.
+into components. The guard scans `src/`, `app/` and `index.html`. Never bypass the guard by relaxing the script — add a token instead.
 
 ## Hard invariants
 
@@ -137,6 +144,9 @@ Violating any of these is a review reject, not a style preference.
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
+| `app/` | the application client: session gate, logout, signed-in placeholder |
+| `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI |
+| `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
 
 ## Adding a component
@@ -177,8 +187,8 @@ Do not, unless explicitly asked:
 
 ## Definition of done
 
-`npm run build` green (which means `check:tokens` and `tsc --noEmit` are green), the component
-appears as a specimen with its states, light and dark both correct, keyboard reachable, the
+`npm run build` green (which means `check:tokens` and both typechecks are green), `npm test`
+green when `server/` changed, the component appears as a specimen with its states, light and dark both correct, keyboard reachable, the
 README table updated, and no new arbitrary values.
 
 ## Doc map

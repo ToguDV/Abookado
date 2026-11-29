@@ -27,8 +27,10 @@ Today only the component sheet exists (`src/`). The target shape is a single rep
 runtimes:
 
 ```
-src/            component sheet — design system, ships now, simulated reading
-server/         (planned) Node/TS + SQLite, single process
+src/            component sheet — design system, simulated reading on purpose
+app/            the application client — session gate today, catalogue next
+server/         Node/TS + Fastify + SQLite, single process (auth shipped)
+shared/         wire types both runtimes import
 vendor/         (planned) the pinned reading engine, patched — see ADR-0015
 ```
 
@@ -41,7 +43,7 @@ The sheet is not the app. It is the visual contract the app will consume.
 | UI | React 19 + TypeScript 5.7 + Vite 6 + Tailwind 3 | already in place, token-guarded |
 | Server | Node/TS + SQLite (`better-sqlite3`) | one language, types shared with the client, synchronous SQLite is fast on local disk |
 | Reading engine | `foliate-js` (client-side) | see below |
-| Auth | single credential, session in an `httpOnly` cookie | one user; this is a door, not an identity system |
+| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
 | PWA | installable shell, explicit per-book offline | see `DECISIONS.md` 0012 |
 
 ## The reader
@@ -104,9 +106,38 @@ produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book op
 outline), `progress.js` (section and TOC progress), footnotes, TTS, search, OPDS. We use a small
 subset; the rest is available when the app needs it.
 
-## Data model (planned)
+## Authentication (shipped)
+
+`server/` boots with `npm run start`, the client with `npm run dev` (Vite proxies `/api`).
+One owner row, one credential, sessions in SQLite. No registration endpoint exists.
+
+| Route | Cookie | Answers |
+| --- | --- | --- |
+| `POST /api/auth/login` | sets `library_session` | `200` + user, `401` generic, `429` with `Retry-After` |
+| `POST /api/auth/logout` | clears it | `204`, deletes the row |
+| `GET /api/auth/me` | requires it | `200` + user, `401` |
+| `GET /api/health` | — | `{ ok: true }` |
+
+- **Password:** scrypt (`N=2^15, r=8, p=1`, 32-byte key, 16-byte salt) in the format
+  `scrypt$N$r$p$salt$key`. Created and rotated by `npm run auth:create`, never by the client.
+- **Sessions:** the cookie carries 32 random bytes; the database stores only the SHA-256. Fixed
+  seven-day TTL, no sliding renewal, so a protected request is one indexed read and no write.
+  Rotating the password deletes every session.
+- **Cookie:** `HttpOnly`, `SameSite=Lax`, `Secure` when `COOKIE_SECURE`/production, `Path=/`.
+- **Login throttle:** in memory, 10 failures per IP per 15 minutes, `429` afterwards. It resets on
+  restart, which relaxes the limit rather than locking anyone out.
+- **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
+  `application/json`, which a cross-site form cannot send without a preflight we never allow.
+- **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
+
+## Data model
+
+Shipped: `user` and `session`. Planned: the rest.
 
 ```
+user      id (always 1), username, password_hash, created_at, updated_at
+session   token_hash (pk), user_id, created_at, expires_at, user_agent
+
 book      id, title, author_id, format, path, size, added_at, cover_path, hash
 person    id, name, sort_name            -- authors, one row per canonical name
 book_tag  book_id, tag_id               -- accumulated, never competing
@@ -147,5 +178,8 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
    and resolve progress conflicts (last write wins).
 4. Opening a book is a full download; range requests were proven on the server side but the engine
    never asks for them.
-5. No tests, anywhere. The prototype had real browser checks (fixture, annotations, a 10-book
-   sweep) and they died with it; they should come back as the app's smoke suite.
+5. Tests only exist for auth (`server/auth.test.ts`). The prototype had real browser checks
+   (fixture, annotations, a 10-book sweep) and they died with it; they should come back as the
+   app's smoke suite.
+6. The login throttle is per process and in memory, and sessions do not slide: a device left open
+   for more than seven days signs in again.

@@ -61,7 +61,7 @@ const leading = {
 }
 
 export default {
-  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  content: ['./index.html', './app/**/*.{ts,tsx,html}', './src/**/*.{ts,tsx}'],
   darkMode: 'class',
   theme: {
     /* replaces the default ramp: no stray text-xs / text-sm */
@@ -116,6 +116,7 @@ export default {
       },
       maxWidth: {
         sheet: '1240px',
+        auth: '400px',
         panel: '560px',
         popover: '288px',
         drawer: '320px',

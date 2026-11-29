@@ -13,11 +13,13 @@ import { Drawer } from '../components/Drawer'
 import { DropdownMenu } from '../components/DropdownMenu'
 import { FilterChips } from '../components/FilterChips'
 import { Kbd } from '../components/Kbd'
+import { LoginScreen } from '../components/LoginScreen'
 import { Popover } from '../components/Popover'
 import { ProgressBar } from '../components/Progress'
 import { RadioGroup } from '../components/RadioGroup'
-import { RangeSlider, Slider } from '../components/Slider'
 import { Select } from '../components/Select'
+import { RangeSlider, Slider } from '../components/Slider'
+import { SegmentedTabs } from '../components/SegmentedTabs'
 import { Skeleton } from '../components/Skeleton'
 import { Spinner } from '../components/Spinner'
 import { Switch } from '../components/Switch'
@@ -221,6 +223,34 @@ export function TextFieldSpecimen() {
         error="Enter a valid email address."
         icon={<Mail size={14} aria-hidden />}
       />
+    </div>
+  )
+}
+
+export function LoginScreenSpecimen() {
+  const [state, setState] = useState<'sign-in' | 'checking' | 'error'>('sign-in')
+  const tabs = [
+    { value: 'sign-in', label: 'Sign in' },
+    { value: 'checking', label: 'Checking' },
+    { value: 'error', label: 'Error' },
+  ] as const
+
+  return (
+    <div className="w-full space-y-3">
+      <div className="flex justify-center">
+        <SegmentedTabs
+          tabs={[...tabs]}
+          value={state}
+          onChange={(next) => setState(next)}
+        />
+      </div>
+      <div className="mx-auto h-[520px] w-full max-w-auth overflow-hidden rounded-2xl ring-1 ring-inset ring-line/70">
+        <LoginScreen
+          pending={state === 'checking'}
+          error={state === 'error' ? 'Wrong username or password.' : undefined}
+          onSubmit={() => setState('error')}
+        />
+      </div>
     </div>
   )
 }
