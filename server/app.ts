@@ -14,6 +14,17 @@ export type AppOptions = {
   logger?: boolean | { level: string }
 }
 
+/**
+ * Stable body code for a framework-level client error. Never derived from `error.message`:
+ * the client switches on these strings, so they must not change with the wording.
+ */
+function clientErrorCode(statusCode: number): string {
+  if (statusCode === 401) return 'unauthorized'
+  if (statusCode === 404) return 'not_found'
+  if (statusCode === 413) return 'body_too_large'
+  return 'invalid_request'
+}
+
 export function buildApp({ db, config, logger = false }: AppOptions): FastifyInstance {
   const app = Fastify({
     logger,
@@ -81,8 +92,7 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
 
     if (statusCode >= 400 && statusCode < 500) {
       request.log.warn(error)
-      if (statusCode === 413) return reply.code(413).send({ error: 'body_too_large' })
-      return reply.code(statusCode).send({ error: 'invalid_request' })
+      return reply.code(statusCode).send({ error: clientErrorCode(statusCode) })
     }
 
     request.log.error(error)

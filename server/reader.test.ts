@@ -339,7 +339,7 @@ test('annotations are created, listed, edited and deleted per book', async () =>
   /* A malformed or empty JSON body is a client error, not a server fault. */
   for (const payload of ['{', '']) {
     const malformed = await app.inject({
-      method: 'POST',
+      method: 'PUT',
       url: `/api/books/${book.id}/progress`,
       headers: { cookie, 'content-type': 'application/json' },
       payload,
@@ -347,6 +347,25 @@ test('annotations are created, listed, edited and deleted per book', async () =>
     assert.equal(malformed.statusCode, 400, JSON.stringify(payload))
     assert.deepEqual(malformed.json(), { error: 'invalid_request' })
   }
+
+  /* Body-limit and media-type failures keep their own status and a stable code. */
+  const tooLarge = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie, 'content-type': 'application/json' },
+    payload: JSON.stringify({ cfi: 'x'.repeat(70 * 1024), fraction: 0, section: 0 }),
+  })
+  assert.equal(tooLarge.statusCode, 413)
+  assert.deepEqual(tooLarge.json(), { error: 'body_too_large' })
+
+  const unsupported = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie, 'content-type': 'application/xml' },
+    payload: '<progress />',
+  })
+  assert.equal(unsupported.statusCode, 415)
+  assert.deepEqual(unsupported.json(), { error: 'invalid_request' })
 
   await app.close()
 })

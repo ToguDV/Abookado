@@ -55,6 +55,7 @@ export type BookErrorCode =
   | 'missing_file'
   | 'unsupported_format'
   | 'file_too_large'
+  | 'body_too_large'
   | 'server_error'
 
 export type BookErrorBody = {
