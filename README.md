@@ -106,7 +106,8 @@ the palette. `GET /api/books/:id/file` streams the bytes behind the session, wit
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment.
 `DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
 
-Reading memory is book-scoped and last-write-wins:
+Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
+(the moment the position was captured) and the server refuses one that is older than the stored row.
 
 ```bash
 curl -b cookies.txt http://localhost:8787/api/books/1/progress

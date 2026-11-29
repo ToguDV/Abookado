@@ -254,17 +254,25 @@ export function getProgress(bookId: number): Promise<ReadingProgress | null> {
   )
 }
 
-/** Last write wins. `keepalive` lets the close/pagehide flush survive unload. */
+/**
+ * A refused write (`applied: false`) is still a success: the server keeps the
+ * newer position it already had. `keepalive` lets the close/pagehide flush
+ * survive unload; `signal` lets a caller bound a hung request.
+ */
 export function saveProgress(
   bookId: number,
   progress: SaveProgressRequest,
-  options: { keepalive?: boolean } = {},
-): Promise<ReadingProgress> {
+  options: { keepalive?: boolean; signal?: AbortSignal } = {},
+): Promise<{ progress: ReadingProgress; applied: boolean }> {
   return request<ProgressResponse>(`/api/books/${bookId}/progress`, {
     method: 'PUT',
     body: JSON.stringify(progress),
     keepalive: options.keepalive,
-  }).then((response) => response.progress as ReadingProgress)
+    signal: options.signal,
+  }).then((response) => ({
+    progress: response.progress as ReadingProgress,
+    applied: response.applied ?? true,
+  }))
 }
 
 export function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {

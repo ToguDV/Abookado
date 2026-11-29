@@ -8,7 +8,7 @@ import type {
 } from '../../shared/reader.ts'
 import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
-import { cleanText } from '../import/text.ts'
+import { cleanMultilineText, cleanText } from '../import/text.ts'
 import type { Db } from '../db.ts'
 import {
   bookExists,
@@ -45,6 +45,9 @@ const progressBody = {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
+    /* the client's capture time in ms; 2100 is the ceiling, the repository
+     * clamps anything ahead of the server clock */
+    updatedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -98,13 +101,14 @@ export function registerReaderRoutes(
       const cfi = cleanText(request.body.cfi, 4096)
       if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
 
-      const progress = saveProgress(db, request.params.id, {
+      const saved = saveProgress(db, request.params.id, {
         cfi,
         fraction: request.body.fraction,
         section: request.body.section,
+        updatedAt: request.body.updatedAt,
       })
-      if (!progress) return reply.code(404).send({ error: 'not_found' })
-      return { progress }
+      if (!saved) return reply.code(404).send({ error: 'not_found' })
+      return { progress: saved.progress, applied: saved.applied }
     },
   )
 
@@ -129,7 +133,7 @@ export function registerReaderRoutes(
         kind: request.body.kind as AnnotationKind,
         cfi,
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
-        note: cleanText(request.body.note, 4000) ?? undefined,
+        note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,
       })
       if (!annotation) return reply.code(404).send({ error: 'not_found' })
@@ -142,7 +146,7 @@ export function registerReaderRoutes(
     { preHandler: guard, schema: { params: annotationParams, body: updateAnnotationBody } },
     async (request, reply) => {
       const note =
-        request.body.note === undefined ? undefined : cleanText(request.body.note, 4000)
+        request.body.note === undefined ? undefined : cleanMultilineText(request.body.note, 4000)
 
       const annotation = updateAnnotation(
         db,

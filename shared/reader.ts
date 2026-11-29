@@ -16,12 +16,20 @@ export type ReadingProgress = {
 
 export type ProgressResponse = {
   progress: ReadingProgress | null
+  /** PUT only: false when an older capture time was refused; absent elsewhere. */
+  applied?: boolean
 }
 
 export type SaveProgressRequest = {
   cfi: string
   fraction: number
   section: number
+  /**
+   * When the client captured the position, in ms. It orders writes against the
+   * stored one; the server keeps its own clock in `updatedAt`.
+   * Omitted by older clients, which fall back to last-write-wins.
+   */
+  updatedAt?: number
 }
 
 export type AnnotationKind = 'bookmark' | 'highlight' | 'note'
