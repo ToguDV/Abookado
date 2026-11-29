@@ -26,7 +26,7 @@ export function ReaderToolbar({
   counter?: string
   /** The noun used by the previous/next labels. */
   unit?: string
-  /** Overrides the page-bound derivation; the engine knows when a turn is possible. */
+  /** `true` means a turn is possible; only `false` disables the arrow. */
   canPrev?: boolean
   canNext?: boolean
   onPrev?: () => void
@@ -53,7 +53,7 @@ export function ReaderToolbar({
           label={`Previous ${unit}`}
           size="sm"
           onClick={onPrev}
-          disabled={!onPrev || (canPrev ?? page <= 1)}
+          disabled={!onPrev || canPrev === false || (canPrev === undefined && page <= 1)}
         >
           <ChevronLeft size={15} aria-hidden />
         </IconButton>
@@ -64,7 +64,7 @@ export function ReaderToolbar({
           label={`Next ${unit}`}
           size="sm"
           onClick={onNext}
-          disabled={!onNext || (canNext ?? page >= pages)}
+          disabled={!onNext || canNext === false || (canNext === undefined && page >= pages)}
         >
           <ChevronRight size={15} aria-hidden />
         </IconButton>
