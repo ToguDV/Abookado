@@ -254,6 +254,12 @@ settings stay controlled: the specimen persists them with `usePersistentState`. 
 control can request initial focus with `data-autofocus` (used by `ConfirmDialog` to start on
 Cancel).
 
+**The library screen does not mount `Shelf` or `SpineShelf`, on purpose.** Its layout is a grid
+of jackets because it has to hold search, filters, `needsReview` and the extracted EPUB cover
+across thousands of books; `Shelf` is a horizontal rail and `SpineShelf` opens a book in two
+clicks. Both stay registered, and the rail shape is what a continue-reading row will use. Read
+ADR-0025 before replacing one with bespoke markup in `app/`.
+
 | Component | File | Main props |
 | --- | --- | --- |
 | `Wordmark` | `components/Wordmark.tsx` | `size` |
