@@ -152,7 +152,7 @@ Violating any of these is a review reject, not a style preference.
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
-| `app/` | the application client: session gate, library grid, import, edit, delete, reader |
+| `app/` | the application client: session gate, library shelves, import, edit, delete, reader |
 | `app/screens/ReaderScreen.tsx` | the real reader: engine lifecycle, TOC, settings, toolbar |
 | `app/lib/reader/` | the engine shim (`foliate.ts`), settings → CSS, download helper |
 | `public/vendor/foliate-js/` | pinned engine + patched pdf.js, served as static ES modules |
@@ -178,14 +178,15 @@ piece you need usually exists. If it does not fit, the order is fixed and no ste
    its specimen (`docs/CONVENTIONS.md` § 5). This is the answer nine times out of ten — `Shelf`
    needs a real cover, so teach `Shelf`; do not draw a second shelf.
 2. **Compose it.** If the gap is an arrangement rather than a control, build it in `app/` out of
-   the components that already exist. `app/components/BookCard.tsx` is a wrapper around
-   `BookCover` and `FileBadge`, not a rival `BookCover`.
+   the components that already exist. `app/components/BookDrawer.tsx` arranges `Drawer`,
+   `BookCover`, `FileBadge` and `Badge`; it is not a rival `BookCover`.
 3. **Create one — after asking.** Only when 1 and 2 are genuinely impossible. Say what is
    missing, why the existing component cannot carry it, and what the new component costs; then
    wait for the answer. Never invent a parallel implementation and never fork a specimen.
 
 The failure this rule exists to prevent: `LibraryScreen` shipped its own grid while `Shelf`,
-`SpineShelf`, `BookCover` and `CoverArt` sat unused in the sheet (ADR-0025). A component that is
+`SpineShelf`, `BookCover` and `CoverArt` sat unused in the sheet (ADR-0025). The grid is gone:
+the browser is `SpineShelf`, extended with rows rather than copied (ADR-0028). A component that is
 in the catalogue and not in the app is either waiting for its screen or a decision nobody wrote
 down — and "we did not look" is not a decision.
 

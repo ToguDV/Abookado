@@ -5,6 +5,7 @@ const shapes = {
   block: 'h-20 rounded-xl',
   circle: 'h-9 w-9 rounded-full',
   cover: 'aspect-cover rounded-lg',
+  spine: 'h-[300px] w-[46px] rounded-[3px]',
 } as const
 
 export function Skeleton({

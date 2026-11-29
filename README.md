@@ -60,8 +60,9 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 ### The library screen
 
 The root screen (`/`) after sign-in: a **Continue reading** shelf of the books that are still open (most
-recently read first, real position, the file's own cover over the generated jacket), then a grid
-of jackets with a diacritic-insensitive search, format and `needsReview` filters, and an import
+recently read first, real position, the file's own cover over the generated jacket), then every
+book as a spine on a packed shelf — rows that fit the width, one plank each, filled by a
+diacritic-insensitive search plus format and `needsReview` filters — and an import
 dialog that uploads one file at a time with real progress. Clicking a book opens a drawer with its
 metadata and subjects; from there you can read it, edit title/authors/subjects or delete it (with a
 confirmation, no trash).
@@ -255,11 +256,12 @@ settings stay controlled: the specimen persists them with `usePersistentState`. 
 control can request initial focus with `data-autofocus` (used by `ConfirmDialog` to start on
 Cancel).
 
-**The library screen does not mount `Shelf` or `SpineShelf`, on purpose.** Its layout is a grid
-of jackets because it has to hold search, filters, `needsReview` and the extracted EPUB cover
-across thousands of books; `Shelf` is a horizontal rail and `SpineShelf` opens a book in two
-clicks. Both stay registered, and the rail shape is what a continue-reading row will use. Read
-ADR-0025 before replacing one with bespoke markup in `app/`.
+**The library screen mounts both shelves.** The **Continue reading** rail is `Shelf`; below it
+`SpineShelf` is the browser — every book that survives the search and the filters becomes a
+spine, packed into rows that fit the width, one plank per row. It mounts with `expand={false}`
+because browsing should not cost two clicks: a spine opens the drawer, and the drawer carries the
+jacket and the metadata. The grid of jackets (`BookCard`) is gone, not kept beside it. Read
+ADR-0028 (which narrows ADR-0025) before bringing a second layout back.
 
 | Component | File | Main props |
 | --- | --- | --- |
@@ -273,7 +275,7 @@ ADR-0025 before replacing one with bespoke markup in `app/`.
 | `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress`, `interactive`, `onClick` |
 | `CoverArt` | `components/CoverArt.tsx` | `book`, `progress` (non-interactive cover) |
 | `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction` |
-| `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
+| `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId`, `rows` (wrap into rows, one plank each), `expand` (default `true`; `false` opens on one click) |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |
 | `ProgressRing` | `components/Progress.tsx` | `value`, `size`, `strokeWidth` |
 | `ContinueReadingCard` | `components/ContinueReadingCard.tsx` | `book`, `onOpen` |
@@ -302,7 +304,7 @@ ADR-0025 before replacing one with bespoke markup in `app/`.
 | `Accordion` | `components/Accordion.tsx` | `items`, `type`, `value`, `defaultValue`, `onValueChange` |
 | `Alert` | `components/Alert.tsx` | `tone`, `title`, `action`, `onDismiss` |
 | `Tooltip` | `components/Tooltip.tsx` | `label`, `side` |
-| `Skeleton` | `components/Skeleton.tsx` | `variant` (`line`, `block`, `circle`, `cover`) |
+| `Skeleton` | `components/Skeleton.tsx` | `variant` (`line`, `block`, `circle`, `cover`, `spine`) |
 | `TextField` | `components/TextField.tsx` | `label`, `hint`, `error`, `icon`, `trailing` |
 | `Textarea` | `components/Textarea.tsx` | `label`, `hint`, `maxLength` |
 | `Select` | `components/Select.tsx` | `label`, `options` |
@@ -353,8 +355,8 @@ src/
     cn.ts
 app/
   App.tsx                 session gate: splash, LoginScreen or the library
-  screens/LibraryScreen.tsx  continue-reading rail, grid, search, filters, import, edit, delete
-  components/             BookCard, BookDrawer, EditBookDialog, UploadDialog
+  screens/LibraryScreen.tsx  continue-reading rail, spine shelves, search, filters, import, edit, delete
+  components/             BookDrawer, EditBookDialog, UploadDialog
   lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
   lib/useLibrary.ts       the catalogue list, patched locally after edits

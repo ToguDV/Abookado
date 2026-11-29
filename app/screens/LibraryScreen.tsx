@@ -9,6 +9,7 @@ import { FilterChips } from '../../src/components/FilterChips'
 import { SearchField } from '../../src/components/SearchField'
 import { Shelf } from '../../src/components/Shelf'
 import { Skeleton } from '../../src/components/Skeleton'
+import { SpineShelf } from '../../src/components/SpineShelf'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
@@ -17,7 +18,6 @@ import { shelfBook } from '../lib/covers'
 import { formatBytes, normalizeForSearch } from '../lib/format'
 import { useSession } from '../lib/session'
 import { useLibrary } from '../lib/useLibrary'
-import { BookCard } from '../components/BookCard'
 import { BookDrawer } from '../components/BookDrawer'
 import { EditBookDialog } from '../components/EditBookDialog'
 import { UploadDialog } from '../components/UploadDialog'
@@ -30,24 +30,28 @@ const FILTERS = [
   { value: 'review', label: 'Unclassified' },
 ]
 
-/** Same shape everywhere, so the grid does not jump between states. */
-const GRID = 'grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'
-
 /** A book at 99.5% is finished often enough: the rail is for what is still open. */
 const FINISHED_AT = 0.995
 const RAIL_SIZE = 6
 
-function SkeletonGrid() {
+/** The shelf's shape while the first list arrives: two rows of unborn spines. */
+function SkeletonShelf() {
   return (
-    <ul className={GRID} aria-hidden>
-      {Array.from({ length: 10 }, (_, index) => (
-        <li key={index} className="space-y-2.5">
-          <Skeleton variant="cover" />
-          <Skeleton variant="line" className="w-4/5" />
-          <Skeleton variant="line" className="w-2/5" />
-        </li>
+    <div aria-hidden>
+      {Array.from({ length: 2 }, (_, row) => (
+        <div key={row}>
+          <div className="flex items-end gap-1 overflow-hidden pt-10">
+            {Array.from({ length: 40 }, (_, index) => (
+              <Skeleton key={index} variant="spine" className="shrink-0" />
+            ))}
+          </div>
+          <div>
+            <div className="h-[2px] bg-line/70" />
+            <div className="h-[7px] bg-plank/90 shadow-plank" />
+          </div>
+        </div>
       ))}
-    </ul>
+    </div>
   )
 }
 
@@ -149,7 +153,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   let content: ReactNode
 
   if (loading && !books) {
-    content = <SkeletonGrid />
+    content = <SkeletonShelf />
   } else if (error && !books) {
     content = (
       <Alert
@@ -194,12 +198,21 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       />
     )
   } else {
+    /*
+     * The browser is the sheet's shelf: search and filters decide which books
+     * stand on it, the width decides how many rows they need. One click opens
+     * the drawer, where the jacket and the metadata live.
+     */
     content = (
-      <ul className={GRID}>
-        {visible.map((book) => (
-          <BookCard key={book.id} book={book} onOpen={setSelected} />
-        ))}
-      </ul>
+      <SpineShelf
+        rows
+        expand={false}
+        books={visible.map(shelfBook)}
+        onOpen={(book) => {
+          const summary = visible.find((item) => String(item.id) === book.id)
+          if (summary) setSelected(summary)
+        }}
+      />
     )
   }
 
