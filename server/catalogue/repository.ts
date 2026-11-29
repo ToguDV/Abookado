@@ -15,6 +15,9 @@ type BookRow = {
   title_source: 'file' | 'filename'
   added_at: number
   updated_at: number
+  /* from the progress join; null when the book was never opened */
+  fraction: number | null
+  read_at: number | null
 }
 
 export type NewBook = {
@@ -42,8 +45,10 @@ export type BookPatch = {
 
 const BOOK_SELECT = `
   select b.id, b.title, b.format, b.path, b.size, b.hash, b.original_name, b.language,
-         b.cover_path, b.cover_mime, b.title_source, b.added_at, b.updated_at
+         b.cover_path, b.cover_mime, b.title_source, b.added_at, b.updated_at,
+         p.fraction, p.updated_at as read_at
     from book b
+    left join progress p on p.book_id = b.id
 `
 
 /** "Isaac Asimov" → "Asimov, Isaac"; already inverted names are left alone. */
@@ -123,6 +128,8 @@ function toSummary(row: BookRow, authors: string[], subjects: string[]): BookSum
     hasCover: Boolean(row.cover_path),
     needsReview: row.title_source === 'filename' || authors.length === 0,
     subjects,
+    progress: row.fraction,
+    lastReadAt: row.read_at,
   }
 }
 

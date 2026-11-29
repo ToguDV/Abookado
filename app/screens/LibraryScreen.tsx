@@ -7,11 +7,13 @@ import { ConfirmDialog } from '../../src/components/ConfirmDialog'
 import { EmptyState } from '../../src/components/EmptyState'
 import { FilterChips } from '../../src/components/FilterChips'
 import { SearchField } from '../../src/components/SearchField'
+import { Shelf } from '../../src/components/Shelf'
 import { Skeleton } from '../../src/components/Skeleton'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
-import { ApiError, deleteBook, libraryErrorMessage } from '../lib/api'
+import { ApiError, coverUrl, deleteBook, libraryErrorMessage } from '../lib/api'
+import { shelfBook } from '../lib/covers'
 import { formatBytes, normalizeForSearch } from '../lib/format'
 import { useSession } from '../lib/session'
 import { useLibrary } from '../lib/useLibrary'
@@ -30,6 +32,10 @@ const FILTERS = [
 
 /** Same shape everywhere, so the grid does not jump between states. */
 const GRID = 'grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'
+
+/** A book at 99.5% is finished often enough: the rail is for what is still open. */
+const FINISHED_AT = 0.995
+const RAIL_SIZE = 6
 
 function SkeletonGrid() {
   return (
@@ -80,6 +86,21 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       ).includes(needle)
     })
   }, [books, filter, query])
+
+  /*
+   * The rail is the shelf: the books that are still open, most recently read
+   * first. It comes from the same list request — `progress` and `lastReadAt`
+   * are part of `BookSummary` — and steps aside while a search is running, since
+   * searching is about the grid, not about resuming.
+   */
+  const rail = useMemo(() => {
+    if (query) return []
+
+    return (books ?? [])
+      .filter((book) => book.progress !== null && book.progress < FINISHED_AT)
+      .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
+      .slice(0, RAIL_SIZE)
+  }, [books, query])
 
   function handleImported(result: UploadBookResponse) {
     add(result.book)
@@ -227,6 +248,19 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
           </div>
         </div>
+
+        {rail.length > 0 && (
+          <Shelf
+            title="Continue reading"
+            books={rail.map((book) => ({
+              ...shelfBook(book),
+              coverSrc: book.hasCover ? coverUrl(book.id) : undefined,
+            }))}
+            progress
+            className="mb-9"
+            onOpen={(book) => onRead(Number(book.id))}
+          />
+        )}
 
         {content}
       </main>

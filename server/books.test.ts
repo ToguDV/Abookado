@@ -285,6 +285,29 @@ test('lists books newest first, with subjects and review flags', async () => {
   await app.close()
 })
 
+test('the list carries the reading position, so a shelf needs one request', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (await upload(app, cookie, 'shelf.epub', buildEpub({ title: 'Shelf', authors: ['One'] })))
+    .json() as UploadBookResponse
+
+  let { books } = (await list(app, cookie)).json() as { books: BookDetail[] }
+  assert.equal(books[0].progress, null)
+  assert.equal(books[0].lastReadAt, null)
+
+  const saved = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${uploaded.book.id}/progress`,
+    headers: { cookie },
+    payload: { cfi: 'epubcfi(/6/4!/2/2)', fraction: 0.42, section: 1 },
+  })
+  assert.equal(saved.statusCode, 200)
+
+  ;({ books } = (await list(app, cookie)).json() as { books: BookDetail[] })
+  assert.equal(books[0].progress, 0.42)
+  assert.equal(typeof books[0].lastReadAt, 'number')
+  await app.close()
+})
+
 test('edits title, author and subjects, and re-derives needsReview', async () => {
   const { app, cookie } = setup()
   const uploaded = (await upload(app, cookie, 'unknown.epub', buildEpub())).json() as UploadBookResponse

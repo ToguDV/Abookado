@@ -19,6 +19,10 @@ export type BookSummary = {
   /** The file did not carry a title or an author; the owner should fix it. */
   needsReview: boolean
   subjects: string[]
+  /** 0–1 position from the last accepted reading write; `null` when never opened */
+  progress: number | null
+  /** Unix epoch milliseconds of that write; `null` when never opened */
+  lastReadAt: number | null
 }
 
 export type BookDetail = BookSummary & {
