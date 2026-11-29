@@ -1,17 +1,38 @@
-# Library — component sheet
+# Abookado
 
-Virtual library (EPUB / PDF) as a **list of isolated components**, not a mounted app.
-React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
+Personal e-book library — self-hosted, single user, one small VPS.
 
-> This sheet is the visual contract for a **personal library app** (EPUB / PDF / AZW3) that will
-> run on a small VPS: books, progress and annotations server-side, synced across devices. The app
-> itself does not exist yet. The reading engine was chosen and validated with a throwaway
-> prototype; the evidence is in `docs/ARCHITECTURE.md`, the reasoning in `docs/DECISIONS.md`.
->
-> Where to read next: [`AGENTS.md`](./AGENTS.md) (how to work here, invariants),
-> [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) (product, constraints, planned stack),
-> [`docs/DECISIONS.md`](./docs/DECISIONS.md) (why, with evidence) and
-> [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) (the component contract).
+[![CI](https://github.com/ToguDV/Abookado/actions/workflows/ci.yml/badge.svg)](https://github.com/ToguDV/Abookado/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4F5D43.svg)](./LICENSE)
+
+Abookado keeps your EPUB, PDF and AZW3 files together with your reading progress and annotations
+on a server you own, and lets you read them from the browser or from an installed PWA. Books,
+positions and highlights live server-side and sync, so a page opened on the phone continues on
+the laptop.
+
+It is being built in two stages, and this repository reflects both:
+
+| Stage | State | Where |
+| --- | --- | --- |
+| **Design system** — 47 components, light and dark, token-guarded | built | `src/`, documented below |
+| **Application** — Node/TS + SQLite server, real reader, sync | not started | planned shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+
+The component sheet is the project's visual contract: it runs as a catalogue of isolated
+specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
+[What is simulated](#what-is-simulated). The reading engine (`foliate-js`) was chosen and
+validated against the real 10-book library before being set aside; the measurements and the
+reasoning are recorded in the docs.
+
+The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
+
+### Where to read next
+
+| Document | For |
+| --- | --- |
+| [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 16 ADRs — why, with the evidence |
+| [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
 
@@ -213,7 +234,7 @@ Cancel).
 Sheet composition: `catalog/Specimen.tsx` (frame) and `catalog/Specimens.tsx` (stateful demos).
 The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 
-## Data and limits
+## What is simulated
 
 - `lib/books.ts` holds the 12 sample books and the six cover tones.
 - Upload is **simulated**: `Dropzone` accepts `.epub` and `.pdf`, but progress is generated in
@@ -241,6 +262,51 @@ src/
     cn.ts
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
+  check-links.mjs         guard against relative links in Markdown pointing at nothing
+docs/
+  ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
+  DECISIONS.md            16 append-only ADRs, each with its evidence
+  CONVENTIONS.md          the component contract, API shape, accessibility checklist
+.github/
+  workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
+  PULL_REQUEST_TEMPLATE.md
+AGENTS.md                 the entry point for coding agents
+```
+
+## Continuous integration
+
+Two jobs, and each one only runs when it has something to say. `changes` diffs the branch against
+its base and decides; `build` and `docs` are guarded by that decision.
+
+| Job | Runs when | Does |
+| --- | --- | --- |
+| `build` | `src/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → `tsc --noEmit` → `vite build`, as three steps so the log names the invariant that broke |
+| `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
+
+The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
+its required check, and a PR waiting on a check that will never appear is stuck forever — so the
+filtering happens inside the jobs instead. Rationale in `docs/DECISIONS.md` (ADR-0016).
+
+Run it locally before pushing:
+
+```bash
+npm run build                # the same three guards as the build job
+node scripts/check-links.mjs # the docs job
+```
+
+## Working on Abookado
+
+`main` is protected: no direct pushes, one branch per change, one pull request, squash merge.
+The full rules — branch naming, commit format, what a PR body must contain — live in
+[`AGENTS.md`](./AGENTS.md#branch-and-pull-request-workflow-mandatory), because they bind agents
+first; humans follow the same ones.
+
+```bash
+git switch main && git pull
+git switch -c feat/shelf-filters
+git commit -m "feat(shelf): filter by reading state"
+gh pr create --fill
+gh pr merge --squash --delete-branch
 ```
 
 ## License
