@@ -7,7 +7,7 @@ import { App } from './App'
 import { SessionProvider } from './lib/session'
 
 const container = document.getElementById('root')
-if (!container) throw new Error('app/index.html is missing #root')
+if (!container) throw new Error('index.html is missing #root')
 
 createRoot(container).render(
   <StrictMode>
