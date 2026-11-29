@@ -16,6 +16,8 @@ export type ReadingProgress = {
 
 export type ProgressResponse = {
   progress: ReadingProgress | null
+  /** PUT only: false when an older capture time was refused; absent elsewhere. */
+  applied?: boolean
 }
 
 export type SaveProgressRequest = {
@@ -23,8 +25,9 @@ export type SaveProgressRequest = {
   fraction: number
   section: number
   /**
-   * When the position was captured, so the server can refuse a write that is
-   * older than the stored one. Omitted by older clients; the server stamps it.
+   * When the client captured the position, in ms. It orders writes against the
+   * stored one; the server keeps its own clock in `updatedAt`.
+   * Omitted by older clients, which fall back to last-write-wins.
    */
   updatedAt?: number
 }

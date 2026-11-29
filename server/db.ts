@@ -105,6 +105,12 @@ const MIGRATIONS = [
 
   create index annot_book on annot(book_id, created_at desc);
   `,
+  /* 5 — the client's capture time, kept apart from the server's `updated_at`.
+   * NULL means "written without a client timestamp" (a legacy row or an old
+   * client), which never outranks a capture time. */
+  `
+  alter table progress add column captured_at integer;
+  `,
 ]
 
 export function openDatabase(path: string): Db {

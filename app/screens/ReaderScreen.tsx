@@ -131,6 +131,9 @@ function readerError(error: unknown): string {
 /** Consecutive attempts allowed for one captured position before giving up on it. */
 const PROGRESS_MAX_ATTEMPTS = 3
 
+/** A hung PUT must not hold the single-flight slot forever. */
+const PROGRESS_TIMEOUT_MS = 10_000
+
 type PendingProgress = {
   bookId: number
   progress: SaveProgressRequest
@@ -183,9 +186,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /* the debounced path is single-flight; a keepalive flush may overlap it */
   const progressInFlight = useRef(0)
   const progressSequence = useRef(0)
+  /* strictly increasing capture time, so two positions never share a stamp */
+  const progressCapture = useRef(0)
   /* a failed read must never let this session overwrite the stored position */
   const progressWritable = useRef(true)
   const progressNotified = useRef(false)
+  /* set on unmount: nothing may arm a timer once the reader is gone */
+  const progressClosed = useRef(false)
   const flushRef = useRef<(keepalive?: boolean) => void>(() => {})
 
   const notifyProgressFailure = useCallback(
@@ -199,7 +206,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
   /* one debounced slot; `flushRef` breaks the arm/flush cycle */
   const armFlush = useCallback((delay: number) => {
-    if (progressTimer.current !== null) return
+    if (progressClosed.current || progressTimer.current !== null) return
     progressTimer.current = window.setTimeout(() => {
       progressTimer.current = null
       flushRef.current()
@@ -217,12 +224,21 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       if (!pending || !progressWritable.current) return
       /* A close, pagehide or hidden tab must still save the newest position, so
        * a keepalive flush goes out even during a write; the server's
-       * `updated_at` guard settles which of the two is the real position. */
+       * `captured_at` guard settles which of the two is the real position. */
       if (!keepalive && progressInFlight.current > 0) return
       pendingProgress.current = null
       progressInFlight.current += 1
 
-      void saveProgress(pending.bookId, pending.progress, { keepalive })
+      void saveProgress(pending.bookId, pending.progress, {
+        keepalive,
+        signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
+      })
+        .then(({ applied }) => {
+          /* A refused write is not a failure: the server already holds a newer
+           * captured position, so this snapshot is obsolete and is neither
+           * retried nor resurrected. */
+          if (!applied) return
+        })
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
             void signOut()
@@ -256,16 +272,21 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     },
     [armFlush, notifyProgressFailure, signOut],
   )
-  flushRef.current = flushProgress
+
+  useEffect(() => {
+    flushRef.current = flushProgress
+  }, [flushProgress])
 
   const queueProgress = useCallback(
     (id: number, next: SaveProgressRequest) => {
       if (!progressWritable.current) return
       progressSequence.current += 1
+      /* the server refuses a capture time it has already seen, so equal stamps
+       * would drop a newer position when the clock has not moved */
+      progressCapture.current = Math.max(Date.now(), progressCapture.current + 1)
       pendingProgress.current = {
         bookId: id,
-        /* the moment the position was captured, kept across retries */
-        progress: { ...next, updatedAt: Date.now() },
+        progress: { ...next, updatedAt: progressCapture.current },
         sequence: progressSequence.current,
         attempts: 0,
       }
@@ -529,11 +550,18 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
     window.addEventListener('pagehide', onPageHide)
     document.addEventListener('visibilitychange', onVisibility)
+    progressClosed.current = false
 
     return () => {
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibility)
       flushProgress(true)
+      /* the keepalive write is out; nothing may re-arm after this */
+      progressClosed.current = true
+      if (progressTimer.current !== null) {
+        window.clearTimeout(progressTimer.current)
+        progressTimer.current = null
+      }
     }
   }, [flushProgress])
 

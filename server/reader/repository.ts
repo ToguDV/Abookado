@@ -65,40 +65,54 @@ export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   return row ? toProgress(row) : null
 }
 
+/** How far ahead of the server clock a client capture time may claim to be. */
+const CAPTURE_SKEW_MS = 86_400_000
+
+export type SavedProgress = {
+  progress: ReadingProgress
+  /** false when the write was refused because an older position arrived late. */
+  applied: boolean
+}
+
 /**
- * Last write wins, but only forward in time: a write captured before the stored
- * one is refused, so a slow or retried PUT cannot resurrect an older position.
- * The caller has already validated the CFI and the fraction.
+ * Last write wins, but a write that was captured before the stored one is
+ * refused, so a slow or retried PUT cannot resurrect an older position.
+ * `updated_at` stays the server's clock; the client's capture time lives in
+ * `captured_at`. The caller has already validated the CFI and the fraction.
  */
 export function saveProgress(
   db: Db,
   bookId: number,
   input: SaveProgressRequest,
   now = Date.now(),
-): ReadingProgress | null {
+): SavedProgress | null {
   if (!bookExists(db, bookId)) return null
 
-  const stored = db.prepare('select updated_at from progress where book_id = ?').get(bookId) as
-    | { updated_at: number }
-    | undefined
+  /* clamping stops a client with a broken clock from freezing its own column */
+  const capturedAt =
+    input.updatedAt === undefined
+      ? null
+      : Math.max(0, Math.min(input.updatedAt, now + CAPTURE_SKEW_MS))
 
-  /* A client that sends no timestamp keeps plain last-write-wins, so two writes
-   * inside the same millisecond still both land. */
-  const updatedAt = input.updatedAt ?? Math.max(now, (stored?.updated_at ?? 0) + 1)
+  const result = db
+    .prepare(
+      `insert into progress (book_id, cfi, fraction, section, updated_at, captured_at)
+       values (?, ?, ?, ?, ?, ?)
+       on conflict(book_id) do update set
+         cfi = excluded.cfi,
+         fraction = excluded.fraction,
+         section = excluded.section,
+         updated_at = excluded.updated_at,
+         captured_at = excluded.captured_at
+       where excluded.captured_at is null
+          or progress.captured_at is null
+          or excluded.captured_at > progress.captured_at`,
+    )
+    .run(bookId, input.cfi, input.fraction, input.section, now, capturedAt)
 
-  db.prepare(
-    `insert into progress (book_id, cfi, fraction, section, updated_at)
-     values (?, ?, ?, ?, ?)
-     on conflict(book_id) do update set
-       cfi = excluded.cfi,
-       fraction = excluded.fraction,
-       section = excluded.section,
-       updated_at = excluded.updated_at
-     where excluded.updated_at > progress.updated_at`,
-  ).run(bookId, input.cfi, input.fraction, input.section, updatedAt)
-
-  /* the stored row, which is the input only when the write was accepted */
-  return getProgress(db, bookId)
+  /* the stored row, which is the input only when the write was applied */
+  const progress = getProgress(db, bookId)
+  return progress ? { progress, applied: result.changes > 0 } : null
 }
 
 export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | null {
