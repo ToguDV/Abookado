@@ -1,8 +1,11 @@
 import cookie from '@fastify/cookie'
+import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { Config } from './config.ts'
 import type { Db } from './db.ts'
 import { registerAuthRoutes } from './auth/routes.ts'
+import { registerBookRoutes } from './catalogue/routes.ts'
+import { createStorage } from './catalogue/storage.ts'
 
 export type AppOptions = {
   db: Db
@@ -19,6 +22,16 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
   })
 
   app.register(cookie)
+  app.register(multipart, {
+    limits: {
+      fileSize: config.maxUploadBytes,
+      files: 1,
+      fields: 4,
+      parts: 8,
+    },
+  })
+
+  const storage = createStorage(config.dataDir)
 
   /* JSON only: no browser form can post it cross-site without a preflight. */
   app.addHook('onSend', async (_request, reply, payload) => {
@@ -31,10 +44,21 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
   app.get('/api/health', async () => ({ ok: true }))
 
   registerAuthRoutes(app, { db, config })
+  registerBookRoutes(app, { db, config, storage })
 
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'not_found' }))
 
   app.setErrorHandler((error, request, reply) => {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+
+    if (code === 'FST_REQ_FILE_TOO_LARGE') {
+      return reply.code(413).send({ error: 'file_too_large' })
+    }
+    if (code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') {
+      return reply.code(400).send({ error: 'invalid_request' })
+    }
+
     const validation =
       typeof error === 'object' && error !== null && 'validation' in error && Boolean(error.validation)
     if (validation) return reply.code(400).send({ error: 'invalid_request' })

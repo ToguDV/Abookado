@@ -130,20 +130,63 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
 
-## Data model
+## Catalogue (shipped)
 
-Shipped: `user` and `session`. Planned: the rest.
+Upload, import, browse, edit and delete — all behind the session.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
+| `GET /api/books` | summaries, newest first, with authors and subjects |
+| `GET /api/books/:id` | detail, including `originalName` and `language` |
+| `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`; replaces lists |
+| `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
+| `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
+
+Storage, all under `DATA_DIR`:
 
 ```
-user      id (always 1), username, password_hash, created_at, updated_at
-session   token_hash (pk), user_id, created_at, expires_at, user_agent
+data/books/<xx>/<sha256>.<ext>   never the client file name
+data/covers/<sha256>.<ext>       EPUB covers only
+data/tmp/                        upload staging, same filesystem as books/
+```
 
-book      id, title, author_id, format, path, size, added_at, cover_path, hash
-person    id, name, sort_name            -- authors, one row per canonical name
-book_tag  book_id, tag_id               -- accumulated, never competing
-tag       id, name, kind (genre|subject)
+| Format | Metadata source | Cover |
+| --- | --- | --- |
+| EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |
+| PDF | trailer `/Info` object, XMP fallback | none — generated on the client |
+| AZW3 | MOBI full name, EXTH 100 / 105 / 503 / 524 | none — generated on the client |
+
+Rules that are not optional:
+
+- **Format from bytes**, never extension or declared MIME.
+- **A file that imports nothing still imports.** Title falls back to the file name,
+  `needsReview` turns on; the file is never rejected for bad metadata.
+- **Dedup by SHA-256**; a re-upload answers the existing book with `duplicate: true`.
+- **Authors are ordered many-to-many**; `person` is canonical with a `sort_name`.
+- **Delete is hard** and prunes unreferenced `person` / `tag` rows.
+- **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming.
+
+## Data model
+
+Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`.
+
+```
+user         id (always 1), username, password_hash, created_at, updated_at
+session      token_hash (pk), user_id, created_at, expires_at, user_agent
+person       id, name (unique, nocase), sort_name, created_at
+book         id, title, format, path, size, hash, original_name, language,
+             cover_path, cover_mime, title_source, added_at, updated_at
+book_author  book_id, person_id, position
+tag          id, name, kind (genre|subject)
+book_tag     book_id, tag_id
+```
+
+Planned:
+
+```
 progress  book_id, cfi, fraction, section, updated_at
-annot      id, book_id, cfi, color, note, created_at
+annot     id, book_id, cfi, color, note, created_at
 ```
 
 Rationale and rejected alternatives in `docs/DECISIONS.md`.
@@ -178,8 +221,14 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
    and resolve progress conflicts (last write wins).
 4. Opening a book is a full download; range requests were proven on the server side but the engine
    never asks for them.
-5. Tests only exist for auth (`server/auth.test.ts`). The prototype had real browser checks
-   (fixture, annotations, a 10-book sweep) and they died with it; they should come back as the
-   app's smoke suite.
+5. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
+   real browser checks (fixture, annotations, a 10-book sweep) and they died with it; they should
+   come back as the app's smoke suite.
 6. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
+7. No `GET /api/books/:id/file` yet, so imported books cannot be downloaded or read; the reader
+   delivery adds it with range support.
+8. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+   than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
+9. `tag.kind` reserves `genre`, but only `subject` is written today; genres are an edit surface
+   that comes with the library screen.
