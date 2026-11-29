@@ -4,7 +4,7 @@ The contract every component in `src/` must satisfy. It is extracted from what t
 does well; an addition that breaks it should be rejected in review. Token values, the type scale
 and the palette live in `README.md` — this file does not repeat them.
 
-## 1. The ten rules
+## 1. The eleven rules
 
 1. **Controlled by default.** Internal state only for ephemeral UI (open/closed, focus, hover).
    No `useState` for the value. Use `useControllableState`: pass `value` and it is controlled,
@@ -27,6 +27,10 @@ and the palette live in `README.md` — this file does not repeat them.
    `App.tsx`, the `<Specimen>` in that section, and a row in the README table with its main props.
 10. **Animation is declarative.** Nothing animates from JS. A new animation is a keyframe plus a
     duration token in `tailwind.config.js`, and it respects `prefers-reduced-motion`.
+11. **Reuse before you compose.** `app/` is assembled from `components/`, never rebuilt next to
+    them. When a component lacks a prop, slot, variant or state, edit that component and its
+    specimen — do not write a second one. A genuinely new component needs the user's agreement
+    first (`AGENTS.md` → "When a component is missing something", ADR-0025).
 
 ## 2. Component API shape
 
@@ -80,6 +84,10 @@ Touching a component means checking three things, not one:
 1. Does it still render in both themes? (the sheet is the test harness)
 2. Does its specimen show the new state? If not, add it — a state without a specimen does not exist.
 3. Does the README row still describe the real props?
+
+A consumer in `app/` is a reason to extend a component, not a reason to copy it. Prefer adding
+the prop the app needs (`cover`, `badge`, `empty`) over letting `app/` hold its own variant of
+the same visual — rule 11.
 
 If the change alters a documented invariant (a token, a palette value, a shadow), update the
 README table in the same commit.

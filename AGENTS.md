@@ -133,6 +133,9 @@ Violating any of these is a review reject, not a style preference.
 - **Every overlay renders in a portal**, `z-overlay` for modals, `z-popover` for anchored panes,
   and uses `useFocusTrap` (Escape, focus restore, `[data-autofocus]`).
 - **No external images, no gradients.** Covers are generated from the palette.
+- **Reuse the sheet before you compose.** `app/` is assembled from `src/components/`; it never
+  re-implements a piece the sheet already ships. A missing prop, slot or variant is an edit to
+  that component plus its specimen — not a second component beside it.
 
 ## Where things live
 
@@ -156,12 +159,32 @@ Violating any of these is a review reject, not a style preference.
 | `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real |
+| `shared/auth.ts` | wire types imported by both `app/` and `server/` |
+| `scripts/check-tokens.mjs` | the token guard |
 
 `app/` components are compositions of `src/components/` — they are not specimens. A new visual
 primitive belongs in `src/` with the five registration steps; a screen-specific arrangement
 belongs in `app/`.
-| `shared/auth.ts` | wire types imported by both `app/` and `server/` |
-| `scripts/check-tokens.mjs` | the token guard |
+
+## When a component is missing something
+
+Before writing any markup in `app/`, read the component table in `README.md` and the sheet: the
+piece you need usually exists. If it does not fit, the order is fixed and no step is skipped.
+
+1. **Extend it.** A missing prop, slot, variant or state goes into the existing component, with
+   its specimen (`docs/CONVENTIONS.md` § 5). This is the answer nine times out of ten — `Shelf`
+   needs a real cover, so teach `Shelf`; do not draw a second shelf.
+2. **Compose it.** If the gap is an arrangement rather than a control, build it in `app/` out of
+   the components that already exist. `app/components/BookCard.tsx` is a wrapper around
+   `LibraryCover` and `FileBadge`, not a rival `BookCover`.
+3. **Create one — after asking.** Only when 1 and 2 are genuinely impossible. Say what is
+   missing, why the existing component cannot carry it, and what the new component costs; then
+   wait for the answer. Never invent a parallel implementation and never fork a specimen.
+
+The failure this rule exists to prevent: `LibraryScreen` shipped its own grid while `Shelf`,
+`SpineShelf`, `BookCover` and `CoverArt` sat unused in the sheet (ADR-0025). A component that is
+in the catalogue and not in the app is either waiting for its screen or a decision nobody wrote
+down — and "we did not look" is not a decision.
 
 ## Adding a component
 
