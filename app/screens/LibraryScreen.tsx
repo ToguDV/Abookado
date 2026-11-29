@@ -45,7 +45,7 @@ function SkeletonGrid() {
   )
 }
 
-export function LibraryScreen() {
+export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   const { user, signOut } = useSession()
   const { toast } = useToast()
   const { books, loading, error, reload, add, replace, remove } = useLibrary({
@@ -241,6 +241,10 @@ export function LibraryScreen() {
       <BookDrawer
         book={selected}
         onClose={() => setSelected(null)}
+        onRead={(book) => {
+          setSelected(null)
+          onRead(book.id)
+        }}
         onEdit={(book) => setEditing(book)}
         onDelete={(book) => setDeleting(book)}
       />

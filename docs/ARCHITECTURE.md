@@ -28,10 +28,10 @@ runtimes:
 
 ```
 src/            component sheet — design system, simulated reading on purpose
-app/            the application client — session gate, library screen, imports
+app/            the application client — session gate, library, imports, reader
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
 shared/         wire types both runtimes import
-vendor/         (planned) the pinned reading engine, patched — see ADR-0015
+public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
 ```
 
 The sheet is not the app. It is the visual contract the app will consume.
@@ -51,15 +51,22 @@ The sheet is not the app. It is the visual contract the app will consume.
 **Client-side rendering.** The server only stores and serves bytes; the browser parses and
 paginates. On a 1-core box this is the difference between a usable reader and a busy loop.
 
-`foliate-js` was chosen, validated and then removed with the prototype (ADR-0015); it comes back
-when the app is written. It handles EPUB, MOBI/AZW3, FB2, CBZ and PDF
-(through pdf.js) with **one reader surface**, which is why it won: `BookPage`, `ReaderToolbar`,
-`TableOfContents` and `AnnotationsPanel` map to both formats with a single position model. Readium
-would have meant two readers and two models to reconcile.
+`foliate-js` is vendored at `78914aef` under `public/vendor/foliate-js/` and loaded lazily as a
+module script (ADR-0021). It handles EPUB, MOBI/AZW3, FB2, CBZ and PDF (through pdf.js) with **one
+reader surface**, which is why it won: `BookPage`, `ReaderToolbar`, `TableOfContents` and
+`AnnotationsPanel` map to both formats with a single position model. Readium would have meant two
+readers and two models to reconcile.
 
-Measured on this machine against the real library with headless Chromium, by a throwaway
-prototype that has since been deleted. The numbers are a record of that validation, not something
-the repository can currently reproduce:
+The app side is `app/screens/ReaderScreen.tsx`: it downloads the file from the authenticated route,
+creates `<foliate-view>`, attaches `load`/`relocate` before `open`, then calls
+`init({ showTextStart: true })`. `ReaderToolbar` drives page turns, `TableOfContents` drives
+`goTo(href)`, and `ReaderSettings` is applied through renderer attributes (margins, gap, zoom) and
+an after style sheet (theme, type size, line height). PDF and fixed-layout EPUB open in the
+fixed-layout renderer: canvas, zoom only.
+
+Measured on this machine against the real library with headless Chromium, by the prototype that
+preceded the app. The numbers are a record of that validation, not a benchmark the repository
+re-runs:
 
 | Book | Format | Size | Sections | TOC | Open |
 | --- | --- | --- | --- | --- | --- |
@@ -181,10 +188,13 @@ Rules that are not optional:
 - **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top;
   the generated jacket is the fallback, never an empty box (ADR-0019).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
+- **Reader** — `?book=<id>` replaces the library; the file is downloaded with byte progress
+  and opened in the engine. TOC drawer, reading settings, page turns, keyboard arrows and a
+  download link; `Escape` closes the reader unless a drawer or popover owns it.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
 
-Not implemented yet, on purpose: routing, the reader, progress and sync.
+Not implemented yet, on purpose: progress, annotations and sync.
 
 ## Data model
 
@@ -234,19 +244,17 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 ## Known gaps
 
 1. Highlights on PDF (page-level vs range-level) — unverified.
-2. Production bundle of the engine: the two patches (ADR-0015) make it work under the Vite dev
-   server; a `vite build` still needs `vendor/pdfjs/` reachable as static assets.
-3. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
+2. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
    and resolve progress conflicts (last write wins).
-4. Opening a book is a full download. The file route answers single ranges, but foliate-js's
-   `fetchFile` never asks for them (ADR-0014, ADR-0020).
-5. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
+3. Opening a book is a full download. The file route answers single ranges, but the reader
+   fetches the whole file before opening it (ADR-0014, ADR-0020).
+4. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
    real browser checks (fixture, annotations, a 10-book sweep) and they died with it; they should
    come back as the app's smoke suite.
-6. The login throttle is per process and in memory, and sessions do not slide: a device left open
+5. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
-7. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+6. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-8. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
-9. The library screen filters client-side over one list request; pagination is unbuilt and would
+7. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
+8. The library screen filters client-side over one list request; pagination is unbuilt and would
    be the first thing to change for a much larger library.

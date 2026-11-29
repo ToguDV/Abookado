@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from 'lucide-react'
+import { BookOpen, Pencil, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { BookSummary } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
@@ -21,11 +21,13 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function BookDrawer({
   book,
   onClose,
+  onRead,
   onEdit,
   onDelete,
 }: {
   book: BookSummary | null
   onClose: () => void
+  onRead: (book: BookSummary) => void
   onEdit: (book: BookSummary) => void
   onDelete: (book: BookSummary) => void
 }) {
@@ -46,13 +48,21 @@ export function BookDrawer({
             >
               Delete
             </Button>
-            <Button
-              variant="secondary"
-              icon={<Pencil size={14} strokeWidth={1.8} aria-hidden />}
-              onClick={() => onEdit(book)}
-            >
-              Edit details
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                icon={<Pencil size={14} strokeWidth={1.8} aria-hidden />}
+                onClick={() => onEdit(book)}
+              >
+                Edit
+              </Button>
+              <Button
+                icon={<BookOpen size={14} strokeWidth={1.8} aria-hidden />}
+                onClick={() => onRead(book)}
+              >
+                Read
+              </Button>
+            </div>
           </div>
         )
       }
@@ -95,10 +105,6 @@ export function BookDrawer({
               <p className="mt-1 text-meta text-ink-muted">None imported.</p>
             )}
           </div>
-
-          <Alert tone="info" title="Reading comes next">
-            The file is stored on the server and ready to open. The reader is the next delivery.
-          </Alert>
         </div>
       )}
     </Drawer>

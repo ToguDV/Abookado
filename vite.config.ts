@@ -11,6 +11,12 @@ export default defineConfig({
       '/api': { target: apiTarget },
     },
   },
+  /* `vite preview` serves the production bundle; keep the API proxy identical */
+  preview: {
+    proxy: {
+      '/api': { target: apiTarget },
+    },
+  },
   build: {
     rollupOptions: {
       input: {
