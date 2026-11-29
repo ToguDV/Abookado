@@ -39,7 +39,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 ```bash
 npm install
 cp .env.example .env  # port, database path, session lifetime
-npm run auth:create   # the single credential; stored as a scrypt hash
+npm run auth:create   # the single credential (typed blind, twice)
 
 npm run dev           # sheet at http://localhost:5173 · app at /app/
 npm test              # auth suite: node:test against fastify.inject
@@ -324,6 +324,7 @@ server/
   test/fixtures.ts        real EPUB/PDF/AZW3 bytes built for the suite
   auth.test.ts            node:test suite over fastify.inject
   books.test.ts           catalogue suite: upload, dedup, edit, cover, delete
+  create-user.test.ts     CLI prompts, short passwords, rotation and --reset
 shared/
   auth.ts                 wire types imported by app/ and server/
 scripts/
