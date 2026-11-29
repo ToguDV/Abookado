@@ -3,17 +3,19 @@
  * Creates or replaces the single owner credential.
  *
  *   npm run auth:create                 # first credential
- *   npm run auth:create --reset         # rotate the password, revoke sessions
+ *   npm run auth:create -- --reset      # rotate the password, revoke sessions
  *   npm run auth:create -- --username owner --reset
  *
  * The password is never echoed, never logged and never passed as an argument.
  */
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { loadConfig } from '../config.ts'
 import { openDatabase } from '../db.ts'
 import { upsertOwner } from '../auth/service.ts'
 
 const MIN_PASSWORD_LENGTH = 10
+const MAX_ATTEMPTS = 3
 
 function parseArgs(argv: string[]) {
   const args = { username: '', reset: false, help: false }
@@ -35,6 +37,9 @@ async function main() {
 
   if (args.help) {
     console.log('usage: npm run auth:create -- [--username <name>] [--reset]')
+    console.log('')
+    console.log('prompts for the username and the password; the password is typed blind')
+    console.log('(nothing is shown while typing) and must be repeated to confirm it.')
     return
   }
 
@@ -45,59 +50,125 @@ async function main() {
     | undefined
 
   if (existing && !args.reset) {
-    console.error(
-      `a credential for "${existing.username}" already exists; pass --reset to replace it`,
-    )
+    console.error(`✖ A credential for "${existing.username}" already exists.`)
+    console.error('')
+    console.error('  To replace it — this signs out every device — run:')
+    console.error('    npm run auth:create -- --reset')
+    console.error('')
+    console.error(`  The database is ${config.databasePath}.`)
     process.exitCode = 1
+    db.close()
     return
   }
 
-  const interactive = process.stdin.isTTY
-  const rl = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    terminal: interactive,
-  })
-  const muted = rl as unknown as { _writeToOutput?: (chunk: string) => void }
+  const interactive = Boolean(process.stdin.isTTY)
+  const rl = interactive
+    ? createInterface({ input: process.stdin, output: process.stdout, terminal: true })
+    : null
+  const muted = rl as unknown as { _writeToOutput?: (chunk: string) => void } | null
 
-  function question(query: string): Promise<string> {
-    return new Promise((resolve) => rl.question(query, resolve))
+  if (rl) {
+    rl.on('SIGINT', () => {
+      process.stdout.write('\n')
+      console.error('✖ Cancelled. Nothing was changed.')
+      process.exit(130)
+    })
   }
 
-  async function ask(prompt: string, hidden = false): Promise<string> {
-    if (!hidden || !interactive) return (await question(prompt)).trim()
+  /* no TTY (a pipe or a here-string): the answers are already on stdin */
+  const piped = rl ? null : readFileSync(0, 'utf8').split(/\r?\n/)
+  let pipedCursor = 0
 
+  function askPiped(prompt: string): string {
+    process.stdout.write(prompt)
+    const answer = piped?.[pipedCursor]
+    pipedCursor += 1
+
+    if (answer === undefined || answer === '') {
+      process.stdout.write('\n')
+      throw new Error(
+        'stdin ended before the answer was complete; pipe the username and password as lines',
+      )
+    }
+
+    process.stdout.write('\n')
+    return answer.trim()
+  }
+
+  function askVisible(prompt: string): Promise<string> {
+    if (!rl) return Promise.resolve(askPiped(prompt))
+    return new Promise((resolve) => rl.question(prompt, (answer) => resolve(answer.trim())))
+  }
+
+  /**
+   * The prompt is written before muting readline, otherwise the line is blank
+   * and the person has no idea what to type. Nothing they type is echoed.
+   */
+  async function askHidden(prompt: string): Promise<string> {
+    if (!rl || !muted) return askPiped(prompt)
+
+    process.stdout.write(prompt)
     const write = muted._writeToOutput
     muted._writeToOutput = () => {}
-    const answer = await question(prompt)
-    muted._writeToOutput = write
-    process.stdout.write('\n')
-    return answer
+
+    try {
+      return await new Promise<string>((resolve) => rl.question('', resolve))
+    } finally {
+      muted._writeToOutput = write
+      process.stdout.write('\n')
+    }
+  }
+
+  if (interactive) {
+    console.log('')
+    console.log('Create the single library credential.')
+    console.log('The password is typed blind: nothing appears while you type, and')
+    console.log(`Enter submits it. It must be at least ${MIN_PASSWORD_LENGTH} characters.`)
+    console.log('')
+  } else {
+    console.log('Reading the credential from stdin (confirmation is skipped).')
   }
 
   try {
-    const username = (args.username || (await ask('Username: '))).trim()
+    const username = (args.username || (await askVisible('Username: '))).trim()
     if (!username) throw new Error('the username cannot be empty')
 
-    const password = await ask('Password: ', true)
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      throw new Error(`the password needs at least ${MIN_PASSWORD_LENGTH} characters`)
-    }
+    let password = ''
 
-    if (interactive) {
-      const confirmation = await ask('Repeat password: ', true)
-      if (confirmation !== password) throw new Error('the passwords do not match')
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      password = await askHidden(
+        interactive ? 'Password (hidden): ' : 'Password (from stdin): ',
+      )
+
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        console.error(
+          `✖ Too short: ${password.length} character(s). At least ${MIN_PASSWORD_LENGTH} are required.`,
+        )
+        if (attempt === MAX_ATTEMPTS) throw new Error('no valid password was entered')
+        continue
+      }
+
+      if (!interactive) break
+
+      const confirmation = await askHidden('Repeat the same password (hidden): ')
+      if (confirmation === password) break
+
+      console.error('✖ The passwords do not match. Try again.')
+      if (attempt === MAX_ATTEMPTS) throw new Error('the passwords did not match')
     }
 
     const sessions = db.prepare('select count(*) as count from session').get() as { count: number }
     const { created } = upsertOwner(db, username, password)
 
-    console.log(
-      `${created ? 'created' : 'replaced'} the credential for "${username}" in ${config.databasePath}`,
-    )
-    if (sessions.count > 0) console.log(`revoked ${sessions.count} session(s)`)
+    console.log('')
+    console.log(`✔ ${created ? 'Created' : 'Replaced'} the credential for "${username}".`)
+    console.log(`  Only the scrypt hash is stored, in ${config.databasePath}.`)
+    if (sessions.count > 0) {
+      console.log(`  Revoked ${sessions.count} open session(s).`)
+    }
+    console.log('  Next: npm run dev, then sign in at /app/')
   } finally {
-    rl.close()
+    rl?.close()
     db.close()
   }
 }

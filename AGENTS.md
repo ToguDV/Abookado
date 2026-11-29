@@ -100,7 +100,7 @@ branch someone else may have pulled; never merge with red, pending or missing ch
 
 ```bash
 npm install
-npm run auth:create    # create/rotate the single credential (reads .env)
+npm run auth:create    # create/rotate the credential (prompts, typed blind)
 npm run dev            # sheet :5173 and API :8787 together, /api proxied
 npm run dev:web        # only the Vite server
 npm run dev:server     # only the API, watch mode
