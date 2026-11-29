@@ -33,6 +33,12 @@ import { usePersistentState } from '../lib/usePersistentState'
 const reading = byStatus('reading')
 const next = byStatus('next')
 
+/** The sheet's twelve books, repeated with unique ids: the row packer needs more
+ * than one shelf's worth to show, and the open spine is 222 px wide. */
+const shelfTest = [0, 1, 2].flatMap((copy) =>
+  books.map((book) => ({ ...book, id: `${book.id}-${copy}` })),
+)
+
 /**
  * The sheet has no external images, so this data URI stands in for the cover an
  * EPUB carries: `BookCover` paints it over the generated jacket and falls back
@@ -152,7 +158,7 @@ export function ShelfSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void 
 }
 
 export function SpineSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {
-  return <SpineShelf books={books} onOpen={onOpen} initialId="summer" />
+  return <SpineShelf books={shelfTest} rows onOpen={onOpen} initialId="summer-0" />
 }
 
 export function PreviewSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {

@@ -192,16 +192,26 @@ export function TooltipSpecimen() {
 
 export function SkeletonSpecimen() {
   return (
-    <div
-      role="status"
-      aria-label="Loading book"
-      className="flex w-full max-w-[340px] items-center gap-4"
-    >
-      <Skeleton variant="cover" className="w-16 shrink-0" />
-      <div className="flex-1 space-y-2.5">
-        <Skeleton />
-        <Skeleton className="w-3/4" />
-        <Skeleton className="h-2 w-1/3" />
+    <div role="status" aria-label="Loading shelf" className="w-full max-w-[360px] space-y-6">
+      <div className="flex items-center gap-4">
+        <Skeleton variant="cover" className="w-16 shrink-0" />
+        <div className="flex-1 space-y-2.5">
+          <Skeleton />
+          <Skeleton className="w-3/4" />
+          <Skeleton className="h-2 w-1/3" />
+        </div>
+      </div>
+
+      <div>
+        <div className="flex items-end gap-1">
+          {Array.from({ length: 5 }, (_, index) => (
+            <Skeleton key={index} variant="spine" className="shrink-0" />
+          ))}
+        </div>
+        <div aria-hidden>
+          <div className="h-[2px] bg-line/70" />
+          <div className="h-[7px] bg-plank/90 shadow-plank" />
+        </div>
       </div>
     </div>
   )
