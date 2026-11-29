@@ -20,6 +20,80 @@ hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` 
 engine decision is recorded in `docs/DECISIONS.md` (ADR-0007), validated with a throwaway prototype
 that is no longer in the repository (ADR-0015).
 
+## Branch and pull request workflow (mandatory)
+
+**Never work on `main`.** It is protected: direct pushes are rejected, and `main` only moves by
+squash-merged pull requests. One branch per requested change, one PR, one squash commit.
+
+If you are already on `main` with edits, move them instead of committing:
+
+```bash
+git switch -c <type>/<slug>    # uncommitted changes come along
+```
+
+### 1. Branch
+
+```bash
+git switch main && git pull
+git switch -c <type>/<slug>
+```
+
+| Type | Use |
+| --- | --- |
+| `feat` | a capability the user asked for |
+| `fix` | corrects wrong behaviour |
+| `docs` | `README`, `AGENTS.md`, `docs/*` |
+| `ci` | workflows, scripts that only CI runs |
+| `refactor` | same behaviour, different structure |
+| `style` | visual system: tokens, variants, spacing |
+| `test` | tests and fixtures |
+| `chore` | tooling, deps, housekeeping |
+
+Slug is lowercase, hyphenated, three to five words: `feat/shelf-filters`, `docs/readme-refresh`.
+Several unrelated requests means several branches — never a mixed PR.
+
+### 2. Commit
+
+Conventional format, imperative mood, lowercase, no trailing period:
+
+```
+<type>(<scope>): <summary>
+```
+
+`feat(reader): persist the CFI on page change` · `fix(dialog): restore focus to the opener` ·
+`docs(agents): require a branch per change`. Scope is the component, area or doc file stem.
+A body is for the reason, not a restatement of the diff. A decision change needs an ADR in the
+same branch.
+
+### 3. Pull request
+
+```bash
+git push -u origin HEAD
+gh pr create --fill
+```
+
+The body follows `.github/PULL_REQUEST_TEMPLATE.md`: **what** changes, **why** (the problem, not
+the patch), **how to verify**. "It builds" is not verification.
+
+### 4. Merge
+
+Wait for CI. Both jobs must be green — `build` when code changed, `docs` when Markdown changed.
+Then:
+
+```bash
+gh pr merge --squash --delete-branch
+```
+
+Squash only: `main` keeps one commit per feature, and history stays readable. Never force-push a
+branch someone else may have pulled; never merge with red, pending or missing checks.
+
+### 5. Never
+
+- commit or push to `main`, even for a one-line typo, even with `--no-verify`
+- open a PR that mixes a feature with an unrelated refactor or a formatting sweep
+- enable admin bypass, relax branch protection, or delete a required check to get a PR through
+- leave a stale branch after merging
+
 ## Commands
 
 ```bash
