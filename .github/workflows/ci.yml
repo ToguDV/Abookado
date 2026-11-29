@@ -1,0 +1,104 @@
+name: CI
+
+# Runs on every pull request and on every push to main, with no `paths` filter on
+# purpose: a workflow that does not run cannot report its required check, and a
+# PR waiting on a check that will never appear is stuck forever. The filtering
+# happens one level down — `changes` decides what each job has to do.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide what changed
+        id: filter
+        run: |
+          set -u
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="origin/${{ github.base_ref }}"
+          elif [ -n "${{ github.event.before }}" ] \
+            && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            base="${{ github.event.before }}"
+          else
+            base="HEAD~1"
+          fi
+
+          files=$(git diff --name-only "$base" HEAD 2>/dev/null \
+            || git show --name-only --format="" HEAD)
+
+          echo "changed:"
+          echo "$files" | sed 's/^/  /'
+
+          code=false
+          docs=false
+          # anything that can change the bundle, the tokens, the types or the tooling
+          echo "$files" | grep -Eq '^(src/|scripts/|index\.html|tailwind\.config\.js|postcss\.config\.js|tsconfig\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
+            && code=true || true
+          echo "$files" | grep -Eq '\.md$' && docs=true || true
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # The three steps of `npm run build`, split so a failure says which
+      # invariant broke instead of dumping one combined log.
+      - name: Token guard
+        run: npm run check:tokens
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      - name: Bundle
+        run: npx vite build
+
+  docs:
+    name: docs
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # No `npm ci`: the checker is dependency-free on purpose, so this job is
+      # a few seconds even on a cold runner.
+      - name: Relative links resolve
+        run: node scripts/check-links.mjs
