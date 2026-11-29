@@ -40,6 +40,7 @@ import {
   DrawerSpecimen,
   DropdownSpecimen,
   KbdSpecimen,
+  LoginScreenSpecimen,
   PopoverSpecimen,
   RadioSpecimen,
   SelectSpecimen,
@@ -154,6 +155,11 @@ const sections = [
       ['confirm', 'ConfirmDialog'],
       ['drawer', 'Drawer'],
     ],
+  },
+  {
+    id: 'access',
+    title: 'Access',
+    items: [['login', 'LoginScreen']],
   },
 ] as const
 
@@ -494,6 +500,17 @@ function Sheet() {
                   <DrawerSpecimen />
                 </Specimen>
               </SpecimenGrid>
+            </Section>
+
+            <Section id="access" index={9} title="Access" count={countOf('access')}>
+              <Specimen
+                id="login"
+                name="LoginScreen"
+                wide
+                stageClassName="items-stretch px-4 py-5"
+              >
+                <LoginScreenSpecimen />
+              </Specimen>
             </Section>
           </div>
         </div>

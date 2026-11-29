@@ -3,3 +3,6 @@ dist
 dist-preview
 .DS_Store
 *.local
+
+.env
+data/

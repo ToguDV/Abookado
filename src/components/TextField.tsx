@@ -7,6 +7,7 @@ export function TextField({
   hint,
   error,
   icon,
+  trailing,
   id,
   className,
   inputClassName,
@@ -16,6 +17,8 @@ export function TextField({
   hint?: ReactNode
   error?: ReactNode
   icon?: ReactNode
+  /** Action at the end of the field, e.g. a password reveal toggle. */
+  trailing?: ReactNode
   inputClassName?: string
 }) {
   const autoId = useId()
@@ -56,6 +59,7 @@ export function TextField({
           )}
           {...rest}
         />
+        {trailing && <span className="flex shrink-0 items-center">{trailing}</span>}
       </div>
       {(error || hint) && (
         <p

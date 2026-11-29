@@ -54,7 +54,9 @@ Naming rules:
 
 Sections 01–05 (`Frame`, `Books`, `Upload`, `Reading`, `Feedback`) know the domain: they take a
 `LibraryBook`, a format, a chapter list. Sections 06–08 (`Primitives`, `Inputs`, `Overlays`) must
-have **no dependency on the book domain** — they are the generic kit the app will use everywhere.
+have **no dependency on the book domain** — they are the generic kit the app uses everywhere.
+Section 09 (`Access`) is the composed screen the app mounts first: `LoginScreen`. It takes
+credentials through `onSubmit` and owns no request, no session and no fetch.
 
 When a domain component starts needing a generic one, add the generic one to 06–08 and compose;
 never import a book type into the generic kit.
