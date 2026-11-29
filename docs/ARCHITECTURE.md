@@ -102,7 +102,8 @@ surface, not the publisher's details.
 - PDF: the base page CFI (`view.getCFI(section)`), not a range CFI. PDF text highlights are
   **not offered**; page bookmarks work.
 - Progress is written from `relocate`, debounced 900 ms, flushed on close/pagehide, and keyed by
-  book id (ADR-0022).
+  book id (ADR-0022). The client's capture time orders the writes: the server stores it in
+  `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023).
 - Annotations: `view.addAnnotation()` emits `draw-annotation`; the app draws a highlight from the
   returned rects. The engine re-adds annotations for each section on `create-overlay`.
 - A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
@@ -155,7 +156,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
 | `GET /api/books/:id/progress` | the saved position or `null` |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; last write wins |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
 | `GET /api/books/:id/annotations` | bookmarks, highlights and notes for this book |
 | `POST /api/books/:id/annotations` | create one annotation |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
@@ -224,7 +225,7 @@ book         id, title, format, path, size, hash, original_name, language,
 book_author  book_id, person_id, position
 tag          id, name, kind (genre|subject)
 book_tag     book_id, tag_id
-progress     book_id (pk), cfi, fraction, section, updated_at
+progress     book_id (pk), cfi, fraction, section, updated_at, captured_at
 annot        id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
 ```
 
@@ -256,7 +257,7 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 
 1. PDF text highlights (page-level vs range-level) — not offered; page bookmarks are.
 2. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
-   and resolve progress conflicts (last write wins).
+   and resolve progress conflicts (the capture-time guard is single-reader only).
 3. Opening a book is a full download. The file route answers single ranges, but the reader
    fetches the whole file before opening it (ADR-0014, ADR-0020).
 4. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
