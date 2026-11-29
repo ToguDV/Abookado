@@ -14,6 +14,7 @@ import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
 import { loadConfig } from './config.ts'
 import { openDatabase } from './db.ts'
+import { cleanMultilineText } from './import/text.ts'
 import { buildEpub } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
@@ -285,6 +286,66 @@ test('annotations are created, listed, edited and deleted per book', async () =>
       payload,
     })
     assert.equal(response.statusCode, 400, JSON.stringify(payload))
+  }
+
+  /* Notes are prose: paragraph breaks survive POST and PATCH, CRLF/CR and \t are normalised. */
+  const multiline =
+    'First paragraph.\r\n\r\nSecond paragraph, tab:\there.   \r\nThird line.\n\n\n\nFourth.\t\n'
+  const withParagraphs = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: { kind: 'note', cfi: 'epubcfi(/6/8!/4/2)', note: multiline },
+  })
+  assert.equal(withParagraphs.statusCode, 201)
+  const prose = (withParagraphs.json() as AnnotationResponse).annotation
+  assert.equal(
+    prose.note,
+    'First paragraph.\n\nSecond paragraph, tab:\there.\nThird line.\n\nFourth.',
+  )
+
+  const patchedProse = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${prose.id}`,
+    headers: { cookie },
+    payload: { note: 'One\r\n\rTwo\n\n\nThree' },
+  })
+  assert.equal(patchedProse.statusCode, 200)
+  assert.equal(
+    (patchedProse.json() as AnnotationResponse).annotation.note,
+    'One\n\nTwo\n\nThree',
+  )
+
+  /* Oversized notes are capped at the stored maximum without splitting a surrogate pair. */
+  const cappedNote =
+    cleanMultilineText(`${'x'.repeat(3990)}\n\n${'tail '.repeat(100)}`, 4000) ?? ''
+  assert.equal(cappedNote.length, 4000)
+  assert.ok(cappedNote.startsWith('x'.repeat(3990)))
+
+  const emojiNote = cleanMultilineText(`${'y'.repeat(3999)}\u{1F600}tail`, 4000) ?? ''
+  assert.equal(emojiNote.length, 3999)
+  assert.equal(/[\uD800-\uDFFF]/.test(emojiNote), false)
+
+  /* A note made only of whitespace still clears to null. */
+  const clearedProse = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${prose.id}`,
+    headers: { cookie },
+    payload: { note: ' \n\n\t\n ' },
+  })
+  assert.equal(clearedProse.statusCode, 200)
+  assert.equal((clearedProse.json() as AnnotationResponse).annotation.note, null)
+
+  /* A malformed or empty JSON body is a client error, not a server fault. */
+  for (const payload of ['{', '']) {
+    const malformed = await app.inject({
+      method: 'POST',
+      url: `/api/books/${book.id}/progress`,
+      headers: { cookie, 'content-type': 'application/json' },
+      payload,
+    })
+    assert.equal(malformed.statusCode, 400, JSON.stringify(payload))
+    assert.deepEqual(malformed.json(), { error: 'invalid_request' })
   }
 
   await app.close()

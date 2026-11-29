@@ -56,15 +56,34 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
       typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
 
     if (code === 'FST_REQ_FILE_TOO_LARGE') {
+      request.log.warn(error)
       return reply.code(413).send({ error: 'file_too_large' })
     }
     if (code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') {
+      request.log.warn(error)
       return reply.code(400).send({ error: 'invalid_request' })
     }
 
     const validation =
       typeof error === 'object' && error !== null && 'validation' in error && Boolean(error.validation)
-    if (validation) return reply.code(400).send({ error: 'invalid_request' })
+    if (validation) {
+      request.log.warn(error)
+      return reply.code(400).send({ error: 'invalid_request' })
+    }
+
+    /* Fastify stamps parser failures (malformed JSON, empty JSON body, unsupported media
+       type) and body-limit overflows with a 4xx `statusCode`. Honour it so a client mistake
+       is not reported as a server fault. The body stays a stable code, never the message. */
+    const statusCode =
+      typeof error === 'object' && error !== null && 'statusCode' in error
+        ? Number(error.statusCode)
+        : 0
+
+    if (statusCode >= 400 && statusCode < 500) {
+      request.log.warn(error)
+      if (statusCode === 413) return reply.code(413).send({ error: 'body_too_large' })
+      return reply.code(statusCode).send({ error: 'invalid_request' })
+    }
 
     request.log.error(error)
     return reply.code(500).send({ error: 'server_error' })
