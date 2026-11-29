@@ -43,6 +43,7 @@ import { formatBytes } from '../lib/format'
 import {
   createFoliateView,
   loadFoliate,
+  releaseFoliateView,
   tocLabel,
   type FoliateRelocateDetail,
   type FoliateTocItem,
@@ -216,6 +217,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     let disposed = false
     let view: FoliateView | null = null
 
+    const teardown = () => {
+      disposed = true
+      controller.abort()
+      viewRef.current = null
+      if (view) releaseFoliateView(view)
+      hostRef.current?.replaceChildren()
+    }
+
     async function start() {
       setBook(null)
       setError(null)
@@ -382,8 +391,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         mounted.addEventListener('show-annotation', () => setDrawer('annotations'))
 
         await mounted.open(file)
+        /* the book exists now even if the reader closed while it was made */
         if (disposed) {
-          mounted.close()
+          releaseFoliateView(mounted)
           return
         }
 
@@ -407,10 +417,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           lastLocation,
           showTextStart: !lastLocation,
         })
-        if (disposed) return
+        if (disposed) {
+          releaseFoliateView(mounted)
+          return
+        }
         setPhase('ready')
       } catch (failure) {
-        if (disposed || controller.signal.aborted) return
+        if (disposed || controller.signal.aborted) {
+          if (view) releaseFoliateView(view)
+          return
+        }
         if (failure instanceof ApiError && failure.status === 401) {
           void signOut()
           return
@@ -423,11 +439,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     void start()
 
     return () => {
-      disposed = true
-      controller.abort()
-      view?.close()
-      viewRef.current = null
-      hostRef.current?.replaceChildren()
+      teardown()
     }
   }, [bookId, queueProgress, signOut])
 
