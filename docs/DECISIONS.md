@@ -589,7 +589,7 @@ are stored without inventing a sync protocol before there is a second device.
 - **Highlights are created from a text selection on flowable EPUB.** The selection gives the
   CFI and the excerpt; the annotation is painted through the engine's `draw-annotation` event
   with the app's own SVG highlight, and `create-overlay` replays every annotation that resolves
-  to the new section, oldest first, because the engine keeps one paint per CFI (ADR-0023).
+  to the new section, oldest first, because the engine keeps one paint per CFI (ADR-0024).
   Notes are annotations of kind `note` and are edited through `PATCH`.
 - **PDF/fixed-layout offers bookmarks, not text highlights.** A bookmark is a base page CFI and
   works; drawing a range highlight on a canvas remains unverified and is not offered rather than
@@ -609,7 +609,7 @@ are stored without inventing a sync protocol before there is a second device.
 
 ---
 
-## ADR-0023 — Annotation identity is positional, and the engine keeps one paint per CFI
+## ADR-0024 — Annotation identity is positional, and the engine keeps one paint per CFI
 
 **Status** Accepted · 2026-11-30
 
