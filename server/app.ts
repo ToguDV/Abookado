@@ -35,7 +35,8 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
 
   /* JSON only: no browser form can post it cross-site without a preflight. */
   app.addHook('onSend', async (_request, reply, payload) => {
-    reply.header('cache-control', 'no-store')
+    /* a route may choose a cache policy (covers, files); everything else is private */
+    if (!reply.getHeader('cache-control')) reply.header('cache-control', 'no-store')
     reply.header('x-content-type-options', 'nosniff')
     reply.header('referrer-policy', 'no-referrer')
     return payload

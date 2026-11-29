@@ -17,10 +17,12 @@ import {
   findBookByHash,
   getBook,
   getCover,
+  getFile,
   insertBook,
   listBooks,
   updateBook,
 } from './repository.ts'
+import { sendBookFile } from './file-response.ts'
 import {
   absolutePath,
   bookRelativePath,
@@ -58,6 +60,19 @@ const updateBody = {
 } as const
 
 type IdParams = { id: number }
+
+/** Node types a repeated header as `string[]`; the range helpers only take one line. */
+function header(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value.join(', ') : value
+}
+
+type FileQuery = { download?: string }
+
+const fileQuery = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { download: { type: 'string', enum: ['1', 'true'] } },
+} as const
 
 function errorCode(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -208,6 +223,22 @@ export function registerBookRoutes(
 
       await removeFiles(storage, [removed.path, removed.coverPath])
       return reply.code(204).send()
+    },
+  )
+
+  app.get<{ Params: IdParams; Querystring: FileQuery }>(
+    '/api/books/:id/file',
+    { preHandler: guard, schema: { params: idParams, querystring: fileQuery } },
+    async (request, reply) => {
+      const file = getFile(db, request.params.id)
+      if (!file) return reply.code(404).send({ error: 'not_found' })
+
+      return sendBookFile(reply, storage, file, {
+        range: header(request.headers.range),
+        ifNoneMatch: header(request.headers['if-none-match']),
+        ifRange: header(request.headers['if-range']),
+        download: request.query.download === '1' || request.query.download === 'true',
+      })
     },
   )
 

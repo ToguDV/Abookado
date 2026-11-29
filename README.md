@@ -70,6 +70,8 @@ book (with a confirmation, no trash). There is no router yet — the reader will
 # with a session cookie in cookies.txt
 curl -b cookies.txt -F file=@book.epub http://localhost:8787/api/books
 curl -b cookies.txt http://localhost:8787/api/books
+curl -b cookies.txt http://localhost:8787/api/books/1/file -o book.epub
+curl -b cookies.txt -H 'Range: bytes=0-1023' http://localhost:8787/api/books/1/file
 curl -b cookies.txt -X PATCH -H 'content-type: application/json' \
   -d '{"title":"Fixed","authors":["A. Author"],"subjects":["Essays"]}' \
   http://localhost:8787/api/books/1
@@ -80,7 +82,9 @@ Uploads are streamed to `data/tmp/`, hashed, then stored as
 are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info`, XMP fallback) and AZW3
 (EXTH); when a file carries none, the title falls back to its name and the API marks it
 `needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
-the palette. `DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
+the palette. `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
+`ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment.
+`DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
 
 ## Themes
 

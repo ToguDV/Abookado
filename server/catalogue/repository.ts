@@ -286,6 +286,32 @@ export function deleteBook(db: Db, id: number): DeletedBook | null {
   })()
 }
 
+export type BookFile = {
+  path: string
+  size: number
+  hash: string
+  format: BookFormat
+  originalName: string
+}
+
+/** The file route needs the bytes' metadata only, never the authors or subjects. */
+export function getFile(db: Db, id: number): BookFile | null {
+  const row = db
+    .prepare('select path, size, hash, format, original_name from book where id = ?')
+    .get(id) as
+    | { path: string; size: number; hash: string; format: BookFormat; original_name: string }
+    | undefined
+
+  if (!row) return null
+  return {
+    path: row.path,
+    size: row.size,
+    hash: row.hash,
+    format: row.format,
+    originalName: row.original_name,
+  }
+}
+
 export function getCover(
   db: Db,
   id: number,
