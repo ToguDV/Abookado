@@ -176,7 +176,7 @@ piece you need usually exists. If it does not fit, the order is fixed and no ste
    needs a real cover, so teach `Shelf`; do not draw a second shelf.
 2. **Compose it.** If the gap is an arrangement rather than a control, build it in `app/` out of
    the components that already exist. `app/components/BookCard.tsx` is a wrapper around
-   `LibraryCover` and `FileBadge`, not a rival `BookCover`.
+   `BookCover` and `FileBadge`, not a rival `BookCover`.
 3. **Create one — after asking.** Only when 1 and 2 are genuinely impossible. Say what is
    missing, why the existing component cannot carry it, and what the new component costs; then
    wait for the answer. Never invent a parallel implementation and never fork a specimen.

@@ -194,10 +194,13 @@ Rules that are not optional:
 `app/` is one Vite entry at `/app/`, no router. It asks `/api/auth/me` once, shows
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth.
 
-- **LibraryScreen** — grid of jackets, search (title/authors/subjects), format and
-  `needsReview` filters, import dialog, detail drawer, edit dialog, delete confirmation.
-- **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top;
-  the generated jacket is the fallback, never an empty box (ADR-0019).
+- **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
+  real fraction and the file's own cover), then a grid of jackets, search (title/authors/subjects),
+  format and `needsReview` filters, import dialog, detail drawer, edit dialog, delete
+  confirmation. One request: `BookSummary` carries `progress` / `lastReadAt` (ADR-0026).
+- **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
+  (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
+  (ADR-0019, narrowed by ADR-0026).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
 - **Reader** — `?book=<id>` replaces the library; the file is downloaded with byte progress
   and opened in the engine. TOC drawer, reading settings, page turns, keyboard arrows and a

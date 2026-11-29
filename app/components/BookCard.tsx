@@ -1,7 +1,9 @@
 import type { BookSummary } from '../../shared/books.ts'
 import { Badge } from '../../src/components/Badge'
+import { BookCover } from '../../src/components/BookCover'
 import { FileBadge } from '../../src/components/FileBadge'
-import { LibraryCover } from './LibraryCover'
+import { coverUrl } from '../lib/api'
+import { shelfBook } from '../lib/covers'
 
 export function BookCard({
   book,
@@ -19,7 +21,10 @@ export function BookCard({
         className="group flex w-full flex-col gap-2.5 text-left"
       >
         <span className="block transition-transform duration-base ease-soft group-hover:-translate-y-1">
-          <LibraryCover book={book} />
+          <BookCover
+            book={shelfBook(book)}
+            coverSrc={book.hasCover ? coverUrl(book.id) : undefined}
+          />
         </span>
 
         <span className="min-w-0">

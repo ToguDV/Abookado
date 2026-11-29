@@ -34,3 +34,8 @@ export function coverBook(book: BookSummary): LibraryBook {
     pages: 0,
   }
 }
+
+/** The same jacket, carrying the position the server stored for this book. */
+export function shelfBook(book: BookSummary): LibraryBook {
+  return { ...coverBook(book), progress: book.progress ?? 0 }
+}

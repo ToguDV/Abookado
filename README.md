@@ -59,10 +59,11 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 
 ### The library screen
 
-`/app/` after sign-in: a grid of jackets (the extracted EPUB cover over the generated art), a
-diacritic-insensitive search, format and `needsReview` filters, and an import dialog that uploads
-one file at a time with real progress. Clicking a book opens a drawer with its metadata and
-subjects; from there you can read it, edit title/authors/subjects or delete it (with a
+`/app/` after sign-in: a **Continue reading** shelf of the books that are still open (most
+recently read first, real position, the file's own cover over the generated jacket), then a grid
+of jackets with a diacritic-insensitive search, format and `needsReview` filters, and an import
+dialog that uploads one file at a time with real progress. Clicking a book opens a drawer with its
+metadata and subjects; from there you can read it, edit title/authors/subjects or delete it (with a
 confirmation, no trash).
 
 ### The reader
@@ -269,9 +270,9 @@ ADR-0025 before replacing one with bespoke markup in `app/`.
 | `SearchField` | `components/SearchField.tsx` | `placeholder`, `value`, `defaultValue`, `onChange` |
 | `FilterChips` | `components/FilterChips.tsx` | `items`, `value`, `onChange` |
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
-| `BookCover` | `components/BookCover.tsx` | `book`, `progress`, `interactive`, `onClick` |
+| `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress`, `interactive`, `onClick` |
 | `CoverArt` | `components/CoverArt.tsx` | `book`, `progress` (non-interactive cover) |
-| `Shelf` | `components/Shelf.tsx` | `title`, `books`, `onOpen`, `progress`, `action` |
+| `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction` |
 | `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |
 | `ProgressRing` | `components/Progress.tsx` | `value`, `size`, `strokeWidth` |
@@ -350,13 +351,12 @@ src/
 app/
   index.html              application entry at /app/
   App.tsx                 session gate: splash, LoginScreen or the library
-  screens/LibraryScreen.tsx  grid, search, filters, import, edit, delete
-  components/             BookCard, LibraryCover (real cover + generated), BookDrawer,
-                          EditBookDialog, UploadDialog
+  screens/LibraryScreen.tsx  continue-reading rail, grid, search, filters, import, edit, delete
+  components/             BookCard, BookDrawer, EditBookDialog, UploadDialog
   lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
   lib/useLibrary.ts       the catalogue list, patched locally after edits
-  lib/covers.ts           tone/motif derived from a book's identity
+  lib/covers.ts           tone/motif derived from a book's identity, plus its real position
   lib/format.ts           bytes, dates, diacritic-insensitive search
 server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown

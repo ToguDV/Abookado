@@ -22,14 +22,29 @@ import { ThemeToggle } from '../components/ThemeToggle'
 import { SidebarNav } from '../components/SidebarNav'
 import { SpineShelf } from '../components/SpineShelf'
 import { Toast } from '../components/Toast'
+import { useToast } from '../components/ToastProvider'
 import { UploadRow, type UploadState } from '../components/UploadRow'
 import { Wordmark } from '../components/Wordmark'
 import type { LibraryBook } from '../lib/books'
 import { books, byStatus } from '../lib/books'
+import palette from '../lib/palette.json'
 import { usePersistentState } from '../lib/usePersistentState'
 
 const reading = byStatus('reading')
 const next = byStatus('next')
+
+/**
+ * The sheet has no external images, so this data URI stands in for the cover an
+ * EPUB carries: `BookCover` paints it over the generated jacket and falls back
+ * to the jacket when it does not load. The colours come from the palette.
+ */
+const fileCover = `data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 150">` +
+    `<rect width="100" height="150" fill="${palette.axolotl}"/>` +
+    `<circle cx="50" cy="62" r="26" fill="none" stroke="${palette.vanilla}" stroke-width="2"/>` +
+    `<path d="M14 120h72" stroke="${palette.jet}" stroke-width="5"/>` +
+    `</svg>`,
+)}`
 
 export function WordmarkSpecimen() {
   return <Wordmark />
@@ -81,6 +96,7 @@ export function CoverSpecimen() {
       <BookCover book={reading[0]} className="h-[142px]" progress interactive />
       <BookCover book={reading[1]} className="h-[158px]" interactive />
       <BookCover book={next[0]} className="h-[130px]" interactive />
+      <BookCover book={next[1]} className="h-[150px]" coverSrc={fileCover} interactive />
     </div>
   )
 }
@@ -117,7 +133,22 @@ export function ContinueSpecimen() {
 }
 
 export function ShelfSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {
-  return <Shelf title="All books" books={books.slice(0, 8)} progress action onOpen={onOpen} />
+  const { toast } = useToast()
+
+  return (
+    <Shelf
+      title="All books"
+      books={books.slice(0, 8).map((book, index) =>
+        index === 1 ? { ...book, coverSrc: fileCover } : book,
+      )}
+      progress
+      action
+      onAction={() =>
+        toast({ message: 'The app\u2019s library screen is the full shelf', tone: 'info' })
+      }
+      onOpen={onOpen}
+    />
+  )
 }
 
 export function SpineSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {

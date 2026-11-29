@@ -3,11 +3,13 @@ import type { ReactNode } from 'react'
 import type { BookSummary } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
 import { Badge } from '../../src/components/Badge'
+import { BookCover } from '../../src/components/BookCover'
 import { Button } from '../../src/components/Button'
 import { Drawer } from '../../src/components/Drawer'
 import { FileBadge } from '../../src/components/FileBadge'
+import { coverUrl } from '../lib/api'
+import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate } from '../lib/format'
-import { LibraryCover } from './LibraryCover'
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -71,7 +73,10 @@ export function BookDrawer({
         <div className="space-y-5 p-1">
           <div className="flex gap-4">
             <div className="w-28 shrink-0">
-              <LibraryCover book={book} />
+              <BookCover
+                book={shelfBook(book)}
+                coverSrc={book.hasCover ? coverUrl(book.id) : undefined}
+              />
             </div>
             <dl className="min-w-0 flex-1 space-y-2.5">
               <Row label="Format">
