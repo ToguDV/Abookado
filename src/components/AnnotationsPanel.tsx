@@ -82,7 +82,7 @@ export function AnnotationCard({
       )}
 
       {annotation.note && (
-        <p className="mt-2 rounded-lg bg-shell px-2.5 py-2 text-meta leading-body text-ink-soft">
+        <p className="mt-2 whitespace-pre-line rounded-lg bg-shell px-2.5 py-2 text-meta leading-body text-ink-soft">
           {annotation.note}
         </p>
       )}

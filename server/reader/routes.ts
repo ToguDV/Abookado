@@ -8,7 +8,7 @@ import type {
 } from '../../shared/reader.ts'
 import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
-import { cleanText } from '../import/text.ts'
+import { cleanMultilineText, cleanText } from '../import/text.ts'
 import type { Db } from '../db.ts'
 import {
   bookExists,
@@ -129,7 +129,7 @@ export function registerReaderRoutes(
         kind: request.body.kind as AnnotationKind,
         cfi,
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
-        note: cleanText(request.body.note, 4000) ?? undefined,
+        note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,
       })
       if (!annotation) return reply.code(404).send({ error: 'not_found' })
@@ -142,7 +142,7 @@ export function registerReaderRoutes(
     { preHandler: guard, schema: { params: annotationParams, body: updateAnnotationBody } },
     async (request, reply) => {
       const note =
-        request.body.note === undefined ? undefined : cleanText(request.body.note, 4000)
+        request.body.note === undefined ? undefined : cleanMultilineText(request.body.note, 4000)
 
       const annotation = updateAnnotation(
         db,
