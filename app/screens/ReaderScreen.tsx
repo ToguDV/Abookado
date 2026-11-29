@@ -122,6 +122,22 @@ function shortDate(milliseconds: number): string {
   return new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' }).format(milliseconds)
 }
 
+/**
+ * The engine keeps one painted overlay per raw CFI (`Overlayer.add` replaces the
+ * key it is given), so annotations sharing a CFI share one slot: the newest paints.
+ */
+function newestAtCfi(
+  annotations: ReaderAnnotation[],
+  cfi: string,
+): ReaderAnnotation | undefined {
+  let newest: ReaderAnnotation | undefined
+  for (const annotation of annotations) {
+    if (annotation.kind === 'bookmark' || annotation.cfi !== cfi) continue
+    if (!newest || annotation.id > newest.id) newest = annotation
+  }
+  return newest
+}
+
 function readerError(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) {
     return 'This book is no longer on the server. It may have been deleted.'
@@ -181,6 +197,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const fixedRef = useRef(false)
   fixedRef.current = fixedLayout
   const annotationsRef = useRef<ReaderAnnotation[]>([])
+  /* which note dialog a pending request belongs to; a late response must not
+   * reset a draft the user has moved on to */
+  const noteOwnerRef = useRef(0)
+  /* the range the engine currently displays; bookmark identity is positional */
+  const visibleRangeRef = useRef<Range | null>(null)
 
   const progressTimer = useRef<number | null>(null)
   const pendingProgress = useRef<PendingProgress | null>(null)
@@ -330,6 +351,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setNoteDraft(null)
       setEditingNote(null)
       annotationsRef.current = []
+      visibleRangeRef.current = null
       setAnnotations([])
       progressWritable.current = true
       progressNotified.current = false
@@ -402,6 +424,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           /* PDF and fixed-layout positions are page indices; a range CFI in a
            * canvas text layer is not verified (see ADR-0022). */
           const cfi = fixedRef.current ? mounted.getCFI(section) : detail.cfi
+          visibleRangeRef.current = detail.range ?? null
 
           setCurrentHref(detail.tocItem?.href)
           setSelection(null)
@@ -474,14 +497,25 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         mounted.addEventListener('create-overlay', (event) => {
           const { index } = (event as CustomEvent<{ index: number }>).detail
-          for (const annotation of annotationsRef.current) {
-            if (annotation.kind === 'bookmark') continue
+          /* one paint per CFI, so replay oldest first and let the newest of two
+           * annotations on the same passage land in the slot last */
+          const paintable = annotationsRef.current
+            .filter((annotation) => annotation.kind !== 'bookmark')
+            .sort((left, right) => left.id - right.id)
+
+          for (const annotation of paintable) {
+            /* the engine destructures the anchor it resolves, so a CFI that no
+             * longer resolves would reject `addAnnotation`: skip those */
+            let target: number | undefined
             try {
-              if (mounted.resolveNavigation(annotation.cfi)?.index !== index) continue
-              void mounted.addAnnotation({ value: annotation.cfi, ...annotation })
+              target = mounted.resolveNavigation(annotation.cfi)?.index
             } catch {
-              /* an annotation that no longer resolves to this section */
+              target = undefined
             }
+            if (target !== index) continue
+            void mounted
+              .addAnnotation({ value: annotation.cfi, ...annotation })
+              .catch(() => undefined)
           }
         })
 
@@ -685,16 +719,117 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     toast({ message, tone: 'danger' })
   }
 
+  /** Does a CFI still resolve to a position? `resolveNavigation` is not an
+   * oracle: `resolveHref` answers `null` for a miss and `resolveCFI` answers
+   * index -1 once the spine item is gone, so `undefined` alone is not enough.
+   * The engine destructures the anchor it resolves and throws when it cannot
+   * use it, so nothing is passed on unless this holds. */
+  function cfiResolves(cfi: string): boolean {
+    const view = viewRef.current?.book ? viewRef.current : null
+    if (!view) return false
+    try {
+      const resolved = view.resolveNavigation(cfi)
+      return resolved != null && resolved.index >= 0
+    } catch {
+      return false
+    }
+  }
+
+  /** The anchor of a CFI as a `Range` in `doc`, when the engine offers one. */
+  function cfiRange(cfi: string, doc: Document): Range | undefined {
+    const view = viewRef.current?.book ? viewRef.current : null
+    if (!view) return undefined
+    try {
+      const resolved = view.resolveNavigation(cfi)
+      if (!resolved || resolved.index < 0) return undefined
+      const anchor = resolved.anchor
+      if (typeof anchor !== 'function') return undefined
+      const anchored = anchor(doc) as Range | null
+      return anchored?.startContainer ? anchored : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Is this bookmark the page on screen? A page CFI carries the layout of the
+   * visible range, so text size, margins or width replace it: compare position,
+   * never the string.
+   */
+  function bookmarkOnCurrentPage(annotation: ReaderAnnotation): boolean {
+    if (!ready || !position) return false
+    /* fixed layout: the CFI *is* the base page CFI, so compare it verbatim */
+    if (fixedLayout) return annotation.cfi === position.cfi
+
+    let index: number | undefined
+    try {
+      index = viewRef.current?.resolveNavigation(annotation.cfi)?.index
+    } catch {
+      index = undefined
+    }
+    if (index === undefined || index < 0 || index !== position.section) return false
+
+    /* `relocate` always ships the range it painted (`#afterScroll`), and it is
+     * the event that sets `position`, so this only misses before the first one;
+     * an unknown range never marks a page */
+    const range = visibleRangeRef.current
+    const doc = range?.startContainer.ownerDocument ?? null
+    if (!range || !doc) return false
+    const anchored = cfiRange(annotation.cfi, doc)
+    if (!anchored) return false
+
+    const start = anchored.startContainer
+    const offset = anchored.startOffset
+    try {
+      /* Compare points, not strings: `comparePoint` is 0 for a point at or after
+       * the range start and at or before its end, so the end has to be excluded
+       * by hand — the paginator gives page N's end offset and page N+1's start
+       * offset the same boundary point in a straddling text node, and that point
+       * belongs to page N+1. Containment is therefore half-open [start, end): a
+       * bookmark starting exactly at the range start is inside, exactly at the
+       * range end is not. */
+      if (range.comparePoint(start, offset) !== 0) return false
+      const end = doc.createRange()
+      end.setStart(range.endContainer, range.endOffset)
+      end.collapse(true)
+      return end.comparePoint(start, offset) === -1
+    } catch {
+      return false
+    }
+  }
+
+  /** Put the newest survivor of a shared CFI back into the engine's one slot. */
+  function repaintCfi(cfi: string) {
+    const view = viewRef.current
+    if (!view) return
+    const survivor = newestAtCfi(annotationsRef.current, cfi)
+    /* the engine's async body throws on a CFI it cannot use, and the caller does
+     * not await: every paint call carries its own catch */
+    if (survivor && cfiResolves(survivor.cfi)) {
+      void view
+        .addAnnotation({ value: survivor.cfi, ...survivor })
+        .catch(() => undefined)
+      return
+    }
+    if (cfiResolves(cfi)) {
+      void view.deleteAnnotation({ value: cfi }).catch(() => undefined)
+    }
+  }
+
   async function saveAnnotation(input: CreateAnnotationRequest) {
     if (annotationPending) return
+    /* a new bookmark always marks the page on screen, so the page test that
+     * decides the toolbar state also decides whether this card is a duplicate */
     if (
       input.kind === 'bookmark' &&
       annotationsRef.current.some(
-        (item) => item.kind === 'bookmark' && item.cfi === input.cfi,
+        (item) => item.kind === 'bookmark' && bookmarkOnCurrentPage(item),
       )
     ) {
       return
     }
+    /* a note request belongs to the dialog that started it */
+    const owner = input.kind === 'note' ? noteOwnerRef.current : null
     setAnnotationPending(true)
 
     try {
@@ -704,16 +839,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setAnnotations(next)
 
       const view = viewRef.current
-      if (view) {
-        if (created.kind !== 'bookmark') {
-          void view.addAnnotation({ value: created.cfi, ...created })
-        }
-        view.deselect()
+      if (view && created.kind !== 'bookmark' && cfiResolves(created.cfi)) {
+        /* replaces the slot, so this annotation is the one painted */
+        void view
+          .addAnnotation({ value: created.cfi, ...created })
+          .catch(() => undefined)
       }
 
+      if (owner !== null && noteOwnerRef.current !== owner) return
+      view?.deselect()
       setSelection(null)
-      setNoteDraft(null)
-      setNoteText('')
+      if (owner !== null) {
+        setNoteDraft(null)
+        setNoteText('')
+      }
     } catch (failure) {
       reportAnnotationError(failure, 'The annotation could not be saved. Try again.')
     } finally {
@@ -723,16 +862,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
   async function saveEditedNote() {
     if (!editingNote || annotationPending) return
+    const target = editingNote
     const note = noteText.trim()
+    if (note === (target.note ?? '').trim()) return
 
+    const owner = noteOwnerRef.current
     setAnnotationPending(true)
     try {
-      const updated = await updateAnnotation(bookId, editingNote.id, { note })
+      const updated = await updateAnnotation(bookId, target.id, { note })
       const next = annotationsRef.current.map((item) =>
         item.id === updated.id ? updated : item,
       )
       annotationsRef.current = next
       setAnnotations(next)
+      if (noteOwnerRef.current !== owner) return
       setEditingNote(null)
       setNoteText('')
     } catch (failure) {
@@ -748,25 +891,54 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
       annotationsRef.current = next
       setAnnotations(next)
-      void viewRef.current?.deleteAnnotation({ value: annotation.cfi })
+      /* the removed one may have been the paint for a CFI another still covers */
+      if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
     } catch (failure) {
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
     }
   }
 
-  const bookmarkCfi = ready ? position?.cfi : undefined
-  const bookmark = bookmarkCfi
-    ? annotations.find((item) => item.kind === 'bookmark' && item.cfi === bookmarkCfi)
-    : undefined
+  const bookmark = annotations.find(
+    (item) => item.kind === 'bookmark' && bookmarkOnCurrentPage(item),
+  )
 
   const toggleBookmark = () => {
-    if (!bookmarkCfi) return
-    if (bookmark) void removeAnnotation(bookmark)
-    else void saveAnnotation({ kind: 'bookmark', cfi: bookmarkCfi, color: 'opal' })
+    const cfi = ready ? position?.cfi : undefined
+    if (!cfi) return
+    if (bookmark) {
+      void removeAnnotation(bookmark)
+      return
+    }
+    /* the precise page CFI, so "go to" lands on the page and a reflow only
+     * moves the position, not the identity */
+    void saveAnnotation({ kind: 'bookmark', cfi, color: 'opal' })
   }
 
   function jumpTo(annotation: ReaderAnnotation) {
     void viewRef.current?.goTo(annotation.cfi).then(() => setDrawer(null))
+  }
+
+  /* Each opening and closing of the note dialog claims it, so a response that
+   * arrives later leaves the new draft alone. */
+  function openNoteDraft(draft: Selection) {
+    noteOwnerRef.current += 1
+    setNoteDraft(draft)
+    setEditingNote(null)
+    setNoteText('')
+  }
+
+  function openNoteEditor(annotation: ReaderAnnotation) {
+    noteOwnerRef.current += 1
+    setNoteDraft(null)
+    setEditingNote(annotation)
+    setNoteText(annotation.note ?? '')
+  }
+
+  function closeNoteDialog() {
+    noteOwnerRef.current += 1
+    setNoteDraft(null)
+    setEditingNote(null)
+    setNoteText('')
   }
 
   const annotationView = viewRef.current?.book ? viewRef.current : null
@@ -814,6 +986,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     : 0
 
   const stageBackground = fixedLayout ? undefined : readerThemeColor(settings.theme)
+
+  const noteInput = noteText.trim()
+  /* nothing to send when the text did not change; an empty edit is only sent
+   * when the button says it clears the note */
+  const noteSubmitDisabled =
+    annotationPending ||
+    (editingNote ? noteInput === (editingNote.note ?? '').trim() : noteInput.length === 0)
+
+  function noteActionLabel(note: string): string {
+    if (annotationPending) return 'Saving…'
+    if (!editingNote) return 'Save note'
+    if (!note) return editingNote.note ? 'Clear note' : 'Update note'
+    return 'Update note'
+  }
 
   return (
     <div className="flex h-dvh flex-col bg-canvas">
@@ -955,8 +1141,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             const target = panelById.get(annotation.id)
             if (!target) return
             setDrawer(null)
-            setEditingNote(target)
-            setNoteText(target.note ?? '')
+            openNoteEditor(target)
           }}
           onDelete={(annotation) => {
             const target = panelById.get(annotation.id)
@@ -1000,8 +1185,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                 type="button"
                 onClick={() => {
                   viewRef.current?.deselect()
-                  setNoteDraft(selection)
-                  setNoteText('')
+                  openNoteDraft(selection)
                   setSelection(null)
                 }}
                 disabled={annotationPending}
@@ -1026,21 +1210,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               })()
             : undefined
         }
-        onClose={() => {
-          setNoteDraft(null)
-          setEditingNote(null)
-          setNoteText('')
-        }}
+        onClose={closeNoteDialog}
         footer={
           <>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setNoteDraft(null)
-                setEditingNote(null)
-                setNoteText('')
-              }}
-            >
+            <Button variant="secondary" onClick={closeNoteDialog}>
               Cancel
             </Button>
             <Button
@@ -1058,9 +1231,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                   color: 'sand',
                 })
               }}
-              disabled={annotationPending || (!editingNote && !noteText.trim())}
+              disabled={noteSubmitDisabled}
             >
-              {annotationPending ? 'Saving…' : editingNote ? 'Update note' : 'Save note'}
+              {noteActionLabel(noteInput)}
             </Button>
           </>
         }
