@@ -27,6 +27,12 @@ export type FoliateBook = {
   toc?: FoliateTocItem[]
   sections: FoliateSection[]
   dir?: string
+  /**
+   * Every format has one: pdf.js terminates its document and worker, EPUB
+   * revokes the cached blob URLs of its loader. `view.close()` does not call
+   * it, so an opened book is destroyed explicitly on teardown.
+   */
+  destroy?: () => void | Promise<void>
 }
 
 export type FoliateRelocateDetail = {
@@ -78,7 +84,9 @@ let loading: Promise<void> | null = null
 
 /**
  * `view.js` registers `<foliate-view>`. Load it once, lazily, so opening the
- * library does not download the engine.
+ * library does not download the engine. Concurrent callers share one attempt;
+ * a failed attempt is forgotten, so the next book tries again instead of
+ * replaying the same rejection until the page is reloaded.
  *
  * A module `<script>` rather than `import()` on purpose: the file lives in
  * `public/`, and Vite's dev server appends `?import` to every dynamic import,
@@ -86,7 +94,18 @@ let loading: Promise<void> | null = null
  * public asset is for.
  */
 export function loadFoliate(): Promise<void> {
-  loading ??= new Promise<void>((resolve, reject) => {
+  loading ??= appendEngineScript().catch((failure: unknown) => {
+    /* only the attempt that failed is dropped; the rejection still reaches
+     * whoever awaited it, so nothing is left unhandled here */
+    loading = null
+    throw failure
+  })
+
+  return loading
+}
+
+function appendEngineScript(): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     if (customElements.get('foliate-view')) {
       resolve()
       return
@@ -98,11 +117,48 @@ export function loadFoliate(): Promise<void> {
     script.addEventListener('load', () => {
       customElements.whenDefined('foliate-view').then(() => resolve(), reject)
     })
-    script.addEventListener('error', () => reject(new Error('The reading engine did not load.')))
+    script.addEventListener('error', () => {
+      script.remove()
+      reject(new Error('The reading engine did not load.'))
+    })
     document.head.append(script)
   })
+}
 
-  return loading
+/* each release is at most once; two teardown paths can reach the same view */
+const closedViews = new WeakSet<FoliateView>()
+const destroyedBooks = new WeakSet<FoliateBook>()
+
+/**
+ * Release the engine after a session.
+ *
+ * `close()` reaches the renderer's private view, which the paginator creates
+ * only once its first section has displayed — before that it throws a
+ * `TypeError`. The book itself is never destroyed by `close()`, yet it owns
+ * the pdf.js document and worker and the EPUB blob URLs, so it is destroyed
+ * explicitly, once per book. Nothing here may throw: it runs from an effect
+ * cleanup, where a throw would skip the rest of the teardown.
+ */
+export function releaseFoliateView(view: FoliateView, options: { close: boolean }): void {
+  if (options.close && !closedViews.has(view)) {
+    closedViews.add(view)
+    try {
+      view.close()
+    } catch {
+      /* the renderer never initialised; the book can still be freed */
+    }
+  }
+
+  const book = view.book
+  if (!book || destroyedBooks.has(book)) return
+  destroyedBooks.add(book)
+
+  try {
+    const pending: unknown = book.destroy?.()
+    if (pending instanceof Promise) void pending.catch(() => undefined)
+  } catch {
+    /* a book that failed mid-open */
+  }
 }
 
 export function createFoliateView(): FoliateView {

@@ -43,6 +43,7 @@ import { formatBytes } from '../lib/format'
 import {
   createFoliateView,
   loadFoliate,
+  releaseFoliateView,
   tocLabel,
   type FoliateRelocateDetail,
   type FoliateTocItem,
@@ -215,6 +216,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const controller = new AbortController()
     let disposed = false
     let view: FoliateView | null = null
+    /* the paginator only holds a view element once a section has displayed;
+     * asking it to close before that throws */
+    let engineReady = false
+
+    const teardown = () => {
+      disposed = true
+      controller.abort()
+      viewRef.current = null
+      if (view) releaseFoliateView(view, { close: engineReady })
+      hostRef.current?.replaceChildren()
+    }
 
     async function start() {
       setBook(null)
@@ -382,8 +394,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         mounted.addEventListener('show-annotation', () => setDrawer('annotations'))
 
         await mounted.open(file)
+        /* the book exists now even if the reader closed while it was made */
         if (disposed) {
-          mounted.close()
+          releaseFoliateView(mounted, { close: false })
           return
         }
 
@@ -407,10 +420,18 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           lastLocation,
           showTextStart: !lastLocation,
         })
-        if (disposed) return
+        /* from here the paginator owns a view element, so `close()` is safe */
+        engineReady = true
+        if (disposed) {
+          releaseFoliateView(mounted, { close: true })
+          return
+        }
         setPhase('ready')
       } catch (failure) {
-        if (disposed || controller.signal.aborted) return
+        if (disposed || controller.signal.aborted) {
+          if (view) releaseFoliateView(view, { close: false })
+          return
+        }
         if (failure instanceof ApiError && failure.status === 401) {
           void signOut()
           return
@@ -423,11 +444,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     void start()
 
     return () => {
-      disposed = true
-      controller.abort()
-      view?.close()
-      viewRef.current = null
-      hostRef.current?.replaceChildren()
+      teardown()
     }
   }, [bookId, queueProgress, signOut])
 
