@@ -141,6 +141,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
+| `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
 
 Storage, all under `DATA_DIR`:
@@ -166,6 +167,9 @@ Rules that are not optional:
 - **Authors are ordered many-to-many**; `person` is canonical with a `sort_name`.
 - **Delete is hard** and prunes unreferenced `person` / `tag` rows.
 - **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming.
+- **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
+  `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
+  (ADR-0020).
 
 ## Client (shipped)
 
@@ -234,17 +238,15 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
    server; a `vite build` still needs `vendor/pdfjs/` reachable as static assets.
 3. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
    and resolve progress conflicts (last write wins).
-4. Opening a book is a full download; range requests were proven on the server side but the engine
-   never asks for them.
+4. Opening a book is a full download. The file route answers single ranges, but foliate-js's
+   `fetchFile` never asks for them (ADR-0014, ADR-0020).
 5. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
    real browser checks (fixture, annotations, a 10-book sweep) and they died with it; they should
    come back as the app's smoke suite.
 6. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
-7. No `GET /api/books/:id/file` yet, so imported books cannot be downloaded or read; the reader
-   delivery adds it with range support.
-8. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+7. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-9. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
-10. The library screen filters client-side over one list request; pagination is unbuilt and would
-    be the first thing to change for a much larger library.
+8. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
+9. The library screen filters client-side over one list request; pagination is unbuilt and would
+   be the first thing to change for a much larger library.

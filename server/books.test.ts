@@ -422,3 +422,126 @@ test('every catalogue route requires a session', async () => {
   }
   await app.close()
 })
+
+test('serves the imported file whole, by range and with an entity tag', async () => {
+  const { app, cookie } = setup()
+  const epub = buildEpub({ title: 'The File Route', authors: ['A. Writer'], subjects: ['Tests'] })
+  const uploaded = await upload(app, cookie, 'file-route.epub', epub)
+  const { book } = uploaded.json() as UploadBookResponse
+
+  const whole = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie },
+  })
+  assert.equal(whole.statusCode, 200)
+  assert.equal(whole.headers['content-type'], 'application/epub+zip')
+  assert.equal(whole.headers['content-length'], String(epub.length))
+  assert.equal(whole.headers['accept-ranges'], 'bytes')
+  assert.match(whole.headers.etag as string, /^"[0-9a-f]{64}"$/)
+  assert.match(whole.headers['content-disposition'] as string, /^inline; filename="file-route.epub"/)
+  assert.ok(whole.rawPayload.equals(epub))
+
+  const etag = whole.headers.etag as string
+
+  const notModified = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, 'if-none-match': etag },
+  })
+  assert.equal(notModified.statusCode, 304)
+  assert.equal(notModified.headers.etag, etag)
+
+  const firstTen = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=0-9' },
+  })
+  assert.equal(firstTen.statusCode, 206)
+  assert.equal(firstTen.headers['content-range'], `bytes 0-9/${epub.length}`)
+  assert.equal(firstTen.headers['content-length'], '10')
+  assert.ok(firstTen.rawPayload.equals(epub.subarray(0, 10)))
+
+  const openEnded = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=10-' },
+  })
+  assert.equal(openEnded.statusCode, 206)
+  assert.equal(openEnded.headers['content-range'], `bytes 10-${epub.length - 1}/${epub.length}`)
+  assert.ok(openEnded.rawPayload.equals(epub.subarray(10)))
+
+  const suffix = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=-16' },
+  })
+  assert.equal(suffix.statusCode, 206)
+  assert.equal(suffix.headers['content-range'], `bytes ${epub.length - 16}-${epub.length - 1}/${epub.length}`)
+  assert.ok(suffix.rawPayload.equals(epub.subarray(-16)))
+
+  const pastTheEnd = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: `bytes=${epub.length}-` },
+  })
+  assert.equal(pastTheEnd.statusCode, 416)
+  assert.equal(pastTheEnd.headers['content-range'], `bytes */${epub.length}`)
+
+  /* a stale validator means the client's partial copy is not the current file */
+  const staleIfRange = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=0-9', 'if-range': '"not-the-file"' },
+  })
+  assert.equal(staleIfRange.statusCode, 200)
+  assert.ok(staleIfRange.rawPayload.equals(epub))
+
+  /* multi-range is not implemented: sending the whole file is a valid answer */
+  const multiRange = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=0-9,20-29' },
+  })
+  assert.equal(multiRange.statusCode, 200)
+  assert.ok(multiRange.rawPayload.equals(epub))
+
+  const download = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file?download=1`,
+    headers: { cookie },
+  })
+  assert.equal(download.statusCode, 200)
+  assert.match(download.headers['content-disposition'] as string, /^attachment;/)
+
+  const anonymous = await app.inject({ method: 'GET', url: `/api/books/${book.id}/file` })
+  assert.equal(anonymous.statusCode, 401)
+
+  const missing = await app.inject({
+    method: 'GET',
+    url: '/api/books/9999/file',
+    headers: { cookie },
+  })
+  assert.equal(missing.statusCode, 404)
+
+  await app.close()
+})
+
+test('a missing file on disk answers 404 instead of a broken stream', async () => {
+  const { app, db, cookie, dir } = setup()
+  const epub = buildEpub({ title: 'Vanishing File', authors: ['A. Writer'] })
+  const uploaded = await upload(app, cookie, 'vanishing.epub', epub)
+  const { book } = uploaded.json() as UploadBookResponse
+  const row = bookRow(db, book.id)
+
+  /* remove the bytes but keep the row: the route must not 500 */
+  rmSync(join(dir, row.path), { force: true })
+
+  const response = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie },
+  })
+  assert.equal(response.statusCode, 404)
+  await app.close()
+})
