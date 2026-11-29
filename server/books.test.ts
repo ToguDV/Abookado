@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import type { BookDetail, UploadBookResponse } from '../shared/books.ts'
+import { buildApp } from './app.ts'
+import { createSession } from './auth/session-store.ts'
+import { upsertOwner } from './auth/service.ts'
+import { loadConfig, type Config } from './config.ts'
+import { openDatabase, type Db } from './db.ts'
+import { buildAzw3, buildEpub, buildPdf, TINY_PNG } from './test/fixtures.ts'
+
+const USERNAME = 'owner'
+const PASSWORD = 'correct-horse-battery'
+const dirs: string[] = []
+
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
+function setup(overrides: Partial<Config> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'library-books-'))
+  dirs.push(dir)
+
+  const db = openDatabase(':memory:')
+  const config = loadConfig({
+    databasePath: ':memory:',
+    dataDir: dir,
+    cookieSecure: false,
+    sessionTtlMs: 60_000,
+    maxUploadBytes: 5 * 1024 * 1024,
+    ...overrides,
+  })
+  upsertOwner(db, USERNAME, PASSWORD)
+
+  const app = buildApp({ db, config })
+  const { token } = createSession(db, 1, config.sessionTtlMs)
+
+  return { app, db, dir, config, cookie: `library_session=${token}` }
+}
+
+function upload(
+  app: ReturnType<typeof buildApp>,
+  cookie: string,
+  filename: string,
+  data: Buffer,
+  contentType = 'application/octet-stream',
+) {
+  const boundary = '----library-test-boundary'
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+      `Content-Type: ${contentType}\r\n\r\n`,
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+
+  return app.inject({
+    method: 'POST',
+    url: '/api/books',
+    headers: {
+      cookie,
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    payload: Buffer.concat([head, data, tail]),
+  })
+}
+
+function list(app: ReturnType<typeof buildApp>, cookie: string) {
+  return app.inject({ method: 'GET', url: '/api/books', headers: { cookie } })
+}
+
+function bookRow(db: Db, id: number) {
+  return db.prepare('select path, cover_path from book where id = ?').get(id) as {
+    path: string
+    cover_path: string | null
+  }
+}
+
+test('imports an EPUB: metadata, subjects, cover and the file itself', async () => {
+  const { app, db, dir, cookie } = setup()
+  const epub = buildEpub({
+    title: 'The Emigrants',
+    authors: ['W. G. Sebald', 'Michael Hulse'],
+    subjects: ['Fiction', 'Memory'],
+    language: 'de',
+  })
+
+  const response = await upload(app, cookie, 'emigrants.epub', epub)
+  assert.equal(response.statusCode, 201)
+
+  const { book, duplicate } = response.json() as UploadBookResponse
+  assert.equal(duplicate, false)
+  assert.equal(book.title, 'The Emigrants')
+  assert.deepEqual(book.authors, ['W. G. Sebald', 'Michael Hulse'])
+  assert.deepEqual(book.subjects, ['Fiction', 'Memory'])
+  assert.equal(book.language, 'de')
+  assert.equal(book.format, 'epub')
+  assert.equal(book.size, epub.length)
+  assert.equal(book.hasCover, true)
+  assert.equal(book.needsReview, false)
+  assert.equal(book.originalName, 'emigrants.epub')
+
+  const row = bookRow(db, book.id)
+  assert.match(row.path, /^books\/[0-9a-f]{2}\/[0-9a-f]{64}\.epub$/)
+  assert.ok(existsSync(join(dir, row.path)))
+  assert.ok(row.cover_path)
+  assert.ok(readFileSync(join(dir, row.cover_path)).equals(TINY_PNG))
+
+  const cover = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(cover.statusCode, 200)
+  assert.equal(cover.headers['content-type'], 'image/png')
+  assert.ok(cover.rawPayload.equals(TINY_PNG))
+
+  const notModified = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie, 'if-none-match': cover.headers.etag as string },
+  })
+  assert.equal(notModified.statusCode, 304)
+
+  await app.close()
+})
+
+test('finds an EPUB 2 cover declared by file name in another directory', async () => {
+  const { app, cookie } = setup()
+  const epub = buildEpub({
+    title: 'Declared By Name',
+    authors: ['A'],
+    coverViaMeta: true,
+    coverMetaContent: 'cover.png',
+    coverFile: 'Images/cover.png',
+  })
+
+  const response = await upload(app, cookie, 'declared.epub', epub)
+  assert.equal(response.statusCode, 201)
+  assert.equal((response.json() as UploadBookResponse).book.hasCover, true)
+  await app.close()
+})
+
+test('the same bytes are not imported twice', async () => {
+  const { app, cookie } = setup()
+  const epub = buildEpub({ title: 'One Copy', authors: ['A. Writer'] })
+
+  const first = await upload(app, cookie, 'one.epub', epub)
+  const second = await upload(app, cookie, 'one-again.epub', epub)
+
+  assert.equal(first.statusCode, 201)
+  assert.equal(second.statusCode, 200)
+  const body = second.json() as UploadBookResponse
+  assert.equal(body.duplicate, true)
+  assert.equal((first.json() as UploadBookResponse).book.id, body.book.id)
+
+  const books = (await list(app, cookie)).json() as { books: BookDetail[] }
+  assert.equal(books.books.length, 1)
+  await app.close()
+})
+
+test('a file without metadata keeps a title from its name and asks for review', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(app, cookie, 'Some_Book.v2.epub', buildEpub({ cover: false }))
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'Some Book v2')
+  assert.deepEqual(book.authors, [])
+  assert.deepEqual(book.subjects, [])
+  assert.equal(book.hasCover, false)
+  assert.equal(book.needsReview, true)
+  await app.close()
+})
+
+test('reads a PDF Info dictionary, including UTF-16BE titles', async () => {
+  const { app, cookie } = setup()
+
+  const plain = await upload(
+    app,
+    cookie,
+    'sicp.pdf',
+    buildPdf({ title: 'Structure and Interpretation', author: 'Harold Abelson' }),
+  )
+  assert.equal(plain.statusCode, 201)
+  const plainBook = (plain.json() as UploadBookResponse).book
+  assert.equal(plainBook.title, 'Structure and Interpretation')
+  assert.deepEqual(plainBook.authors, ['Harold Abelson'])
+  assert.equal(plainBook.format, 'pdf')
+  assert.equal(plainBook.needsReview, false)
+
+  const unicode = await upload(
+    app,
+    cookie,
+    'grammar.pdf',
+    buildPdf({ title: 'English Grammar in Use', unicodeTitle: true }),
+  )
+  assert.equal(unicode.statusCode, 201)
+  assert.equal((unicode.json() as UploadBookResponse).book.title, 'English Grammar in Use')
+  await app.close()
+})
+
+test('falls back to XMP when the PDF has no Info dictionary', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(app, cookie, 'xmp.pdf', buildPdf({ info: false, xmp: true }))
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'XMP Title')
+  assert.deepEqual(book.authors, ['Ada Lovelace'])
+  assert.deepEqual(book.subjects, ['Computing', 'Mathematics'])
+  assert.equal(book.language, 'en')
+  await app.close()
+})
+
+test('reads AZW3 title, authors and subjects from the EXTH block', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(
+    app,
+    cookie,
+    'kafka.azw3',
+    buildAzw3({ title: 'The Trial', authors: ['Franz Kafka'], subjects: ['Fiction'] }),
+  )
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'The Trial')
+  assert.deepEqual(book.authors, ['Franz Kafka'])
+  assert.deepEqual(book.subjects, ['Fiction'])
+  assert.equal(book.format, 'azw3')
+  await app.close()
+})
+
+test('rejects a file that is none of the three formats', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(app, cookie, 'notes.txt', Buffer.from('just some text'))
+  assert.equal(response.statusCode, 415)
+  assert.deepEqual(response.json(), { error: 'unsupported_format' })
+  await app.close()
+})
+
+test('rejects a file over the configured size limit', async () => {
+  const { app, cookie } = setup({ maxUploadBytes: 512 })
+
+  const response = await upload(app, cookie, 'big.pdf', Buffer.alloc(4096, 0x20))
+  assert.equal(response.statusCode, 413)
+  assert.deepEqual(response.json(), { error: 'file_too_large' })
+  await app.close()
+})
+
+test('rejects a POST that is not multipart', async () => {
+  const { app, cookie } = setup()
+
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/books',
+    headers: { cookie },
+    payload: { title: 'JSON is not a file' },
+  })
+  assert.equal(response.statusCode, 400)
+  assert.deepEqual(response.json(), { error: 'invalid_request' })
+  await app.close()
+})
+
+test('lists books newest first, with subjects and review flags', async () => {
+  const { app, cookie } = setup()
+
+  await upload(app, cookie, 'first.epub', buildEpub({ title: 'First', authors: ['One'] }))
+  await upload(app, cookie, 'second.epub', buildEpub({ title: 'Second', authors: ['Two'], subjects: ['Essays'] }))
+
+  const response = await list(app, cookie)
+  assert.equal(response.statusCode, 200)
+
+  const { books } = response.json() as { books: BookDetail[] }
+  assert.deepEqual(
+    books.map((book) => book.title),
+    ['Second', 'First'],
+  )
+  assert.deepEqual(books[0].subjects, ['Essays'])
+  assert.equal(books[1].subjects.length, 0)
+  await app.close()
+})
+
+test('edits title, author and subjects, and re-derives needsReview', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (await upload(app, cookie, 'unknown.epub', buildEpub())).json() as UploadBookResponse
+  assert.equal(uploaded.book.needsReview, true)
+
+  const patched = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+    payload: {
+      title: 'A Real Title',
+      authors: ['A Real Author', 'A Second Author'],
+      subjects: ['Essays', 'Essays', 'Nature'],
+    },
+  })
+  assert.equal(patched.statusCode, 200)
+
+  const book = (patched.json() as { book: BookDetail }).book
+  assert.equal(book.title, 'A Real Title')
+  assert.deepEqual(book.authors, ['A Real Author', 'A Second Author'])
+  assert.deepEqual(book.subjects, ['Essays', 'Nature'])
+  assert.equal(book.needsReview, false)
+
+  const cleared = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+    payload: { authors: [] },
+  })
+  assert.equal(cleared.statusCode, 200)
+  const clearedBook = (cleared.json() as { book: BookDetail }).book
+  assert.deepEqual(clearedBook.authors, [])
+  assert.equal(clearedBook.needsReview, true)
+
+  const invalid = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+    payload: { title: '   ' },
+  })
+  assert.equal(invalid.statusCode, 400)
+
+  const missing = await app.inject({
+    method: 'PATCH',
+    url: '/api/books/999',
+    headers: { cookie },
+    payload: { title: 'Nowhere' },
+  })
+  assert.equal(missing.statusCode, 404)
+  await app.close()
+})
+
+test('deleting a book removes its bytes, cover, subjects and rows', async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (await upload(app, cookie, 'gone.epub', buildEpub({ title: 'Gone', authors: ['A'] })))
+    .json() as UploadBookResponse
+  const row = bookRow(db, uploaded.book.id)
+  assert.ok(row.cover_path)
+
+  const response = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(response.statusCode, 204)
+  assert.equal(existsSync(join(dir, row.path)), false)
+  assert.equal(existsSync(join(dir, row.cover_path)), false)
+
+  const tags = db.prepare('select count(*) as count from tag').get() as { count: number }
+  assert.equal(tags.count, 0)
+
+  const detail = await app.inject({
+    method: 'GET',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(detail.statusCode, 404)
+
+  const again = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${uploaded.book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(again.statusCode, 404)
+  await app.close()
+})
+
+test('never trusts the client file name as a path', async () => {
+  const { app, db, dir, cookie } = setup()
+  const response = await upload(
+    app,
+    cookie,
+    '../../etc/passwd.epub',
+    buildEpub({ title: 'Traversal', authors: ['A'] }),
+  )
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.originalName, 'passwd.epub')
+
+  const row = bookRow(db, book.id)
+  assert.ok(existsSync(join(dir, row.path)))
+  assert.equal(existsSync(join(dir, '..', 'etc', 'passwd.epub')), false)
+  await app.close()
+})
+
+test('a zip that claims to be EPUB but has no OPF still imports', async () => {
+  const { app, cookie } = setup()
+  const broken = buildEpub({ opf: '' })
+
+  const response = await upload(app, cookie, 'Broken_Book.epub', broken)
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'Broken Book')
+  assert.equal(book.hasCover, false)
+  assert.equal(book.needsReview, true)
+  await app.close()
+})
+
+test('every catalogue route requires a session', async () => {
+  const { app } = setup()
+  const requests = [
+    { method: 'GET' as const, url: '/api/books' },
+    { method: 'GET' as const, url: '/api/books/1' },
+    { method: 'GET' as const, url: '/api/books/1/cover' },
+    { method: 'POST' as const, url: '/api/books' },
+    { method: 'PATCH' as const, url: '/api/books/1', payload: { title: 'x' } },
+    { method: 'DELETE' as const, url: '/api/books/1' },
+  ]
+
+  for (const request of requests) {
+    const response = await app.inject(request)
+    assert.equal(response.statusCode, 401, `${request.method} ${request.url}`)
+  }
+  await app.close()
+})

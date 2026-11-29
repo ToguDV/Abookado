@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
 import type { FastifyInstance } from 'fastify'
 import { buildApp } from './app.ts'
 import { loadConfig, type Config } from './config.ts'
@@ -10,10 +13,18 @@ import { hashToken } from './auth/session-store.ts'
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
 
+const dirs: string[] = []
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
 function setup(overrides: Partial<Config> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'library-auth-'))
+  dirs.push(dir)
   const db = openDatabase(':memory:')
   const config = loadConfig({
     databasePath: ':memory:',
+    dataDir: dir,
     cookieSecure: false,
     sessionTtlMs: 60_000,
     loginMaxFailures: 3,

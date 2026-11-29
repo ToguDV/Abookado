@@ -15,7 +15,7 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, sync | authentication live, catalogue next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, sync | auth and catalogue live, reader next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -31,7 +31,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 17 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 18 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -54,6 +54,24 @@ password with `npm run auth:create --reset`, which revokes every open session.
 
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
 `COOKIE_SECURE=true` and `TRUST_PROXY=true` once HTTPS is in front.
+
+### Catalogue API
+
+```bash
+# with a session cookie in cookies.txt
+curl -b cookies.txt -F file=@book.epub http://localhost:8787/api/books
+curl -b cookies.txt http://localhost:8787/api/books
+curl -b cookies.txt -X PATCH -H 'content-type: application/json' \
+  -d '{"title":"Fixed","authors":["A. Author"],"subjects":["Essays"]}' \
+  http://localhost:8787/api/books/1
+```
+
+Uploads are streamed to `data/tmp/`, hashed, then stored as
+`data/books/<xx>/<sha256>.<ext>`; the client file name never becomes a path and identical bytes
+are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info`, XMP fallback) and AZW3
+(EXTH); when a file carries none, the title falls back to its name and the API marks it
+`needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
+the palette. `DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
 
 ## Themes
 
@@ -251,8 +269,9 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ## What is simulated
 
 - `lib/books.ts` holds the 12 sample books and the six cover tones.
-- Upload is **simulated**: `Dropzone` accepts `.epub` and `.pdf`, but progress is generated in
-  the catalog with a timer. No file parsing.
+- Upload is **simulated in the sheet**: `Dropzone` accepts `.epub` and `.pdf`, but progress is
+  generated in the catalog with a timer. The application's upload is real and parses the file
+  server-side.
 - The preview is **simulated**: pages with text bars. No `pdf.js` or `epub.js`.
 - For real covers: replace the contents of `CoverArt` with `<img src={book.cover} />` keeping
   the `aspect-cover` and the box `ring`.
@@ -284,8 +303,12 @@ server/
   app.ts                  the Fastify instance (cookies, hooks, error shape)
   db.ts                   schema migrations, WAL, foreign keys
   auth/                   password (scrypt), sessions, throttle, guard, routes
+  catalogue/              repository (SQL), storage (hash paths), routes, input cleaning
+  import/                 zip, xml, epub, pdf, azw3 readers + format detection
   scripts/create-user.ts  create or rotate the single credential
+  test/fixtures.ts        real EPUB/PDF/AZW3 bytes built for the suite
   auth.test.ts            node:test suite over fastify.inject
+  books.test.ts           catalogue suite: upload, dedup, edit, cover, delete
 shared/
   auth.ts                 wire types imported by app/ and server/
 scripts/
@@ -293,7 +316,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            17 append-only ADRs, each with its evidence
+  DECISIONS.md            18 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed

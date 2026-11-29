@@ -31,6 +31,56 @@ const MIGRATIONS = [
 
   create index session_expires on session(expires_at);
   `,
+  /* 3 — the catalogue: one canonical author per book, subjects accumulate. */
+  `
+  create table person (
+    id         integer primary key autoincrement,
+    name       text    not null collate nocase unique,
+    sort_name  text    not null,
+    created_at integer not null
+  );
+
+  create table book (
+    id            integer primary key autoincrement,
+    title         text    not null,
+    format        text    not null check (format in ('epub', 'pdf', 'azw3')),
+    path          text    not null unique,
+    size          integer not null check (size > 0),
+    hash          text    not null unique,
+    original_name text    not null,
+    language      text,
+    cover_path    text,
+    cover_mime    text,
+    title_source  text    not null default 'file' check (title_source in ('file', 'filename')),
+    added_at      integer not null,
+    updated_at    integer not null
+  );
+
+  create index book_added_at on book(added_at desc);
+
+  /* a book can have several authors, in the order the file lists them */
+  create table book_author (
+    book_id   integer not null references book(id) on delete cascade,
+    person_id integer not null references person(id) on delete cascade,
+    position  integer not null default 0,
+    primary key (book_id, person_id)
+  );
+
+  create index book_author_person on book_author(person_id);
+
+  create table tag (
+    id   integer primary key autoincrement,
+    name text    not null collate nocase,
+    kind text    not null check (kind in ('genre', 'subject')),
+    unique (name, kind)
+  );
+
+  create table book_tag (
+    book_id integer not null references book(id) on delete cascade,
+    tag_id  integer not null references tag(id) on delete cascade,
+    primary key (book_id, tag_id)
+  );
+  `,
 ]
 
 export function openDatabase(path: string): Db {
