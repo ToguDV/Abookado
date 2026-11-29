@@ -4,17 +4,34 @@ import type { BookFormat } from '../lib/books'
 import { cn } from '../lib/cn'
 import { FileBadge } from './FileBadge'
 
-export type DroppedFile = { id: string; name: string; size: number; format: BookFormat }
+export type DroppedFile = {
+  id: string
+  name: string
+  size: number
+  format: BookFormat
+  /** the browser File, ready to be sent to the server */
+  file: File
+}
+
+function formatOf(name: string): BookFormat | null {
+  const extension = name.toLowerCase().split('.').pop()
+  return extension === 'epub' || extension === 'pdf' || extension === 'azw3' ? extension : null
+}
 
 const toDropped = (files: FileList | File[]): DroppedFile[] =>
-  Array.from(files)
-    .filter((file) => /\.(epub|pdf)$/i.test(file.name))
-    .map((file) => ({
-      id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`,
-      name: file.name,
-      size: file.size,
-      format: file.name.toLowerCase().endsWith('.epub') ? 'epub' : 'pdf',
-    }))
+  Array.from(files).flatMap((file) => {
+    const format = formatOf(file.name)
+    if (!format) return []
+    return [
+      {
+        id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        size: file.size,
+        format,
+        file,
+      },
+    ]
+  })
 
 export function Dropzone({
   onFiles,
@@ -39,7 +56,7 @@ export function Dropzone({
     <div
       role="button"
       tabIndex={0}
-      aria-label="Upload EPUB or PDF files"
+      aria-label="Upload EPUB, PDF or AZW3 files"
       onClick={() => inputRef.current?.click()}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -79,12 +96,13 @@ export function Dropzone({
       <span className="flex items-center gap-1.5">
         <FileBadge format="epub" />
         <FileBadge format="pdf" />
+        <FileBadge format="azw3" />
       </span>
       <input
         ref={inputRef}
         type="file"
         multiple
-        accept=".epub,.pdf,application/epub+zip,application/pdf"
+        accept=".epub,.pdf,.azw3,application/epub+zip,application/pdf"
         className="hidden"
         onChange={(event) => {
           accept(event.target.files)

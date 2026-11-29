@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../src/index.css'
+import { ToastProvider } from '../src/components/ToastProvider'
 import { ThemeProvider } from '../src/lib/theme'
 import { App } from './App'
 import { SessionProvider } from './lib/session'
@@ -12,7 +13,9 @@ createRoot(container).render(
   <StrictMode>
     <ThemeProvider>
       <SessionProvider>
-        <App />
+        <ToastProvider>
+          <App />
+        </ToastProvider>
       </SessionProvider>
     </ThemeProvider>
   </StrictMode>,

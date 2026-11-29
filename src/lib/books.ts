@@ -1,6 +1,6 @@
 export type Tone = 'moss' | 'sage' | 'mist' | 'sand' | 'stone' | 'opal'
 export type Motif = 'sun' | 'ridge' | 'arch' | 'lines' | 'window' | 'crescent' | 'dot' | 'wave'
-export type BookFormat = 'epub' | 'pdf'
+export type BookFormat = 'epub' | 'pdf' | 'azw3'
 
 export type LibraryBook = {
   id: string
