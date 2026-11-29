@@ -429,3 +429,331 @@ test('every reader route requires a session', async () => {
 
   await app.close()
 })
+
+/* Cross-book isolation: every positive write above lands on the first book a
+ * fresh database creates (id 1), so a repository that ignored its `bookId`
+ * argument and wrote to book 1 would keep those tests green. These tests write
+ * only to a second book and read book 1 back to prove nothing leaked. */
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function getProgressOf(app: ReturnType<typeof buildApp>, cookie: string, bookId: number | string) {
+  return app.inject({ method: 'GET', url: `/api/books/${bookId}/progress`, headers: { cookie } })
+}
+
+function listAnnotationsOf(
+  app: ReturnType<typeof buildApp>,
+  cookie: string,
+  bookId: number | string,
+) {
+  return app.inject({ method: 'GET', url: `/api/books/${bookId}/annotations`, headers: { cookie } })
+}
+
+test('a second book owns its progress and annotations and book 1 stays untouched', async () => {
+  const { app, db, cookie } = setup()
+  const first = await addBook(app, cookie, 'First Book')
+  const second = await addBook(app, cookie, 'Second Book')
+  assert.notEqual(second.id, first.id, 'the fixtures must produce two distinct book ids')
+
+  const secondCfi = 'epubcfi(/6/10!/4/8,/1:3,/1:29)'
+  const saved = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${second.id}/progress`,
+    headers: { cookie },
+    payload: { cfi: secondCfi, fraction: 0.63, section: 7 },
+  })
+  assert.equal(saved.statusCode, 200)
+  const secondProgress = (saved.json() as ProgressResponse).progress
+  assert.equal(secondProgress?.bookId, second.id)
+  assert.equal(secondProgress?.cfi, secondCfi)
+  assert.equal(secondProgress?.fraction, 0.63)
+  assert.equal(secondProgress?.section, 7)
+  assert.equal(typeof secondProgress?.updatedAt, 'number')
+
+  const firstLoad = await getProgressOf(app, cookie, first.id)
+  assert.equal(firstLoad.statusCode, 200)
+  assert.equal((firstLoad.json() as ProgressResponse).progress, null)
+
+  const created = await app.inject({
+    method: 'POST',
+    url: `/api/books/${second.id}/annotations`,
+    headers: { cookie },
+    payload: { kind: 'highlight', cfi: secondCfi, excerpt: 'A second-book passage', color: 'sand' },
+  })
+  assert.equal(created.statusCode, 201)
+  const annotation = (created.json() as AnnotationResponse).annotation
+  assert.equal(annotation.bookId, second.id)
+  assert.equal(annotation.kind, 'highlight')
+  assert.equal(annotation.cfi, secondCfi)
+  assert.equal(annotation.excerpt, 'A second-book passage')
+  assert.equal(annotation.note, null)
+  assert.equal(annotation.color, 'sand')
+  assert.equal(annotation.createdAt, annotation.updatedAt)
+
+  const expectedAnnotation = {
+    id: annotation.id,
+    bookId: second.id,
+    kind: 'highlight',
+    cfi: secondCfi,
+    excerpt: 'A second-book passage',
+    note: null,
+    color: 'sand',
+    createdAt: annotation.createdAt,
+    updatedAt: annotation.createdAt,
+  }
+
+  const firstList = await listAnnotationsOf(app, cookie, first.id)
+  assert.equal(firstList.statusCode, 200)
+  assert.deepEqual((firstList.json() as AnnotationListResponse).annotations, [])
+
+  const secondList = await listAnnotationsOf(app, cookie, second.id)
+  assert.equal(secondList.statusCode, 200)
+  assert.deepEqual((secondList.json() as AnnotationListResponse).annotations, [expectedAnnotation])
+
+  /* Book 1 now has its own progress: book 2 must keep exactly its own row. */
+  const firstSave = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${first.id}/progress`,
+    headers: { cookie },
+    payload: { cfi: 'epubcfi(/6/2!/4/2)', fraction: 0.11, section: 1 },
+  })
+  assert.equal(firstSave.statusCode, 200)
+  const firstProgress = (firstSave.json() as ProgressResponse).progress
+  assert.equal(firstProgress?.bookId, first.id)
+  assert.equal(firstProgress?.cfi, 'epubcfi(/6/2!/4/2)')
+  assert.equal(firstProgress?.fraction, 0.11)
+  assert.equal(firstProgress?.section, 1)
+
+  const secondStill = await getProgressOf(app, cookie, second.id)
+  assert.deepEqual((secondStill.json() as ProgressResponse).progress, secondProgress)
+
+  /* The wrong pairing is a 404 and must leave the other book's row alone. */
+  const wrongPatch = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${first.id}/annotations/${annotation.id}`,
+    headers: { cookie },
+    payload: { note: 'Hijacked', color: 'opal' },
+  })
+  assert.equal(wrongPatch.statusCode, 404)
+
+  const wrongDelete = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${first.id}/annotations/${annotation.id}`,
+    headers: { cookie },
+  })
+  assert.equal(wrongDelete.statusCode, 404)
+
+  const secondIntact = await listAnnotationsOf(app, cookie, second.id)
+  assert.deepEqual((secondIntact.json() as AnnotationListResponse).annotations, [
+    expectedAnnotation,
+  ])
+  assert.deepEqual(
+    (await listAnnotationsOf(app, cookie, first.id)).json(),
+    { annotations: [] },
+    'a cross-book PATCH or DELETE must not move the row to book 1',
+  )
+
+  /* A progress write for a book that does not exist inserts nothing (the 404
+   * itself is covered by the first test). */
+  const progressRows = () =>
+    (db.prepare('select count(*) as count from progress').get() as { count: number }).count
+  const before = progressRows()
+  const ghostCfi = 'epubcfi(/6/12!/4/2,/1:0,/1:4)'
+  await app.inject({
+    method: 'PUT',
+    url: '/api/books/9999/progress',
+    headers: { cookie },
+    payload: { cfi: ghostCfi, fraction: 0.5, section: 0 },
+  })
+  assert.equal(progressRows(), before)
+  const ghostRows = db
+    .prepare('select count(*) as count from progress where cfi = ?')
+    .get(ghostCfi) as { count: number }
+  assert.equal(ghostRows.count, 0)
+
+  await app.close()
+})
+
+test('the annotation list payload carries every field, newest first', async () => {
+  const { app, db, cookie } = setup()
+  const book = await addBook(app, cookie, 'Field Book')
+
+  const highlightCfi = 'epubcfi(/6/4!/4/2,/1:0,/1:16)'
+  const noteCfi = 'epubcfi(/6/4!/4/6,/2:1,/2:11)'
+  const bookmarkCfi = 'epubcfi(/6/8!/4/2)'
+
+  const highlightResponse = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: { kind: 'highlight', cfi: highlightCfi, excerpt: 'A marked passage', color: 'sage' },
+  })
+  assert.equal(highlightResponse.statusCode, 201)
+  const highlight = (highlightResponse.json() as AnnotationResponse).annotation
+
+  await delay(10)
+  const noteResponse = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: {
+      kind: 'note',
+      cfi: noteCfi,
+      excerpt: 'Selected words',
+      note: 'Remember this',
+      color: 'sand',
+    },
+  })
+  assert.equal(noteResponse.statusCode, 201)
+  const note = (noteResponse.json() as AnnotationResponse).annotation
+
+  await delay(10)
+  const bookmarkResponse = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: { kind: 'bookmark', cfi: bookmarkCfi },
+  })
+  assert.equal(bookmarkResponse.statusCode, 201)
+  const bookmark = (bookmarkResponse.json() as AnnotationResponse).annotation
+
+  assert.ok(
+    highlight.createdAt < note.createdAt && note.createdAt < bookmark.createdAt,
+    'the fixtures need three distinct millisecond timestamps to fix the list order',
+  )
+
+  const listed = await listAnnotationsOf(app, cookie, book.id)
+  assert.equal(listed.statusCode, 200)
+  const annotations = (listed.json() as AnnotationListResponse).annotations
+
+  assert.deepEqual(annotations, [
+    {
+      id: bookmark.id,
+      bookId: book.id,
+      kind: 'bookmark',
+      cfi: bookmarkCfi,
+      excerpt: null,
+      note: null,
+      color: 'moss',
+      createdAt: bookmark.createdAt,
+      updatedAt: bookmark.createdAt,
+    },
+    {
+      id: note.id,
+      bookId: book.id,
+      kind: 'note',
+      cfi: noteCfi,
+      excerpt: 'Selected words',
+      note: 'Remember this',
+      color: 'sand',
+      createdAt: note.createdAt,
+      updatedAt: note.createdAt,
+    },
+    {
+      id: highlight.id,
+      bookId: book.id,
+      kind: 'highlight',
+      cfi: highlightCfi,
+      excerpt: 'A marked passage',
+      note: null,
+      color: 'sage',
+      createdAt: highlight.createdAt,
+      updatedAt: highlight.createdAt,
+    },
+  ])
+
+  /* `created_at desc, id desc`: two rows sharing a millisecond keep the
+   * higher id first, and both sit above the older annotations. */
+  const tieAt = bookmark.createdAt + 1_000
+  const insert = db.prepare(
+    `insert into annot (book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const lowerId = Number(
+    insert.run(book.id, 'bookmark', 'epubcfi(/6/10!/4/2)', null, null, 'opal', tieAt, tieAt)
+      .lastInsertRowid,
+  )
+  const higherId = Number(
+    insert.run(book.id, 'bookmark', 'epubcfi(/6/12!/4/2)', null, null, 'opal', tieAt, tieAt)
+      .lastInsertRowid,
+  )
+
+  /* The newest id inserted, with the oldest timestamp: `created_at` decides the
+   * order and `id` only breaks ties, so it has to sort last. */
+  const staleAt = highlight.createdAt - 5_000
+  const staleCfi = 'epubcfi(/6/2!/4/2)'
+  const staleId = Number(
+    insert.run(book.id, 'note', staleCfi, 'Earlier words', 'Older note', 'moss', staleAt, staleAt)
+      .lastInsertRowid,
+  )
+
+  const tied = await listAnnotationsOf(app, cookie, book.id)
+  const tiedAnnotations = (tied.json() as AnnotationListResponse).annotations
+  assert.deepEqual(
+    tiedAnnotations.map((item) => item.id),
+    [higherId, lowerId, bookmark.id, note.id, highlight.id, staleId],
+    'created_at desc decides the order; id desc only breaks ties',
+  )
+  assert.deepEqual(tiedAnnotations[5], {
+    id: staleId,
+    bookId: book.id,
+    kind: 'note',
+    cfi: staleCfi,
+    excerpt: 'Earlier words',
+    note: 'Older note',
+    color: 'moss',
+    createdAt: staleAt,
+    updatedAt: staleAt,
+  })
+  assert.deepEqual(tiedAnnotations.slice(2, 5), annotations)
+
+  /* PATCH moves `updatedAt` only; `createdAt` is immutable. */
+  await delay(10)
+  const patchedResponse = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${highlight.id}`,
+    headers: { cookie },
+    payload: { note: 'A written thought', color: 'opal' },
+  })
+  assert.equal(patchedResponse.statusCode, 200)
+  const patched = (patchedResponse.json() as AnnotationResponse).annotation
+  assert.equal(patched.createdAt, highlight.createdAt)
+  assert.ok(patched.updatedAt > highlight.createdAt)
+
+  const clearedResponse = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${note.id}`,
+    headers: { cookie },
+    payload: { note: '' },
+  })
+  assert.equal(clearedResponse.statusCode, 200)
+  const clearedNote = (clearedResponse.json() as AnnotationResponse).annotation
+  assert.ok(clearedNote.updatedAt > note.updatedAt, 'a PATCH must move updatedAt forward')
+  assert.equal(clearedNote.note, null)
+
+  const afterPatch = await listAnnotationsOf(app, cookie, book.id)
+  const afterPatchAnnotations = (afterPatch.json() as AnnotationListResponse).annotations
+  assert.deepEqual(
+    afterPatchAnnotations.map((item) => item.id),
+    tiedAnnotations.map((item) => item.id),
+    'the list is ordered by created_at, so a PATCH must not reorder it',
+  )
+  assert.deepEqual(afterPatchAnnotations[3], clearedNote)
+  assert.equal(afterPatchAnnotations[3].createdAt, note.createdAt)
+  assert.deepEqual(afterPatchAnnotations[4], {
+    id: highlight.id,
+    bookId: book.id,
+    kind: 'highlight',
+    cfi: highlightCfi,
+    excerpt: 'A marked passage',
+    note: 'A written thought',
+    color: 'opal',
+    createdAt: highlight.createdAt,
+    updatedAt: patched.updatedAt,
+  })
+  assert.deepEqual(afterPatchAnnotations[5], tiedAnnotations[5])
+
+  await app.close()
+})
