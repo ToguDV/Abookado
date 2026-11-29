@@ -81,6 +81,30 @@ const MIGRATIONS = [
     primary key (book_id, tag_id)
   );
   `,
+  /* 4 — reading memory. A CFI is only meaningful inside its own book. */
+  `
+  create table progress (
+    book_id    integer primary key references book(id) on delete cascade,
+    cfi        text    not null,
+    fraction   real    not null check (fraction >= 0 and fraction <= 1),
+    section    integer not null default 0 check (section >= 0),
+    updated_at integer not null
+  );
+
+  create table annot (
+    id         integer primary key autoincrement,
+    book_id    integer not null references book(id) on delete cascade,
+    kind       text    not null check (kind in ('bookmark', 'highlight', 'note')),
+    cfi        text    not null,
+    excerpt    text,
+    note       text,
+    color      text    not null default 'moss' check (color in ('moss', 'sage', 'sand', 'opal')),
+    created_at integer not null,
+    updated_at integer not null
+  );
+
+  create index annot_book on annot(book_id, created_at desc);
+  `,
 ]
 
 export function openDatabase(path: string): Db {

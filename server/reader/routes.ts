@@ -1,0 +1,170 @@
+import type { FastifyInstance } from 'fastify'
+import type {
+  AnnotationColor,
+  AnnotationKind,
+  CreateAnnotationRequest,
+  SaveProgressRequest,
+  UpdateAnnotationRequest,
+} from '../../shared/reader.ts'
+import { requireSession } from '../auth/guard.ts'
+import type { Config } from '../config.ts'
+import { cleanText } from '../import/text.ts'
+import type { Db } from '../db.ts'
+import {
+  bookExists,
+  createAnnotation,
+  deleteAnnotation,
+  getProgress,
+  listAnnotations,
+  saveProgress,
+  updateAnnotation,
+} from './repository.ts'
+
+const bookParams = {
+  type: 'object',
+  properties: { id: { type: 'integer', minimum: 1 } },
+  required: ['id'],
+  additionalProperties: false,
+} as const
+
+const annotationParams = {
+  type: 'object',
+  properties: {
+    id: { type: 'integer', minimum: 1 },
+    annotationId: { type: 'integer', minimum: 1 },
+  },
+  required: ['id', 'annotationId'],
+  additionalProperties: false,
+} as const
+
+const progressBody = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['cfi', 'fraction', 'section'],
+  properties: {
+    cfi: { type: 'string', minLength: 1, maxLength: 4096 },
+    fraction: { type: 'number', minimum: 0, maximum: 1 },
+    section: { type: 'integer', minimum: 0, maximum: 100_000 },
+  },
+} as const
+
+const createAnnotationBody = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind', 'cfi'],
+  properties: {
+    kind: { type: 'string', enum: ['bookmark', 'highlight', 'note'] },
+    cfi: { type: 'string', minLength: 1, maxLength: 4096 },
+    excerpt: { type: 'string', maxLength: 4000 },
+    note: { type: 'string', maxLength: 4000 },
+    color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
+  },
+} as const
+
+const updateAnnotationBody = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    note: { type: ['string', 'null'], maxLength: 4000 },
+    color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
+  },
+} as const
+
+type BookParams = { id: number }
+type AnnotationParams = { id: number; annotationId: number }
+
+export function registerReaderRoutes(
+  app: FastifyInstance,
+  { db, config }: { db: Db; config: Config },
+) {
+  const guard = requireSession(db, config)
+
+  app.get<{ Params: BookParams }>(
+    '/api/books/:id/progress',
+    { preHandler: guard, schema: { params: bookParams } },
+    async (request, reply) => {
+      if (!bookExists(db, request.params.id)) {
+        return reply.code(404).send({ error: 'not_found' })
+      }
+      return { progress: getProgress(db, request.params.id) }
+    },
+  )
+
+  app.put<{ Params: BookParams; Body: SaveProgressRequest }>(
+    '/api/books/:id/progress',
+    { preHandler: guard, schema: { params: bookParams, body: progressBody } },
+    async (request, reply) => {
+      const cfi = cleanText(request.body.cfi, 4096)
+      if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
+
+      const progress = saveProgress(db, request.params.id, {
+        cfi,
+        fraction: request.body.fraction,
+        section: request.body.section,
+      })
+      if (!progress) return reply.code(404).send({ error: 'not_found' })
+      return { progress }
+    },
+  )
+
+  app.get<{ Params: BookParams }>(
+    '/api/books/:id/annotations',
+    { preHandler: guard, schema: { params: bookParams } },
+    async (request, reply) => {
+      const annotations = listAnnotations(db, request.params.id)
+      if (!annotations) return reply.code(404).send({ error: 'not_found' })
+      return { annotations }
+    },
+  )
+
+  app.post<{ Params: BookParams; Body: CreateAnnotationRequest }>(
+    '/api/books/:id/annotations',
+    { preHandler: guard, schema: { params: bookParams, body: createAnnotationBody } },
+    async (request, reply) => {
+      const cfi = cleanText(request.body.cfi, 4096)
+      if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
+
+      const annotation = createAnnotation(db, request.params.id, {
+        kind: request.body.kind as AnnotationKind,
+        cfi,
+        excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
+        note: cleanText(request.body.note, 4000) ?? undefined,
+        color: request.body.color as AnnotationColor | undefined,
+      })
+      if (!annotation) return reply.code(404).send({ error: 'not_found' })
+      return reply.code(201).send({ annotation })
+    },
+  )
+
+  app.patch<{ Params: AnnotationParams; Body: UpdateAnnotationRequest }>(
+    '/api/books/:id/annotations/:annotationId',
+    { preHandler: guard, schema: { params: annotationParams, body: updateAnnotationBody } },
+    async (request, reply) => {
+      const note =
+        request.body.note === undefined ? undefined : cleanText(request.body.note, 4000)
+
+      const annotation = updateAnnotation(
+        db,
+        request.params.id,
+        request.params.annotationId,
+        {
+          note,
+          color: request.body.color as AnnotationColor | undefined,
+        },
+      )
+      if (!annotation) return reply.code(404).send({ error: 'not_found' })
+      return { annotation }
+    },
+  )
+
+  app.delete<{ Params: AnnotationParams }>(
+    '/api/books/:id/annotations/:annotationId',
+    { preHandler: guard, schema: { params: annotationParams } },
+    async (request, reply) => {
+      const removed = deleteAnnotation(db, request.params.id, request.params.annotationId)
+      if (!removed) return reply.code(404).send({ error: 'not_found' })
+      return reply.code(204).send()
+    },
+  )
+}

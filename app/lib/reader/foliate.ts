@@ -61,6 +61,14 @@ export type FoliateView = HTMLElement & {
   goToFraction(fraction: number): Promise<void>
   getCFI(index: number, range?: Range | null): string
   resolveNavigation(target: unknown): { index: number; anchor?: unknown } | undefined
+  addAnnotation(
+    annotation: { value: string } & Record<string, unknown>,
+    remove?: boolean,
+  ): Promise<{ index: number; label: string } | undefined>
+  deleteAnnotation(
+    annotation: { value: string },
+  ): Promise<{ index: number; label: string } | undefined>
+  deselect(): void
 }
 
 export const FOLIATE_VIEW_URL = '/vendor/foliate-js/view.js'

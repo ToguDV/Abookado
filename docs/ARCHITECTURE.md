@@ -99,10 +99,14 @@ surface, not the publisher's details.
 ### Positions and annotations
 
 - EPUB: **CFI** (`epubcfi(/6/10!/4/2,/3:0,/3:90)`), computed with `view.getCFI(index, range)`.
-- PDF: page index plus a synthetic CFI. Highlights on PDF are **unverified** — the next gap.
-- Progress is written from the `relocate` event, debounced, and keyed by book id.
-- Annotations: `view.addAnnotation()` emits `draw-annotation`; we call `draw(Overlayer.highlight,
-  { color })`. The engine re-adds annotations per section on `create-overlay`.
+- PDF: the base page CFI (`view.getCFI(section)`), not a range CFI. PDF text highlights are
+  **not offered**; page bookmarks work.
+- Progress is written from `relocate`, debounced 900 ms, flushed on close/pagehide, and keyed by
+  book id (ADR-0022).
+- Annotations: `view.addAnnotation()` emits `draw-annotation`; the app draws a highlight from the
+  returned rects. The engine re-adds annotations for each section on `create-overlay`.
+- A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
+  opens at the text start.
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -150,6 +154,12 @@ Upload, import, browse, edit and delete — all behind the session.
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
+| `GET /api/books/:id/progress` | the saved position or `null` |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; last write wins |
+| `GET /api/books/:id/annotations` | bookmarks, highlights and notes for this book |
+| `POST /api/books/:id/annotations` | create one annotation |
+| `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
+| `DELETE /api/books/:id/annotations/:annotationId` | remove one annotation |
 
 Storage, all under `DATA_DIR`:
 
@@ -191,14 +201,19 @@ Rules that are not optional:
 - **Reader** — `?book=<id>` replaces the library; the file is downloaded with byte progress
   and opened in the engine. TOC drawer, reading settings, page turns, keyboard arrows and a
   download link; `Escape` closes the reader unless a drawer or popover owns it.
+- **Memory** — on open the reader fetches the saved CFI and annotations, resolves the CFI
+  against this book, and drops it if it no longer resolves. Relocations are written back after
+  900 ms and flushed on close/pagehide. Text selections on flowable EPUB create highlights or
+  notes; PDF and fixed-layout get page bookmarks.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
 
-Not implemented yet, on purpose: progress, annotations and sync.
+Not implemented yet, on purpose: offline reading, sync conflicts and PDF text highlights.
 
 ## Data model
 
-Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`.
+Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`, `progress`,
+`annot`.
 
 ```
 user         id (always 1), username, password_hash, created_at, updated_at
@@ -209,16 +224,12 @@ book         id, title, format, path, size, hash, original_name, language,
 book_author  book_id, person_id, position
 tag          id, name, kind (genre|subject)
 book_tag     book_id, tag_id
+progress     book_id (pk), cfi, fraction, section, updated_at
+annot        id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
 ```
 
-Planned:
-
-```
-progress  book_id, cfi, fraction, section, updated_at
-annot     id, book_id, cfi, color, note, created_at
-```
-
-Rationale and rejected alternatives in `docs/DECISIONS.md`.
+`progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
+ADR-0022). Rationale and rejected alternatives in `docs/DECISIONS.md`.
 
 ## Metadata
 
@@ -243,7 +254,7 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 
 ## Known gaps
 
-1. Highlights on PDF (page-level vs range-level) — unverified.
+1. PDF text highlights (page-level vs range-level) — not offered; page bookmarks are.
 2. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
    and resolve progress conflicts (last write wins).
 3. Opening a book is a full download. The file route answers single ranges, but the reader

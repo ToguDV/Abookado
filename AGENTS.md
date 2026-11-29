@@ -15,7 +15,7 @@ Two things share this repo, and confusing them is the most common mistake:
    (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Authentication and the catalogue are real
    today: Fastify, SQLite, scrypt, an `httpOnly` session cookie, streamed uploads with metadata
    import, content-addressed files, the library screen and the reader (EPUB, PDF, AZW3 over the
-   vendored `foliate-js`). Progress, annotations and sync are still ahead; see
+   vendored `foliate-js`), with progress and annotations. Sync and offline are still ahead; see
    `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
@@ -152,6 +152,8 @@ Violating any of these is a review reject, not a style preference.
 | `public/vendor/foliate-js/` | pinned engine + patched pdf.js, served as static ES modules |
 | `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI |
 | `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes |
+| `server/reader/` | progress and annotation repository + HTTP routes |
+| `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real |
 
@@ -187,6 +189,11 @@ A component is not done until all five steps are in:
   `setEnd: parameter 1 is not of type 'Node'`.
 - **EPUB and PDF share one reader surface.** `folio-view` (paginator) renders both; PDF content
   is a canvas plus a text layer, so typography overrides do not apply to PDF — only zoom.
+- **Positions:** EPUB stores the range CFI from `relocate`; PDF/fixed-layout stores the base page
+  CFI. Text highlights are offered on flowable EPUB only; PDF gets page bookmarks until range
+  highlights are verified.
+- **Writes:** progress is debounced 900 ms and flushed on close, `pagehide` and
+  `visibilitychange` with `keepalive`; the server is last-write-wins.
 - **A cover page is a valid page.** Real EPUBs open on an image with zero text; never use
   "has text" as the success signal.
 - Opening a book is a **full download** today (`fetchFile`), with no `Range` requests.

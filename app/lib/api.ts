@@ -12,6 +12,16 @@ import type {
   UpdateBookRequest,
   UploadBookResponse,
 } from '../../shared/books.ts'
+import type {
+  AnnotationListResponse,
+  AnnotationResponse,
+  CreateAnnotationRequest,
+  ProgressResponse,
+  ReaderAnnotation,
+  ReadingProgress,
+  SaveProgressRequest,
+  UpdateAnnotationRequest,
+} from '../../shared/reader.ts'
 
 export type ApiErrorCode = AuthErrorCode | BookErrorCode | 'network_error'
 
@@ -233,6 +243,60 @@ export function uploadBook(
     const form = new FormData()
     form.append('file', file)
     request.send(form)
+  })
+}
+
+/* ---------------------------------------------------------- reader data -- */
+
+export function getProgress(bookId: number): Promise<ReadingProgress | null> {
+  return request<ProgressResponse>(`/api/books/${bookId}/progress`).then(
+    (response) => response.progress,
+  )
+}
+
+/** Last write wins. `keepalive` lets the close/pagehide flush survive unload. */
+export function saveProgress(
+  bookId: number,
+  progress: SaveProgressRequest,
+  options: { keepalive?: boolean } = {},
+): Promise<ReadingProgress> {
+  return request<ProgressResponse>(`/api/books/${bookId}/progress`, {
+    method: 'PUT',
+    body: JSON.stringify(progress),
+    keepalive: options.keepalive,
+  }).then((response) => response.progress as ReadingProgress)
+}
+
+export function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
+  return request<AnnotationListResponse>(`/api/books/${bookId}/annotations`).then(
+    (response) => response.annotations,
+  )
+}
+
+export function createAnnotation(
+  bookId: number,
+  annotation: CreateAnnotationRequest,
+): Promise<ReaderAnnotation> {
+  return request<AnnotationResponse>(`/api/books/${bookId}/annotations`, {
+    method: 'POST',
+    body: JSON.stringify(annotation),
+  }).then((response) => response.annotation)
+}
+
+export function updateAnnotation(
+  bookId: number,
+  annotationId: number,
+  patch: UpdateAnnotationRequest,
+): Promise<ReaderAnnotation> {
+  return request<AnnotationResponse>(`/api/books/${bookId}/annotations/${annotationId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  }).then((response) => response.annotation)
+}
+
+export function deleteAnnotation(bookId: number, annotationId: number): Promise<void> {
+  return request<void>(`/api/books/${bookId}/annotations/${annotationId}`, {
+    method: 'DELETE',
   })
 }
 
