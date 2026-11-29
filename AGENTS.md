@@ -102,7 +102,7 @@ branch someone else may have pulled; never merge with red, pending or missing ch
 ```bash
 npm install
 npm run auth:create    # create/rotate the credential (prompts, typed blind)
-npm run dev            # sheet :5173 and API :8787 together, /api proxied
+npm run dev            # app + sheet :5173 and API :8787 together, /api proxied
 npm run dev:web        # only the Vite server
 npm run dev:server     # only the API, watch mode
 npm run start          # API only (NODE_ENV=production on the VPS)
@@ -113,7 +113,8 @@ npm run check:tokens   # token guard; also runs as part of build
 ```
 
 `npm run build` fails on purpose if hand-written type, motion, layer or colour values creep back
-into components. The guard scans `src/`, `app/` and `index.html`. Never bypass the guard by relaxing the script — add a token instead.
+into components. The guard scans `src/`, `app/`, `index.html` and `components/index.html`.
+Never bypass the guard by relaxing the script — add a token instead.
 
 ## Hard invariants
 
@@ -145,6 +146,8 @@ Violating any of these is a review reject, not a style preference.
 | `src/catalog/Specimen.tsx` | `Specimen`, `Section`, `SpecimenGrid` — the frame |
 | `src/catalog/Specimens.tsx` | stateful demos for the book-domain components |
 | `src/catalog/GenericSpecimens.tsx` | demos for Primitives, Inputs, Overlays |
+| `index.html` | the application entry, served at `/` (ADR-0027) |
+| `components/index.html` | the sheet entry, served at `/components` (ADR-0027) |
 | `src/App.tsx` | the sheet: `sections` array drives the index and the render tree |
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |

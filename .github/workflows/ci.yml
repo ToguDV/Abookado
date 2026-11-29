@@ -52,7 +52,7 @@ jobs:
           code=false
           docs=false
           # anything that can change the bundle, the tokens, the types or the tooling
-          echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
+          echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
           echo "$files" | grep -Eq '\.md$' && docs=true || true
 

@@ -27,14 +27,15 @@ Today only the component sheet exists (`src/`). The target shape is a single rep
 runtimes:
 
 ```
-src/            component sheet — design system, simulated reading on purpose
-app/            the application client — session gate, library, imports, reader
+src/            component sheet, served at /components — design system, simulated reading
+app/            the application client, served at / — session gate, library, imports, reader
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
 shared/         wire types both runtimes import
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
 ```
 
-The sheet is not the app. It is the visual contract the app will consume.
+The sheet is not the app. It is the visual contract the app will consume. Two Vite entries share
+the project: the application answers `/`, the sheet answers `/components` (ADR-0027).
 
 ## Stack
 
@@ -191,7 +192,7 @@ Rules that are not optional:
 
 ## Client (shipped)
 
-`app/` is one Vite entry at `/app/`, no router. It asks `/api/auth/me` once, shows
+`app/` is one Vite entry served at `/`, no router. It asks `/api/auth/me` once, shows
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth.
 
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,

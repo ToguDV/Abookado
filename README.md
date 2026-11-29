@@ -32,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 22 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 27 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -42,16 +42,16 @@ npm install
 cp .env.example .env  # port, database path, session lifetime
 npm run auth:create   # the single credential (typed blind, twice)
 
-npm run dev           # sheet at http://localhost:5173 · app at /app/
+npm run dev           # app at http://localhost:5173 · sheet at /components
 npm test              # auth suite: node:test against fastify.inject
 npm run build         # check:tokens && typecheck (client + server) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 ```
 
 `npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
-The **app** (`/app/`) is the library: sign in, import EPUB/PDF/AZW3, search and filter, open a
-book's details, edit its metadata, delete it, and read it. The **sheet** stays at `/` so the visual
-contract remains browsable. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
+The **app** (`/`) is the library: sign in, import EPUB/PDF/AZW3, search and filter, open a
+book's details, edit its metadata, delete it, and read it. The **sheet** lives at `/components`, so
+the visual contract stays browsable without being the product. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
 password with `npm run auth:create --reset`, which revokes every open session.
 
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
@@ -59,7 +59,7 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 
 ### The library screen
 
-`/app/` after sign-in: a **Continue reading** shelf of the books that are still open (most
+The root screen (`/`) after sign-in: a **Continue reading** shelf of the books that are still open (most
 recently read first, real position, the file's own cover over the generated jacket), then a grid
 of jackets with a diacritic-insensitive search, format and `needsReview` filters, and an import
 dialog that uploads one file at a time with real progress. Clicking a book opens a drawer with its
@@ -334,6 +334,9 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ## Structure
 
 ```
+index.html                application entry, served at /
+components/
+  index.html              sheet entry, served at /components
 src/
   App.tsx                 component sheet (sticky index + sections + theme toggle)
   components/             48 reusable components
@@ -349,7 +352,6 @@ src/
     useFocusTrap.ts       trapped focus, Esc and `[data-autofocus]` for overlays
     cn.ts
 app/
-  index.html              application entry at /app/
   App.tsx                 session gate: splash, LoginScreen or the library
   screens/LibraryScreen.tsx  continue-reading rail, grid, search, filters, import, edit, delete
   components/             BookCard, BookDrawer, EditBookDialog, UploadDialog
@@ -377,7 +379,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            19 append-only ADRs, each with its evidence
+  DECISIONS.md            27 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
