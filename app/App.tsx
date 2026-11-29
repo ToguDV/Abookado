@@ -1,11 +1,41 @@
+import { useEffect, useState } from 'react'
 import { LoginScreen } from '../src/components/LoginScreen'
 import { Spinner } from '../src/components/Spinner'
 import { Wordmark } from '../src/components/Wordmark'
 import { useSession } from './lib/session'
 import { LibraryScreen } from './screens/LibraryScreen'
+import { ReaderScreen } from './screens/ReaderScreen'
+
+/** `?book=12` is the reader's URL; it is the first thing the app needed one for. */
+function bookFromUrl(): number | null {
+  const value = new URLSearchParams(window.location.search).get('book')
+  const id = value === null ? Number.NaN : Number(value)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
 
 export function App() {
   const { status, error, pending, signIn } = useSession()
+  const [bookId, setBookId] = useState<number | null>(bookFromUrl)
+
+  useEffect(() => {
+    const sync = () => setBookId(bookFromUrl())
+    window.addEventListener('popstate', sync)
+    return () => window.removeEventListener('popstate', sync)
+  }, [])
+
+  function openBook(id: number) {
+    const url = new URL(window.location.href)
+    url.searchParams.set('book', String(id))
+    window.history.pushState({ book: id }, '', url)
+    setBookId(id)
+  }
+
+  function closeReader() {
+    const url = new URL(window.location.href)
+    url.searchParams.delete('book')
+    window.history.replaceState({}, '', url)
+    setBookId(null)
+  }
 
   if (status === 'loading') {
     return (
@@ -37,5 +67,9 @@ export function App() {
     )
   }
 
-  return <LibraryScreen />
+  if (bookId !== null) {
+    return <ReaderScreen bookId={bookId} onClose={closeReader} />
+  }
+
+  return <LibraryScreen onRead={openBook} />
 }

@@ -114,6 +114,83 @@ export function coverUrl(id: number): string {
   return `/api/books/${id}/cover`
 }
 
+export function bookFileUrl(id: number, download = false): string {
+  return `/api/books/${id}/file${download ? '?download=1' : ''}`
+}
+
+/**
+ * The file route is authenticated, so a plain `<a download>` works for saving
+ * but not for reporting progress. Read the stream into memory (the engine wants
+ * a whole `File` anyway, ADR-0014) and report bytes as they arrive.
+ */
+export async function downloadBookFile(
+  id: number,
+  handlers: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {},
+): Promise<File> {
+  let response: Response
+
+  try {
+    response = await fetch(bookFileUrl(id), {
+      credentials: 'same-origin',
+      signal: handlers.signal,
+      headers: { accept: 'application/epub+zip, application/pdf, application/vnd.amazon.ebook' },
+    })
+  } catch (error) {
+    if (handlers.signal?.aborted) throw error
+    throw new ApiError(0, 'network_error')
+  }
+
+  if (!response.ok) {
+    let body: ErrorBody | null = null
+    try {
+      body = (await response.json()) as ErrorBody
+    } catch {
+      /* keep the status when the body is not JSON */
+    }
+    throw new ApiError(response.status, body?.error ?? 'server_error')
+  }
+
+  const mime = response.headers.get('content-type') ?? 'application/octet-stream'
+  const name = filenameFromDisposition(response.headers.get('content-disposition')) ?? `book-${id}`
+  const total = Number(response.headers.get('content-length') ?? 0)
+  const reader = response.body?.getReader()
+
+  if (!reader) {
+    const buffer = await response.arrayBuffer()
+    handlers.onProgress?.(1)
+    return new File([buffer], name, { type: mime })
+  }
+
+  const chunks: Uint8Array[] = []
+  let received = 0
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    received += value.length
+    if (total > 0) handlers.onProgress?.(Math.min(1, received / total))
+  }
+
+  handlers.onProgress?.(1)
+  return new File(chunks as BlobPart[], name, { type: mime })
+}
+
+function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null
+
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1])
+    } catch {
+      /* fall through to the ASCII form */
+    }
+  }
+
+  return /filename="([^"]+)"/i.exec(header)?.[1] ?? null
+}
+
 /**
  * `fetch` cannot report upload progress, and importing a 65 MB book over a
  * network is exactly when progress matters. XHR sends the cookie because it is

@@ -34,6 +34,8 @@ export function useFocusTrap(
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && closeOnEscape) {
         event.preventDefault()
+        /* the panel owns Escape: a window-level reader shortcut must not also fire */
+        event.stopPropagation()
         closeRef.current?.()
         return
       }

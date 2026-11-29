@@ -33,6 +33,21 @@
     --selection: 190 210 186;
     --selection-ink: 21 27 21;
     --focus: rgb(var(--accent));
+
+    /*
+     * Reading themes are objects, like covers and spines: they keep their
+     * colour in light and dark mode. The reader copies these into its iframe's
+     * style sheet, where the app's CSS variables cannot reach.
+     */
+    --reader-paper-bg: #faf8f1;
+    --reader-paper-ink: #2b3127;
+    --reader-paper-accent: #4f5d43;
+    --reader-sepia-bg: #f2e9d4;
+    --reader-sepia-ink: #4a4433;
+    --reader-sepia-accent: #6b5a3a;
+    --reader-night-bg: #1b211b;
+    --reader-night-ink: #e5e7dd;
+    --reader-night-accent: #bed2ba;
   }
 
   .dark {
@@ -67,6 +82,13 @@
 
   body {
     @apply bg-canvas font-sans text-ink;
+  }
+
+  /* the engine fills whatever box the reader gives it */
+  foliate-view {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
 
   ::selection {

@@ -14,8 +14,9 @@ Two things share this repo, and confusing them is the most common mistake:
 2. **The application** (`app/` + `server/` + `shared/`) — a single-user personal library
    (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Authentication and the catalogue are real
    today: Fastify, SQLite, scrypt, an `httpOnly` session cookie, streamed uploads with metadata
-   import, content-addressed files, and the library screen that browses, edits and deletes them.
-   Progress, sync and the reader are still ahead; see `docs/ARCHITECTURE.md`.
+   import, content-addressed files, the library screen and the reader (EPUB, PDF, AZW3 over the
+   vendored `foliate-js`). Progress, annotations and sync are still ahead; see
+   `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
 hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` — the reading
@@ -145,7 +146,10 @@ Violating any of these is a review reject, not a style preference.
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
-| `app/` | the application client: session gate, library grid, import, edit, delete |
+| `app/` | the application client: session gate, library grid, import, edit, delete, reader |
+| `app/screens/ReaderScreen.tsx` | the real reader: engine lifecycle, TOC, settings, toolbar |
+| `app/lib/reader/` | the engine shim (`foliate.ts`), settings → CSS, download helper |
+| `public/vendor/foliate-js/` | pinned engine + patched pdf.js, served as static ES modules |
 | `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI |
 | `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
@@ -169,10 +173,15 @@ A component is not done until all five steps are in:
 
 ## Reader integration facts (measured, not assumed)
 
-- Engine: `foliate-js`, MIT, plain ES modules, no types, no releases or tags — pin by commit SHA
-  (`78914aef` when it was validated). Not vendored right now: see ADR-0015.
-- **When it comes back it needs two patches** to its `pdf.js` (static asset base, trailing slash),
-  otherwise Vite fails with a 500, then a MIME error, then a worker 404. Exact code in ADR-0015.
+- Engine: `foliate-js`, MIT, plain ES modules, no types, no releases or tags — pinned by commit
+  SHA `78914aef` under `public/vendor/foliate-js/`. `VENDORED.md` records the source, the patch and
+  the update procedure; ADR-0021 records the decision.
+- **`pdf.js` carries two patches** (static asset base, trailing slash); without them the dev
+  server fails with a 500, then a MIME error, then a worker 404. The code is commented inline in
+  the vendored file and reproduced in ADR-0015.
+- **Load it as a module `<script>`, not `import()`.** Vite appends `?import` to dynamic imports
+  and a file in `public/` answers that with a 500. `app/lib/reader/foliate.ts` appends the script
+  and waits for `customElements.whenDefined('foliate-view')`.
 - **Positions and annotations are keyed by book id, never by format or list index.** A CFI is
   only meaningful inside its own book; reusing one across books throws
   `setEnd: parameter 1 is not of type 'Node'`.
@@ -191,7 +200,9 @@ Do not, unless explicitly asked:
 - introduce a state library, a router or a CSS-in-JS runtime (state is local, `cn()` joins classes)
 - add `dark:` variants outside the small-surface tints
 - attach reader listeners after `await view.open()` — you miss the first section's events
-- vendor the reading engine before the app that consumes it exists (ADR-0015)
+- import `public/vendor/foliate-js/*` through Vite; it is a public asset loaded with a script tag
+- re-vendor the engine without re-applying the `pdf.js` patch, deleting `*.map`, and updating
+  `public/vendor/foliate-js/VENDORED.md`
 
 ## Definition of done
 

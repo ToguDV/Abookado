@@ -8,7 +8,8 @@ export type Chapter = {
   id: string
   title: string
   depth?: number
-  page: number
+  /** Omitted when the format exposes no printed page number (EPUB TOC href). */
+  page?: number
   progress?: number
 }
 
@@ -51,7 +52,7 @@ export function TableOfContents({
 }: {
   chapters: Chapter[]
   currentId?: string
-  onSelect?: (id: string, page: number) => void
+  onSelect?: (id: string, page?: number) => void
   collapsible?: boolean
   title?: string
   className?: string
@@ -115,7 +116,9 @@ export function TableOfContents({
                 <span className="block h-full rounded-full bg-accent" style={{ width: `${progress * 100}%` }} />
               </span>
             )}
-            <span className="shrink-0 font-mono text-caption tabular-nums text-ink-muted">{node.page}</span>
+            {node.page !== undefined && (
+              <span className="shrink-0 font-mono text-caption tabular-nums text-ink-muted">{node.page}</span>
+            )}
           </button>
 
           {hasChildren && collapsible && (

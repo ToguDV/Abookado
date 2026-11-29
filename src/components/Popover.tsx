@@ -175,7 +175,11 @@ export function Popover({
     <span
       ref={triggerRef}
       className={cn('inline-flex', className)}
-      onClick={() => setOpen(!open)}
+      /* the panel is a portal child in the React tree: a click inside it must not toggle */
+      onClick={(event) => {
+        if (!triggerRef.current?.contains(event.target as Node)) return
+        setOpen(!open)
+      }}
     >
       {triggerNode}
 

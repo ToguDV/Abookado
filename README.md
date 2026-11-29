@@ -15,13 +15,14 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, sync | auth and catalogue live, reader next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, sync | auth, catalogue and reader live; progress next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
-[What is simulated](#what-is-simulated). The reading engine (`foliate-js`) was chosen and
-validated against the real 10-book library before being set aside; the measurements and the
-reasoning are recorded in the docs.
+[What is simulated](#what-is-simulated). The real reader is `app/screens/ReaderScreen.tsx` on top
+of the vendored `foliate-js` engine (`public/vendor/foliate-js/`, pinned by SHA); the
+measurements and the reasoning are in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and
+[ADR-0021](./docs/DECISIONS.md).
 
 The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark themes.
 
@@ -31,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 19 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 21 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -49,8 +50,8 @@ npm run check:tokens  # token guard (runs as part of build)
 
 `npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
 The **app** (`/app/`) is the library: sign in, import EPUB/PDF/AZW3, search and filter, open a
-book's details, edit its metadata, delete it. The **sheet** stays at `/` so the visual contract
-remains browsable. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
+book's details, edit its metadata, delete it, and read it. The **sheet** stays at `/` so the visual
+contract remains browsable. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
 password with `npm run auth:create --reset`, which revokes every open session.
 
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
@@ -60,9 +61,21 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 
 `/app/` after sign-in: a grid of jackets (the extracted EPUB cover over the generated art), a
 diacritic-insensitive search, format and `needsReview` filters, and an import dialog that uploads
-one file at a time with real progress. Clicking a book opens a drawer with its metadata, subjects
-and a note that the reader is next; from there you can edit title/authors/subjects or delete the
-book (with a confirmation, no trash). There is no router yet — the reader will add one.
+one file at a time with real progress. Clicking a book opens a drawer with its metadata and
+subjects; from there you can read it, edit title/authors/subjects or delete it (with a
+confirmation, no trash).
+
+### The reader
+
+Opening a book puts `?book=<id>` in the URL and replaces the library with the reader. The file is
+streamed from the authenticated route with byte progress, then opened by the vendored engine:
+EPUB and AZW3 are paginated and styled; PDF (and fixed-layout EPUB) is a canvas where only zoom
+applies. The toolbar turns pages, `A−`/`A+` changes text size or zoom, the drawer holds the table
+of contents, and the settings popover controls theme, margins, line height and text size (EPUB)
+or zoom (PDF). Arrow keys work both in the app chrome and inside the book iframe; `Escape` closes
+the reader unless a drawer or popover is open. `GET /api/books/:id/file?download=1` is the
+download button. Positions and annotations are the next delivery, so the reader opens at the
+text start every time for now.
 
 ### Catalogue API
 
@@ -211,8 +224,8 @@ screen the app mounts first: `LoginScreen`.
 
 The reader layer (`TableOfContents`, `ReaderSettings`, `AnnotationsPanel`, `ConfirmDialog`,
 `Drawer`, `Spinner`, `ToastProvider`) came out of the first round of additions and is now wired
-through the specimens: the reader has a table of contents, typography controls, annotations,
-destructive confirmation, feedback and mobile navigation.
+through both the specimens and the real reader: the app mounts `ReaderToolbar`,
+`TableOfContents` and `ReaderSettings` directly.
 
 `ToastProvider` wraps the whole sheet in `App.tsx`; `useToast()` must be used inside it. Reader
 settings stay controlled: the specimen persists them with `usePersistentState`. An overlay
@@ -239,9 +252,9 @@ Cancel).
 | `Dropzone` | `components/Dropzone.tsx` | `onFiles` (each `DroppedFile` carries the `File`), `forceDragging` |
 | `UploadRow` | `components/UploadRow.tsx` | `name`, `format`, `progress`, `state`, `onCancel` |
 | `BookPage` | `components/BookPage.tsx` | `book`, `number` |
-| `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `onPrev`, `onNext`, `bookmarked`, `onBookmark` |
+| `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `counter`, `unit`, `canPrev`, `canNext`, `onPrev`, `onNext`, `onDecrease`, `onIncrease`, `bookmarked`, `onBookmark`, `onDownload` |
 | `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
-| `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets` |
+| `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets`, `variant` (`text`/`pdf`) |
 | `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete` |
 | `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation`, `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |

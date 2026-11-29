@@ -204,6 +204,7 @@ export function FileBadgeSpecimen() {
 
 export function ToolbarSpecimen() {
   const [page, setPage] = useState(12)
+  const [size, setSize] = useState(100)
   const [bookmarked, setBookmarked] = useState(true)
 
   return (
@@ -213,9 +214,14 @@ export function ToolbarSpecimen() {
         pages={240}
         onPrev={() => setPage((value) => Math.max(1, value - 1))}
         onNext={() => setPage((value) => Math.min(240, value + 1))}
+        onDecrease={() => setSize((value) => Math.max(80, value - 5))}
+        onIncrease={() => setSize((value) => Math.min(140, value + 5))}
         bookmarked={bookmarked}
         onBookmark={() => setBookmarked((value) => !value)}
       />
+      <p className="mt-2 px-1 font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+        {size}% text
+      </p>
     </div>
   )
 }
@@ -290,11 +296,19 @@ export function ReaderSettingsSpecimen() {
   })
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <ReaderSettings value={settings} onChange={setSettings} />
-      <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
-        {settings.size}% · {settings.lineHeight.toFixed(2)}× · {settings.theme} · {settings.margins}
-      </p>
+    <div className="flex flex-wrap items-start justify-center gap-4">
+      <div className="flex flex-col items-center gap-3">
+        <ReaderSettings value={settings} onChange={setSettings} />
+        <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+          {settings.size}% · {settings.lineHeight.toFixed(2)}× · {settings.theme} · {settings.margins}
+        </p>
+      </div>
+      <div className="flex flex-col items-center gap-3">
+        <ReaderSettings value={settings} onChange={setSettings} variant="pdf" />
+        <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
+          PDF · {settings.size}% zoom
+        </p>
+      </div>
     </div>
   )
 }

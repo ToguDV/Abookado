@@ -1,0 +1,88 @@
+import type {
+  ReaderMargin,
+  ReaderSettingsValue,
+  ReaderTheme,
+} from '../../../src/components/ReaderSettings'
+import type { FoliateView } from './foliate'
+
+export const defaultReaderSettings: ReaderSettingsValue = {
+  size: 100,
+  lineHeight: 1.55,
+  theme: 'paper',
+  margins: 'normal',
+}
+
+const marginPixels: Record<ReaderMargin, number> = {
+  narrow: 24,
+  normal: 48,
+  wide: 72,
+}
+
+function readerColor(theme: ReaderTheme, part: 'bg' | 'ink' | 'accent'): string {
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(`--reader-${theme}-${part}`)
+    .trim()
+
+  if (value) return value
+  return part === 'bg' ? 'Canvas' : part === 'ink' ? 'CanvasText' : 'currentColor'
+}
+
+/**
+ * The publisher's sheet loads first, ours second with `!important`. That
+ * overrides colours and rhythm without flattening the book's own typography.
+ * PDF and fixed-layout EPUB are canvases: only zoom applies.
+ */
+export function applyReaderSettings(
+  view: FoliateView,
+  value: ReaderSettingsValue,
+  fixedLayout: boolean,
+): void {
+  const renderer = view.renderer
+  if (!renderer) return
+
+  if (fixedLayout) {
+    renderer.setAttribute('zoom', String(value.size / 100))
+    return
+  }
+
+  renderer.setAttribute('margin', `${marginPixels[value.margins]}px`)
+  renderer.setAttribute('gap', '7%')
+
+  const background = readerColor(value.theme, 'bg')
+  const ink = readerColor(value.theme, 'ink')
+  const accent = readerColor(value.theme, 'accent')
+
+  const after = `
+    html {
+      font-size: ${value.size}% !important;
+      background: ${background} !important;
+      color: ${ink} !important;
+      color-scheme: ${value.theme === 'night' ? 'dark' : 'light'};
+    }
+    body {
+      background: ${background} !important;
+      color: ${ink} !important;
+      line-height: ${value.lineHeight} !important;
+    }
+    p, li, blockquote, dd, dt, figcaption {
+      line-height: ${value.lineHeight} !important;
+    }
+    a:link, a:visited {
+      color: ${accent} !important;
+    }
+    img, svg, video {
+      max-width: 100% !important;
+    }
+    ::selection {
+      background: ${accent} !important;
+      color: ${background} !important;
+    }
+  `
+
+  /* the before sheet is empty: there is no reset to apply ahead of the book */
+  renderer.setStyles?.(['', after])
+}
+
+export function readerThemeColor(theme: ReaderTheme): string {
+  return readerColor(theme, 'bg')
+}
