@@ -193,7 +193,11 @@ A component is not done until all five steps are in:
   CFI. Text highlights are offered on flowable EPUB only; PDF gets page bookmarks until range
   highlights are verified.
 - **Writes:** progress is debounced 900 ms and flushed on close, `pagehide` and
-  `visibilitychange` with `keepalive`; the server is last-write-wins.
+  `visibilitychange` with `keepalive` — one debounced write at a time, which a keepalive flush may
+  overlap. The client stamps each capture in `updatedAt`; the server stores it in
+  `progress.captured_at` and refuses a write captured before the stored one (`200` with
+  `applied: false`), while `updated_at` stays the server's clock. No capture time means plain
+  last-write-wins (ADR-0023).
 - **A cover page is a valid page.** Real EPUBs open on an image with zero text; never use
   "has text" as the success signal.
 - Opening a book is a **full download** today (`fetchFile`), with no `Range` requests.

@@ -129,6 +129,21 @@ function readerError(error: unknown): string {
   return `${libraryErrorMessage(error)} The file may be damaged or use a layout the reader cannot open.`
 }
 
+/** Consecutive attempts allowed for one captured position before giving up on it. */
+const PROGRESS_MAX_ATTEMPTS = 3
+
+/** A hung PUT must not hold the single-flight slot forever. */
+const PROGRESS_TIMEOUT_MS = 10_000
+
+type PendingProgress = {
+  bookId: number
+  progress: SaveProgressRequest
+  /** Capture order; an older snapshot is never re-sent over a newer one. */
+  sequence: number
+  /** Failed writes for this exact position. */
+  attempts: number
+}
+
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
   const { signOut } = useSession()
   const { toast } = useToast()
@@ -168,7 +183,36 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const annotationsRef = useRef<ReaderAnnotation[]>([])
 
   const progressTimer = useRef<number | null>(null)
-  const pendingProgress = useRef<{ bookId: number; progress: SaveProgressRequest } | null>(null)
+  const pendingProgress = useRef<PendingProgress | null>(null)
+  /* the debounced path is single-flight; a keepalive flush may overlap it */
+  const progressInFlight = useRef(0)
+  const progressSequence = useRef(0)
+  /* strictly increasing capture time, so two positions never share a stamp */
+  const progressCapture = useRef(0)
+  /* a failed read must never let this session overwrite the stored position */
+  const progressWritable = useRef(true)
+  const progressNotified = useRef(false)
+  /* set on unmount: nothing may arm a timer once the reader is gone */
+  const progressClosed = useRef(false)
+  const flushRef = useRef<(keepalive?: boolean) => void>(() => {})
+
+  const notifyProgressFailure = useCallback(
+    (message: string) => {
+      if (progressNotified.current) return
+      progressNotified.current = true
+      toast({ message, tone: 'danger' })
+    },
+    [toast],
+  )
+
+  /* one debounced slot; `flushRef` breaks the arm/flush cycle */
+  const armFlush = useCallback((delay: number) => {
+    if (progressClosed.current || progressTimer.current !== null) return
+    progressTimer.current = window.setTimeout(() => {
+      progressTimer.current = null
+      flushRef.current()
+    }, delay)
+  }, [])
 
   const flushProgress = useCallback(
     (keepalive = false) => {
@@ -178,31 +222,78 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       }
 
       const pending = pendingProgress.current
-      if (!pending) return
+      if (!pending || !progressWritable.current) return
+      /* A close, pagehide or hidden tab must still save the newest position, so
+       * a keepalive flush goes out even during a write; the server's
+       * `captured_at` guard settles which of the two is the real position. */
+      if (!keepalive && progressInFlight.current > 0) return
       pendingProgress.current = null
+      progressInFlight.current += 1
 
-      void saveProgress(pending.bookId, pending.progress, { keepalive }).catch((failure: unknown) => {
-        if (failure instanceof ApiError && failure.status === 401) {
-          void signOut()
-          return
-        }
-        /* keep it for the next relocate or the next visit */
-        pendingProgress.current ??= pending
+      void saveProgress(pending.bookId, pending.progress, {
+        keepalive,
+        signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
       })
+        .then(({ applied }) => {
+          /* A refused write is not a failure: the server already holds a newer
+           * captured position, so this snapshot is obsolete and is neither
+           * retried nor resurrected. */
+          if (!applied) return
+        })
+        .catch((failure: unknown) => {
+          if (failure instanceof ApiError && failure.status === 401) {
+            void signOut()
+            return
+          }
+
+          /* a rejected body or a deleted book cannot succeed on a retry */
+          const permanent =
+            failure instanceof ApiError && (failure.status === 400 || failure.status === 404)
+          pending.attempts += 1
+          const retry = !permanent && pending.attempts < PROGRESS_MAX_ATTEMPTS
+
+          if (retry) {
+            /* only while it is still the newest position captured; a stale
+             * snapshot stays dropped instead of resurrecting an older one */
+            if (!pendingProgress.current && pending.sequence === progressSequence.current) {
+              pendingProgress.current = pending
+              armFlush(900)
+            }
+            return
+          }
+
+          if (permanent) progressWritable.current = false
+          notifyProgressFailure('Your reading position is not being saved.')
+        })
+        .finally(() => {
+          progressInFlight.current -= 1
+          /* a newer position queued while writes were in flight goes next */
+          if (progressInFlight.current === 0 && pendingProgress.current) armFlush(0)
+        })
     },
-    [signOut],
+    [armFlush, notifyProgressFailure, signOut],
   )
+
+  useEffect(() => {
+    flushRef.current = flushProgress
+  }, [flushProgress])
 
   const queueProgress = useCallback(
     (id: number, next: SaveProgressRequest) => {
-      pendingProgress.current = { bookId: id, progress: next }
-      if (progressTimer.current !== null) return
-      progressTimer.current = window.setTimeout(() => {
-        progressTimer.current = null
-        flushProgress()
-      }, 900)
+      if (!progressWritable.current) return
+      progressSequence.current += 1
+      /* the server refuses a capture time it has already seen, so equal stamps
+       * would drop a newer position when the clock has not moved */
+      progressCapture.current = Math.max(Date.now(), progressCapture.current + 1)
+      pendingProgress.current = {
+        bookId: id,
+        progress: { ...next, updatedAt: progressCapture.current },
+        sequence: progressSequence.current,
+        attempts: 0,
+      }
+      armFlush(900)
     },
-    [flushProgress],
+    [armFlush],
   )
 
   const closeReader = useCallback(() => {
@@ -240,9 +331,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setEditingNote(null)
       annotationsRef.current = []
       setAnnotations([])
+      progressWritable.current = true
+      progressNotified.current = false
 
       try {
-        /* detail is required; memory failures fall back to a fresh start */
+        /* detail is required; the annotation list falls back to empty */
         const optional = async <T,>(promise: Promise<T>, fallback: T): Promise<T> => {
           try {
             return await promise
@@ -252,9 +345,26 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
+        /* A failed read is not "no saved position": opening at the text start
+         * and saving it would overwrite the position that is actually stored. */
+        const loadProgress = async (): Promise<ReadingProgress | null> => {
+          try {
+            return await getProgress(bookId)
+          } catch (failure) {
+            if (failure instanceof ApiError && failure.status === 401) throw failure
+            if (!disposed) {
+              progressWritable.current = false
+              notifyProgressFailure(
+                'Your reading position could not be loaded, so it will not be saved this session.',
+              )
+            }
+            return null
+          }
+        }
+
         const [detail, savedProgress, savedAnnotations] = await Promise.all([
           getBook(bookId),
-          optional<ReadingProgress | null>(getProgress(bookId), null),
+          loadProgress(),
           optional<ReaderAnnotation[]>(listAnnotations(bookId), []),
         ])
         if (disposed) return
@@ -441,7 +551,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     return () => {
       teardown()
     }
-  }, [bookId, queueProgress, signOut])
+  }, [bookId, notifyProgressFailure, queueProgress, signOut])
 
   /* flush the last page on unload and on the way out */
   useEffect(() => {
@@ -452,11 +562,18 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
     window.addEventListener('pagehide', onPageHide)
     document.addEventListener('visibilitychange', onVisibility)
+    progressClosed.current = false
 
     return () => {
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibility)
       flushProgress(true)
+      /* the keepalive write is out; nothing may re-arm after this */
+      progressClosed.current = true
+      if (progressTimer.current !== null) {
+        window.clearTimeout(progressTimer.current)
+        progressTimer.current = null
+      }
     }
   }, [flushProgress])
 

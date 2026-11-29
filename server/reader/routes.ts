@@ -45,6 +45,9 @@ const progressBody = {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
+    /* the client's capture time in ms; 2100 is the ceiling, the repository
+     * clamps anything ahead of the server clock */
+    updatedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -98,13 +101,14 @@ export function registerReaderRoutes(
       const cfi = cleanText(request.body.cfi, 4096)
       if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
 
-      const progress = saveProgress(db, request.params.id, {
+      const saved = saveProgress(db, request.params.id, {
         cfi,
         fraction: request.body.fraction,
         section: request.body.section,
+        updatedAt: request.body.updatedAt,
       })
-      if (!progress) return reply.code(404).send({ error: 'not_found' })
-      return { progress }
+      if (!saved) return reply.code(404).send({ error: 'not_found' })
+      return { progress: saved.progress, applied: saved.applied }
     },
   )
 
