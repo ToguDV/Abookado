@@ -6,3 +6,4 @@ dist-preview
 
 .env
 data/
+.tmp/
