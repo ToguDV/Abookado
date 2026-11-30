@@ -1607,8 +1607,11 @@ that is the whole request budget for one shelf.
 
 - **The collection route is a page.** `GET /api/books` takes `q`, `format`, `genre`,
   `needsReview`, `sort`, `cursor` and `limit`; it answers `{ books, nextCursor, total,
-  totalBytes, genres }` (`shared/books.ts`). `limit` defaults to 60 and is clamped to 200 in the
-  repository, so a client that asks for more still gets a bounded response.
+  totalBytes, genres }` (`shared/books.ts`). `limit` defaults to 60 and the schema refuses more
+  than 200 with a `400`, so the largest page the API advertises is the largest it answers (the
+  repository clamps again as a second line, never silently as the only one). `needsReview` is a
+  real boolean: `true` is *the books that need review*, `false` is *the books that do not* — a
+  query parameter that means "no filter" half the time is a trap for the client that sends it.
 - **The cursor is a keyset over `(added_at desc, id desc)`.** It is opaque base64url of
   `addedAt:id`, minted by the server and refused with `400` when it does not decode. The next page
   is `added_at < c.addedAt or (added_at = c.addedAt and id < c.id)`, which a composite index
@@ -1624,11 +1627,20 @@ that is the whole request budget for one shelf.
 - **The chips that select a set are the query.** Format, genre and `needsReview` cannot be answered
   over a page: filter page one and page two becomes unreachable. `offline` stays client-side,
   because "saved on this device" is not a server fact and sending the saved ids would make the URL
-  grow with the device's state. The client keeps the same predicates over the loaded books, so a
-  snapshot answers a chip exactly as it did before.
+  grow with the device's state. A live page is the answer and is shown as it arrived: the client's
+  copy of the predicates is for the two sets no request answered, the snapshot a cold boot shows
+  and the books saved on this device, so it can never be stricter than the query that produced the
+  page (a server hit the shelf dropped is the header contradicting the shelf).
+- **The Offline shelf is the device's set, not a page of it.** The provider holds the detail each
+  saved book was stored with, so the chip draws those books directly: a saved book older than page
+  one is readable with the network off, and `Load more` (which a snapshot cannot offer) is not
+  part of that shelf. The sentence above it counts the device's books, not the server's.
 - **The reading rail is its own query.** `sort=reading` orders by the progress clock, unfinished
   only (`FINISHED_FRACTION`), and never pages: the rail is six books, and an old book read
-  yesterday is not necessarily on the newest page.
+  yesterday is not necessarily on the newest page. It also skips the count/sum and the distinct
+  genre facet: the rail reads `books` and nothing else, and those two full-library scans would run
+  twice on every shelf load for a plank of six. Its `total` is the plank's own length and its
+  `genres` is empty.
 - **The genre chip row is a facet, not the page's genres.** The response carries every genre the
   library holds, in `GENRES` order, so a chip does not appear only after loading page three.
 - **The shelf appends on request.** A `Load more` button, keyboard reachable by construction, not
@@ -1640,8 +1652,11 @@ that is the whole request budget for one shelf.
   adds its hits to it and never replaces it with its own page, because the page on screen is one
   query and the copy is the device's. An edit rewrites the one book where it sits, and a book saved
   for offline reading is written into the copy as it is saved, so the Offline chip can always find
-  what the device holds. The count and the facets are recomputed on the device. A cold offline boot
-  shows a shelf, not the whole library; the banner already says it is the saved copy (ADR-0031).
+  what the device holds. The count and the facets are recomputed on the device. A delete or an edit
+  also trims the facet of a genre whose last carrier on the shelf it removed, because the next load
+  is not guaranteed: a chip that outlives its books opens an empty shelf. The next load answers
+  with the library's own facet again, unloaded pages included. A cold offline boot shows a shelf,
+  not the whole library; the banner already says it is the saved copy (ADR-0031).
 
 **Rejected.**
 
@@ -1696,4 +1711,8 @@ search is the one request that still costs tens of milliseconds at this size.
 - `server/pages.test.ts` walks 130 books through the cursor and asserts every book exactly once in
   `(added_at, id)` order; `e2e/app.spec.ts` seeds a shelf past one page, proves the first request
   is 60, searches for a book that was never loaded, presses `Load more` with the keyboard, and
-  proves the search left the stored catalogue larger than it found it.
+  proves the search left the stored catalogue larger than it found it. It also proves the rest of
+  the review's edge cases: a hyphenated subject found by two words, the chip of a genre whose last
+  book was deleted, a renamed book's rail card, and a saved book older than the loaded page opening
+  with the network off. The seeder is idempotent and the expected total comes from the route's own
+  count query, so a CI retry of the serial group reads the same library instead of 140 fillers.

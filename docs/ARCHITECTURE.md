@@ -159,7 +159,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | Route | Does |
 | --- | --- |
 | `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
-| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60, capped at 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
+| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60 by default, at most 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |

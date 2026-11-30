@@ -133,9 +133,9 @@ curl -b cookies.txt -X PATCH -H 'content-type: application/json' \
 
 `GET /api/books` is a page, not the library: `q` (folded, substring, over title, authors, subjects
 and genres), `format`, `genre`, `needsReview`, `sort` (`added` or `reading`), an opaque keyset
-`cursor` and `limit` (60 by default, capped at 200). The response carries `nextCursor`, `total`,
-`totalBytes` and the genres the library holds, so the shelf can say how big the library is without
-downloading it (ADR-0039).
+`cursor` and `limit` (60 by default, at most 200: more is a `400`). The response carries
+`nextCursor`, `total`, `totalBytes` and the genres the library holds, so the shelf can say how big
+the library is without downloading it (ADR-0039).
 
 Uploads are streamed to `data/tmp/`, hashed, then stored as
 `data/books/<xx>/<sha256>.<ext>`; the client file name never becomes a path and identical bytes
