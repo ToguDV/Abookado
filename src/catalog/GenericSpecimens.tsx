@@ -203,14 +203,14 @@ export function SkeletonSpecimen() {
       </div>
 
       <div>
-        <div className="flex items-end gap-1">
-          {Array.from({ length: 5 }, (_, index) => (
-            <Skeleton key={index} variant="spine" className="shrink-0" />
-          ))}
+        <div className="flex items-end gap-3.5">
+          <Skeleton variant="cover" className="h-[144px] w-[96px] shrink-0" />
+          <Skeleton variant="cover" className="h-[160px] w-[107px] shrink-0" />
+          <Skeleton variant="cover" className="h-[138px] w-[92px] shrink-0" />
         </div>
         <div aria-hidden>
-          <div className="h-[2px] bg-line/70" />
-          <div className="h-[7px] bg-plank/90 shadow-plank" />
+          <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+          <div className="h-[9px] bg-plank shadow-shelf" />
         </div>
       </div>
     </div>

@@ -196,10 +196,11 @@ Rules that are not optional:
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth.
 
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
-  real fraction and the file's own cover), then every book as a spine on packed `SpineShelf` rows
-  (one plank per row, as many spines per row as the width holds), search (title/authors/subjects),
-  format and `needsReview` filters, import dialog, detail drawer, edit dialog, delete
-  confirmation. One request: `BookSummary` carries `progress` / `lastReadAt` (ADR-0026).
+  real fraction and the file's own cover), then every book on the same `Shelf` with `rows`: jackets
+  packed into as many rows as the width holds, one plank per row, each book's position where it has
+  one. Search (title/authors/subjects), format and `needsReview` filters, import dialog, detail
+  drawer, edit dialog, delete confirmation. One request: `BookSummary` carries `progress` /
+  `lastReadAt` (ADR-0026).
 - **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
   (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
   (ADR-0019, narrowed by ADR-0026).
