@@ -408,9 +408,18 @@ export function buildReadableEpub(
  * content stream, not the trailer-only file the metadata tests use.
  */
 export function buildReadablePdf(
-  options: { title?: string; author?: string; pages?: number } = {},
+  options: { title?: string; author?: string; pages?: number; padding?: number } = {},
 ): Buffer {
-  const { title = 'A Readable Document', author = 'Grace Hopper', pages = 3 } = options
+  const {
+    title = 'A Readable Document',
+    author = 'Grace Hopper',
+    pages = 3,
+    /* A comment after the header is legal PDF and moves every object's offset,
+     * which is what a range-reading test needs: page objects far from the
+     * first chunk, so a reader that fetches them has provably not fetched the
+     * whole file. Zero keeps every existing fixture byte-identical. */
+    padding = 0,
+  } = options
 
   /* offsets are byte positions, so the whole file is assembled as latin1 text */
   const chunks: string[] = []
@@ -435,6 +444,7 @@ export function buildReadablePdf(
   const infoId = 4 + pages * 2
 
   write('%PDF-1.4\n')
+  if (padding > 0) write(`%${'x'.repeat(padding)}\n`)
   object(1, '<< /Type /Catalog /Pages 2 0 R >>')
   object(
     2,

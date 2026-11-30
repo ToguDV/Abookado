@@ -60,12 +60,12 @@ reader surface**, which is why it won: `BookPage`, `ReaderToolbar`, `TableOfCont
 `AnnotationsPanel` map to both formats with a single position model. Readium would have meant two
 readers and two models to reconcile.
 
-The app side is `app/screens/ReaderScreen.tsx`: it downloads the file from the authenticated route,
-creates `<foliate-view>`, attaches `load`/`relocate` before `open`, then calls
-`init({ showTextStart: true })`. `ReaderToolbar` drives page turns, `TableOfContents` drives
-`goTo(href)`, and `ReaderSettings` is applied through renderer attributes (margins, gap, zoom) and
-an after style sheet (theme, type size, line height). PDF and fixed-layout EPUB open in the
-fixed-layout renderer: canvas, zoom only.
+The app side is `app/screens/ReaderScreen.tsx`: it opens the file from the authenticated route —
+a PDF by byte ranges, an EPUB or AZW3 whole (ADR-0033) — creates `<foliate-view>`, attaches
+`load`/`relocate` before `open`, then calls `init({ showTextStart: true })`. `ReaderToolbar`
+drives page turns, `TableOfContents` drives `goTo(href)`, and `ReaderSettings` is applied through
+renderer attributes (margins, gap, zoom) and an after style sheet (theme, type size, line height).
+PDF and fixed-layout EPUB open in the fixed-layout renderer: canvas, zoom only.
 
 Measured on this machine against the real library with headless Chromium, by the prototype that
 preceded the app. The numbers are a record of that validation, not a benchmark the repository
@@ -190,7 +190,7 @@ Rules that are not optional:
 - **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming.
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
-  (ADR-0020).
+  (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).
 
 ## Client (shipped)
 
@@ -207,9 +207,10 @@ Rules that are not optional:
   (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
   (ADR-0019, narrowed by ADR-0026).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
-- **Reader** — `?book=<id>` replaces the library; the file is downloaded with byte progress
-  and opened in the engine. TOC drawer, reading settings, page turns, keyboard arrows and a
-  download link; `Escape` closes the reader unless a drawer or popover owns it.
+- **Reader** — `?book=<id>` replaces the library; a PDF is opened by byte ranges
+  (`app/lib/reader/range.ts`), EPUB and AZW3 are downloaded with byte progress, and both are
+  handed to the engine as a file-shaped source. TOC drawer, reading settings, page turns, keyboard
+  arrows and a download link; `Escape` closes the reader unless a drawer or popover owns it.
 - **Memory** — on open the reader fetches the saved CFI and annotations, resolves the CFI
   against this book, and drops it if it no longer resolves. Relocations are written back after
   900 ms and flushed on close/pagehide. Text selections on flowable EPUB create highlights or
@@ -278,17 +279,16 @@ this list by number.
    capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
    offline only once `vendor/pdfjs/` has been cached by an online open; the worker precaches the
    foliate modules, not those 5.3 MB.
-3. Opening a book is a full download. The file route answers single ranges, but the reader
-   fetches the whole file before opening it (ADR-0014, ADR-0020).
-4. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
+3. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, checks that the position comes
-   back, and then saves a book, kills the network, boots the shell from the worker and reads the
-   saved copy. One viewport, light theme, no golden images, and the sheet at `/components` is not
-   covered at all (ADR-0030). Server-side security is covered without a browser, by `auth` tests.
-5. The login throttle is per process and in memory, and sessions do not slide: a device left open
+   back, proves a padded PDF opens by ranges and that a closed open stops asking, and then saves a
+   book, kills the network, boots the shell from the worker and reads the saved copy. One viewport,
+   light theme, no golden images, and the sheet at `/components` is not covered at all (ADR-0030).
+   Server-side security is covered without a browser, by `auth` tests.
+4. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
-6. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+5. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-7. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
-8. The library screen filters client-side over one list request; pagination is unbuilt and would
+6. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
+7. The library screen filters client-side over one list request; pagination is unbuilt and would
    be the first thing to change for a much larger library.

@@ -15,6 +15,9 @@ import { smoke } from './env'
 
 const EPUB_TITLE = 'Smoke EPUB'
 const PDF_TITLE = 'Smoke PDF'
+/** The same fixture with a comment after the header, so objects sit megabytes in. */
+const PADDED_PDF_TITLE = 'Padded PDF'
+const PADDED_PDF_PADDING = 4 * 1024 * 1024
 
 /** The toolbar readout: `12%` in a flowable book, `1 / 3` in a PDF, `—` before the first page. */
 function counter(page: Page) {
@@ -157,6 +160,89 @@ test('a PDF opens in the fixed-layout renderer and turns pages', async ({ page }
   /* a page bookmark is what a PDF gets: text highlights are EPUB-only */
   await page.getByRole('button', { name: 'Bookmark page' }).click()
   await expect(page.getByRole('button', { name: 'Remove bookmark' })).toBeVisible()
+})
+
+/**
+ * The point of the change: pdf.js asks for the windows it needs, so the first
+ * page paints with most of the file still on the server. Every byte here is
+ * observed — statuses, `Content-Range` and sizes — not inferred from timing.
+ */
+test('a PDF is opened by ranges, not by downloading it whole', async ({ page }) => {
+  await signIn(page)
+
+  const bytes = buildReadablePdf({
+    title: PADDED_PDF_TITLE,
+    pages: 3,
+    padding: PADDED_PDF_PADDING,
+  })
+  await importBook(page, 'padded-doc.pdf', bytes)
+
+  type Answer = { status: number; range: string | null; length: number }
+  const answers: Answer[] = []
+  page.on('response', (response) => {
+    if (!new URL(response.url()).pathname.endsWith('/file')) return
+    const headers = response.headers()
+    answers.push({
+      status: response.status(),
+      range: headers['content-range'] ?? null,
+      length: Number(headers['content-length'] ?? 0),
+    })
+  })
+
+  await openReader(page, PADDED_PDF_TITLE)
+  await expect(counter(page)).toHaveText('1 / 3')
+
+  /* more than one window, every answer a slice with a known total */
+  await expect.poll(() => answers.length).toBeGreaterThan(1)
+  expect(answers.every((answer) => answer.status === 206)).toBe(true)
+  expect(answers.every((answer) => answer.range?.startsWith('bytes '))).toBe(true)
+
+  const fetched = () => answers.reduce((sum, answer) => sum + answer.length, 0)
+  /* the page is up and most of the 4 MB was never asked for */
+  expect(fetched()).toBeLessThan(bytes.length / 2)
+
+  /* the next page is another window, not an excuse to fetch the rest */
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(counter(page)).toHaveText('2 / 3')
+  expect(fetched()).toBeLessThan(bytes.length)
+})
+
+/**
+ * A close during the open must stop the engine asking: the reader's
+ * `AbortController` is the only thing that cancels a range request, because
+ * foliate's transport never aborts on its own.
+ */
+test('closing a slow PDF open stops the range requests', async ({ page }) => {
+  await signIn(page)
+
+  const asked: string[] = []
+  const aborted: string[] = []
+
+  page.on('requestfailed', (request) => {
+    if (!new URL(request.url()).pathname.endsWith('/file')) return
+    aborted.push(request.failure()?.errorText ?? 'failed')
+  })
+
+  /* held open on purpose: the reader stays on the opening phase until closed */
+  await page.route('**/api/books/*/file', async (route) => {
+    asked.push(route.request().headers()['range'] ?? 'no-range')
+  })
+
+  await shelf(page, 'All books')
+    .getByRole('button', { name: `Open ${PADDED_PDF_TITLE}` })
+    .click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await expect.poll(() => asked.length).toBeGreaterThan(0)
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  const settled = asked.length
+  await page.waitForTimeout(1000)
+  expect(asked.length).toBe(settled)
+  expect(aborted.length).toBeGreaterThan(0)
+
+  await page.unroute('**/api/books/*/file')
 })
 
 test('Escape leaves the reader, an open drawer keeps it', async ({ page }) => {
