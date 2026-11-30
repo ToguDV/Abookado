@@ -996,5 +996,9 @@ importers never look inside a book. The engine does.
   failed spec skips the rest. Each spec still names the state it depends on.
 - `npm run typecheck` gains a third config (`tsconfig.e2e.json`); Playwright transpiles without
   checking types, so without it the suite would be the only untyped code in the repository.
+- **Vite is started with `--host 127.0.0.1`.** Measured on the first CI run: without it the dev
+  server binds `localhost`, which resolves to `::1` first on the runner while the health probe asks
+  `127.0.0.1`, and the whole failure surfaced as `Timed out waiting 60000ms from config.webServer`
+  with nothing else in the log. The suite names the host it probes on both sides.
 - Server-side security is not re-verified here: the `auth` suite already covers it without a
   browser, and this suite signs in like a person.

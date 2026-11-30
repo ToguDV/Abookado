@@ -52,7 +52,10 @@ export default defineConfig({
       stderr: 'pipe',
     },
     {
-      command: `npm run dev:web -- --port ${smoke.webPort} --strictPort`,
+      /* `--host 127.0.0.1` is not decoration: without it Vite binds `localhost`,
+         which resolves to `::1` first on some runners while the health probe
+         asks `127.0.0.1` — and then a 60 s timeout says only "webServer". */
+      command: `npm run dev:web -- --port ${smoke.webPort} --strictPort --host 127.0.0.1`,
       url: webOrigin,
       env: { API_URL: apiOrigin },
       reuseExistingServer: false,
