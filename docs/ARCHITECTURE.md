@@ -102,8 +102,11 @@ surface, not the publisher's details.
 ### Positions and annotations
 
 - EPUB: **CFI** (`epubcfi(/6/10!/4/2,/3:0,/3:90)`), computed with `view.getCFI(index, range)`.
-- PDF: the base page CFI (`view.getCFI(section)`), not a range CFI. PDF text highlights are
-  **not offered**; page bookmarks work.
+- PDF: **two**, on purpose. Progress and bookmarks store the base page CFI
+  (`view.getCFI(section)`); a highlight or a note stores the range CFI of the selection, with the
+  page as its index. Fixed layout answers the same `create-overlayer` / `getContents()` contract
+  as the paginator, so one painter draws both formats, and a re-rendered pdf.js page is handed a
+  fresh painter because its rebuild kills the old ranges (ADR-0034).
 - Progress is written from `relocate`, debounced 900 ms, flushed on close/pagehide, and keyed by
   book id (ADR-0022). The client's capture time orders the writes: the server stores it in
   `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023).
@@ -213,8 +216,9 @@ Rules that are not optional:
   arrows and a download link; `Escape` closes the reader unless a drawer or popover owns it.
 - **Memory** — on open the reader fetches the saved CFI and annotations, resolves the CFI
   against this book, and drops it if it no longer resolves. Relocations are written back after
-  900 ms and flushed on close/pagehide. Text selections on flowable EPUB create highlights or
-  notes; PDF and fixed-layout get page bookmarks.
+  900 ms and flushed on close/pagehide. Text selections create highlights or notes on both formats:
+  a flowable EPUB inside reflowed text, a PDF inside the page's text layer (ADR-0034). A scanned
+  page has no text to select, so it gets page bookmarks and nothing else.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
 - **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
@@ -223,8 +227,8 @@ Rules that are not optional:
   queues and flushes on `online`; the shelf filter `Offline` lists what is on the device
   (ADR-0031).
 
-Not implemented yet, on purpose: sync conflicts between two offline readers, annotations created
-offline, and PDF text highlights.
+Not implemented yet, on purpose: sync conflicts between two offline readers and annotations created
+offline.
 
 ## Data model
 
@@ -273,22 +277,22 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. PDF text highlights (page-level vs range-level) — not offered; page bookmarks are.
-2. Offline is per book and one-directional: positions queue, annotations do not (they need a
+1. Offline is per book and one-directional: positions queue, annotations do not (they need a
    server id), and two devices reading the same book offline still lose one side — the
    capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
    offline only once `vendor/pdfjs/` has been cached by an online open; the worker precaches the
    foliate modules, not those 5.3 MB.
-3. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
-   generated EPUB and PDF, turns pages, follows the TOC, bookmarks, checks that the position comes
+2. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
+   generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
+   PDF text layer and proves it survives a reload and a zoom, checks that the position comes
    back, proves a padded PDF opens by ranges and that a closed open stops asking, and then saves a
    book, kills the network, boots the shell from the worker and reads the saved copy. One viewport,
    light theme, no golden images, and the sheet at `/components` is not covered at all (ADR-0030).
    Server-side security is covered without a browser, by `auth` tests.
-4. The login throttle is per process and in memory, and sessions do not slide: a device left open
+3. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
-5. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+4. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-6. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
-7. The library screen filters client-side over one list request; pagination is unbuilt and would
+5. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
+6. The library screen filters client-side over one list request; pagination is unbuilt and would
    be the first thing to change for a much larger library.

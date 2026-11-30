@@ -507,8 +507,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
           const section = detail.section?.current ?? 0
 
-          /* PDF and fixed-layout positions are page indices; a range CFI in a
-           * canvas text layer is not verified (see ADR-0022). */
+          /* PDF and fixed-layout positions are page indices: progress and the
+           * bookmark keep the base page CFI, while a highlight or a note keeps
+           * the range it was selected from (ADR-0034). */
           const cfi = fixedRef.current ? mounted.getCFI(section) : detail.cfi
           visibleRangeRef.current = detail.range ?? null
 
@@ -545,7 +546,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           })
 
           doc.addEventListener('mouseup', () => {
-            if (fixedRef.current) return
             /* the selection is final after the mouseup has bubbled */
             window.setTimeout(() => {
               const selected = doc.getSelection()
@@ -1215,11 +1215,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       >
         <AnnotationsPanel
           title="In this book"
-          emptyDescription={
-            fixedLayout
-              ? 'Bookmark a page from the toolbar. Text highlights are available in EPUB.'
-              : undefined
-          }
           annotations={panelAnnotations}
           onJump={(annotation) => {
             const target = panelById.get(annotation.id)

@@ -7,10 +7,12 @@ import { smoke } from './env'
  * to spec. Everything here was verified by hand once — the point of the file is
  * that nobody has to verify it by hand again.
  *
- * It cannot look inside the reader: `foliate-view` attaches a closed shadow
- * root. What it can see is what a person sees — the toolbar readout, the text
- * the engine laid out in its content frame, the shelf after the fact — and that
- * turns out to be enough to tell "the book opened" from "the spinner stopped".
+ * It cannot look inside the reader's own chrome: `foliate-view` attaches a
+ * closed shadow root. What it can see is what a person sees — the toolbar
+ * readout, the text the engine laid out in its content frame, the page's own
+ * document (a `blob:` iframe, which is where a PDF's text layer and highlight
+ * painter live), the shelf after the fact — and that turns out to be enough to
+ * tell "the book opened" from "the spinner stopped".
  */
 
 const EPUB_TITLE = 'Smoke EPUB'
@@ -34,6 +36,49 @@ async function readerText(page: Page) {
     frames.map((frame) => frame.locator('body').innerText().catch(() => '')),
   )
   return texts.join('\n')
+}
+
+/**
+ * The frame of the page on screen. A PDF page is an iframe pdf.js fills with a
+ * blob document: the canvas, the text layer and the highlight painter are all
+ * inside it.
+ */
+function pageFrame(page: Page) {
+  const frame = page.frames().find((candidate) => candidate.url().startsWith('blob:'))
+  if (!frame) throw new Error('the reader has no page frame yet')
+  return frame
+}
+
+/** The rects the reader painted into the page: zero means nothing was drawn. */
+function paintedRects(page: Page) {
+  return pageFrame(page).evaluate(() => document.querySelectorAll('body > svg rect').length)
+}
+
+/**
+ * A selection over the first runs of a PDF's text layer, left the way a person
+ * leaves one: a DOM range plus the `mouseup` the reader listens for. Dragging
+ * with the mouse across pdf.js spans is not reproducible enough for a smoke
+ * test; the reader's contract is the range and the event, not the gesture.
+ */
+async function selectPageText(page: Page) {
+  await expect
+    .poll(() => pageFrame(page).locator('.textLayer span').count())
+    .toBeGreaterThan(3)
+
+  await pageFrame(page).evaluate(() => {
+    const spans = [...document.querySelectorAll('.textLayer span')].filter(
+      (span) => span.firstChild && span.textContent,
+    )
+    const range = document.createRange()
+    range.setStart(spans[0].firstChild!, 0)
+    const last = spans[Math.min(2, spans.length - 1)]
+    range.setEnd(last.firstChild!, last.textContent!.length)
+
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
 }
 
 async function signIn(page: Page) {
@@ -146,7 +191,9 @@ test('an EPUB is imported, read and remembered', async ({ page }) => {
   await expect.poll(() => readerText(page)).toContain('Chapter 3')
 })
 
-test('a PDF opens in the fixed-layout renderer and turns pages', async ({ page }) => {
+test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highlight', async ({
+  page,
+}) => {
   await signIn(page)
 
   await importBook(page, 'smoke-doc.pdf', buildReadablePdf({ title: PDF_TITLE, pages: 3 }))
@@ -157,9 +204,57 @@ test('a PDF opens in the fixed-layout renderer and turns pages', async ({ page }
   await page.getByRole('button', { name: 'Next page' }).click()
   await expect(counter(page)).toHaveText('2 / 3')
 
-  /* a page bookmark is what a PDF gets: text highlights are EPUB-only */
+  /* a page bookmark still works: the base page CFI is what "go to" needs */
   await page.getByRole('button', { name: 'Bookmark page' }).click()
   await expect(page.getByRole('button', { name: 'Remove bookmark' })).toBeVisible()
+
+  /* the PDF text layer is selectable, and the palette offers a highlight */
+  await selectPageText(page)
+  const palette = page.getByRole('toolbar', { name: 'Add annotation' })
+  await expect(palette).toBeVisible()
+  await palette.getByRole('button', { name: 'moss highlight' }).click()
+
+  /* painted inside the page, not merely stored: the painter is the SVG the
+     reader attached to the page document, and it is empty until a draw lands */
+  await expect.poll(() => paintedRects(page)).toBeGreaterThan(0)
+
+  /* the position and the annotation both come back from the server */
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await page.reload()
+  await openReader(page, PDF_TITLE)
+  await expect(counter(page)).toHaveText('2 / 3')
+  await expect.poll(() => paintedRects(page)).toBeGreaterThan(0)
+
+  /* A zoom re-renders the page and rebuilds its text layer, so the ranges the
+     painter held are dead: the reader must hand out a new painter and redraw.
+     Marking the old one is the only way to tell "repainted" from "left alone". */
+  await pageFrame(page).evaluate(() => {
+    document.querySelector('body > svg')?.setAttribute('data-before-zoom', '')
+  })
+  await page.getByRole('button', { name: 'Larger page' }).click()
+  await expect
+    .poll(() =>
+      pageFrame(page).evaluate(
+        () => document.querySelectorAll('body > svg[data-before-zoom]').length,
+      ),
+    )
+    .toBe(0)
+  await expect.poll(() => paintedRects(page)).toBeGreaterThan(0)
+
+  /* the drawer lists it, and deleting it cleans up both sides */
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const drawer = page.getByRole('dialog', { name: 'Annotations' })
+  const card = drawer.getByRole('article').filter({ hasText: 'Highlight' })
+  await expect(card).toBeVisible()
+  await card.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect(card).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close panel' }).click()
+  await expect.poll(() => paintedRects(page)).toBe(0)
 })
 
 /**

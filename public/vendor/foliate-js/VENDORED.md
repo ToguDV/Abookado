@@ -15,6 +15,14 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
    is commented inline.
 2. `vendor/pdfjs/*.map` is not copied. The source maps are 7.3 MB of dead weight and the
    old Vite glob tried to import them as modules.
+3. `fixed-layout.js` gives each page document the painter `view.js` draws through: it dispatches
+   `create-overlayer`, `attach` puts the SVG over the page, `getContents()` answers
+   `{ index, overlayer, doc }`, and a page re-rendered by its handler (pdf.js) gets a **new**
+   painter instead of a `redraw()` over ranges its rebuild killed. Without it a fixed-layout page
+   has nowhere to paint an annotation, and nothing throws — the draw is simply skipped (ADR-0034).
+4. `pdf.js` clears the page's `.textLayer` before rebuilding it. This handler used to append a
+   second copy on every zoom; the old spans stayed in the document at the old scale, so a CFI
+   built against them pointed at text that was no longer where it was drawn (ADR-0034).
 
 ## Offline precache
 
@@ -25,5 +33,5 @@ under `vendor/pdfjs/` is deliberately not precached; it caches itself the first 
 opened (ADR-0031).
 
 Do not edit the other vendored files. Update by copying the same set from the new commit,
-re-applying the `pdf.js` patch, deleting the maps, updating the `ENGINE` list in `public/sw.js`,
+re-applying patches 1, 3 and 4, deleting the maps, updating the `ENGINE` list in `public/sw.js`,
 and recording the new SHA here and in ADR-0021.

@@ -12,41 +12,25 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 1 | Text highlights on PDF | medium | the reader promises it and then offers bookmarks |
-| 2 | The smoke suite covers the sheet | small | the visual contract has no net |
-| 3 | `vendor/pdfjs` in the worker precache | small | a saved PDF does not open offline |
-| 4 | Annotations created offline | large | positions queue, highlights vanish |
-| 5 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
-| 6 | PDF metadata inside object streams | medium | a real title is reported as missing |
-| 7 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 8 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 9 | Two devices offline on the same book | large | needs a design, not a patch |
+| 1 | The smoke suite covers the sheet | small | the visual contract has no net |
+| 2 | `vendor/pdfjs` in the worker precache | small | a saved PDF does not open offline |
+| 3 | Annotations created offline | large | positions queue, highlights vanish |
+| 4 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
+| 5 | PDF metadata inside object streams | medium | a real title is reported as missing |
+| 6 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
+| 7 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
+| 8 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
 ---
 
-## 1. Text highlights on PDF
+## 1. The smoke suite covers the sheet
 
-**Why first.** The reader is sold as one surface for EPUB and PDF, and the one thing PDF cannot do is
-the thing readers do most. `overlayer.js` already draws every kind (ADR-0024); what is missing is a
-range CFI from the PDF text layer and a decision about rects that cross a page boundary.
-
-**Scope.** Selection on the PDF text layer produces `{ cfi, excerpt }` with the same shape `annot`
-already stores; `ReaderScreen` offers *highlight* and *note* where it currently offers a bookmark
-(`bookmarkOnCurrentPage` is the gate). Storage and routes need nothing new. The open question is
-identity: a range CFI inside a fixed-layout page is positional, and re-opening at a different zoom
-must not lose the paint.
-
-**Done when** a highlight drawn on a fixture PDF survives close, reload and a zoom change, appears
-in `AnnotationsPanel`, deletes cleanly, and ADR-0024 is amended rather than contradicted.
-
-## 2. The smoke suite covers the sheet
-
-**Why here.** Cheap, and it should land before more of `src/` moves. `e2e/app.spec.ts` is seven tests
+**Why first.** Cheap, and it should land before more of `src/` moves. `e2e/app.spec.ts` is seven tests
 against `/` only: one viewport, light theme, no golden images, and `/components` is not visited at
-all (ADR-0030, gap 3). Every future visual change is currently reviewed by eye alone.
+all (ADR-0030, gap 2). Every future visual change is currently reviewed by eye alone.
 
 **Scope.** A second spec that opens `/components`, asserts every section in `App.tsx`'s `sections`
 array renders its specimens, walks one overlay with the keyboard (`Esc`, focus restore, trap), and
@@ -56,11 +40,11 @@ suite is stable, not before.
 **Done when** CI runs it as part of `smoke`, a specimen that stops rendering fails the run, and the
 check is required on `main`.
 
-## 3. `vendor/pdfjs` in the worker precache
+## 2. `vendor/pdfjs` in the worker precache
 
 **Why here.** Small, and it is the tail of the offline story that already shipped. `public/sw.js`
 precaches a hard-coded list of the foliate modules; the 5.3 MB `vendor/pdfjs/` is not on it, so a
-PDF saved for offline opens only if it was read online first (ADR-0031, gap 2).
+PDF saved for offline opens only if it was read online first (ADR-0031, gap 1).
 
 **Scope.** Extend the precache list, or fetch the pdf.js modules at save time and keep them in the
 same cache. `/api/*` stays uncached — that is not negotiable. Budget matters: 5.3 MB on a 2 GB box
@@ -69,7 +53,7 @@ is a cache decision, not a bandwidth one, and the install should not block on it
 **Done when** a fresh install, with the network killed before any online open, reads a saved PDF
 from the worker cache — which is what the existing offline test already sets up.
 
-## 4. Annotations created offline
+## 3. Annotations created offline
 
 **Why later.** It needs an identity change, not a queue. `annot.id` is server-side, so a highlight
 made offline has nothing to dedupe on when the queue flushes; positions got away with it because
@@ -84,11 +68,11 @@ server yet without pretending it is.
 duplicated flush does not create a second row, and a failed flush keeps the annotation in the queue
 with a visible state.
 
-## 5. Genres: write them, edit them, filter by them
+## 4. Genres: write them, edit them, filter by them
 
 **Why later.** The column is already reserved and empty. `tag.kind` accepts `genre`, the import
 writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI edits either
-(gap 6). So a shelf can filter by subject but not by the thing a reader actually browses by.
+(gap 5). So a shelf can filter by subject but not by the thing a reader actually browses by.
 
 **Scope.** A genre list in the import mapper (small, closed set, not free text), an edit surface in
 `EditBookDialog` reusing the existing tag input, and a filter chip in the library bar. Keep
@@ -97,10 +81,10 @@ writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI 
 **Done when** a genre set by hand survives reload, a book imported with a recognisable subject gets
 one, and the filter narrows the shelf.
 
-## 6. PDF metadata inside object streams
+## 5. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
-file name, `needsReview` turns on (gap 5, `server/import/pdf.ts`). Annoying, never destructive.
+file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
 
 **Scope.** Decode `ObjStm` and re-run the `/Info` lookup, or read XMP first and treat `/Info` as the
 fallback. Keep the current behaviour as the fallback path: a file that still yields nothing must
@@ -109,10 +93,10 @@ import, not throw.
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
 
-## 7. The library pages, instead of one list
+## 6. The library pages, instead of one list
 
 **Why later.** One request and client-side filtering is correct at today's ten books and wrong at
-two thousand (gap 7). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
+two thousand (gap 6). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
 is that decision, and it needs a number to justify it, not a hunch.
 
 **Scope.** `GET /api/books` takes `q`, `format` and a cursor; the shelf renders a page and appends.
@@ -123,10 +107,10 @@ reach is enough.
 **Done when** the first request for a large library returns a bounded page, search hits the server,
 and the shelf shows the same result set the client filter used to.
 
-## 8. Sessions that slide, a throttle that survives a restart
+## 7. Sessions that slide, a throttle that survives a restart
 
 **Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
-(gap 4) and an in-memory throttle that resets on restart, which relaxes the limit rather than
+(gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
 locking anyone out — the safer failure, on purpose (ADR-0017).
 
 **Scope.** Sliding TTL with a write budget (renew at most once a day, so a read stays a read), and a
@@ -136,7 +120,7 @@ writes on every request: the design goal was one indexed read per protected requ
 **Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
 mid-throttle keeps answering `429` with `Retry-After`.
 
-## 9. Two devices offline on the same book
+## 8. Two devices offline on the same book
 
 **Why last.** It is the one item that cannot be patched into the current model. The capture-time
 guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time
