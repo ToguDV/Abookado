@@ -948,6 +948,14 @@ test('deleting the last book of a genre takes its chip with it', async ({ page }
     buildReadableEpub({ title, subjects: ['Poetry'] }),
   )
 
+  /* The chip drawn right after an import comes from the loaded book, and the
+     import only calls `add()`: the server's facet is still empty, so the chip
+     would vanish with the book whether the facet is trimmed or not, and the
+     test would pass with the fix removed. A reload asks the server for the
+     genre row, so Poetry is in the facet — the one set the trim can empty. */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
   const genres = page.getByRole('group', { name: 'Filter by genre' })
   const poetry = genres.getByRole('button', { name: 'Poetry' })
   await expect(poetry).toBeVisible()

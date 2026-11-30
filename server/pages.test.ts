@@ -300,31 +300,44 @@ test('format, genre and needsReview narrow the same query the count reports', as
 test('the rail is the same query sorted by the progress clock', async () => {
   const { app, db, cookie } = setup()
 
-  const first = seed(db, { title: 'Reading A', fraction: 0.2, readAt: Date.UTC(2025, 1, 1) })
-  const second = seed(db, { title: 'Reading B', fraction: 0.5, readAt: Date.UTC(2025, 1, 3) })
-  seed(db, { title: 'Finished', fraction: 1, readAt: Date.UTC(2025, 1, 4) })
+  /* Seven on the go is one more than the plank holds, so the fast path's own
+     size cannot coincide with the library's count. Two of them carry a genre
+     and the finished book carries a third: a fall-through to the full-library
+     scans would answer 7 as the total, 7 KiB as the bytes and a chip row that
+     is not empty. */
+  const onTheGo = Array.from({ length: 7 }, (_, index) =>
+    seed(db, {
+      title: `Reading ${index}`,
+      fraction: 0.1 + index * 0.1,
+      readAt: Date.UTC(2025, 1, 1) + index * 86_400_000,
+      genres: index === 0 ? ['fiction'] : index === 1 ? ['history'] : [],
+    }),
+  )
+  seed(db, { title: 'Finished', fraction: 1, readAt: Date.UTC(2025, 2, 1), genres: ['fantasy'] })
   seed(db, { title: 'Never opened' })
 
   const response = await get(app, cookie, 'sort=reading&limit=6')
   assert.equal(response.statusCode, 200)
   const page = response.json() as BookListResponse
 
+  /* the plank takes the six most recently read of the seven */
   assert.deepEqual(
     page.books.map((book) => book.title),
-    ['Reading B', 'Reading A'],
+    ['Reading 6', 'Reading 5', 'Reading 4', 'Reading 3', 'Reading 2', 'Reading 1'],
   )
-  assert.equal(page.nextCursor, null, 'the rail is fixed-size and never pages')
   assert.deepEqual(
     page.books.map((book) => book.id),
-    [second.id, first.id],
+    [...onTheGo.slice(1)].reverse().map((book) => book.id),
   )
+  assert.equal(page.nextCursor, null, 'the rail is fixed-size and never pages')
 
   /* the rail reads `books` only, so it does not pay for a full-library count or
-     the genre facet: total is the plank's own size and the facet it never draws
-     is empty, instead of the library's four genres */
-  assert.equal(page.total, page.books.length)
-  assert.equal(page.totalBytes, 2 * 1024)
-  assert.deepEqual(page.genres, [])
+     the genre facet: total is the plank's own six, the bytes are the plank's
+     sum, and the facet it never draws is empty — not the library's 7 books,
+     7 KiB and three genres */
+  assert.equal(page.total, 6, 'the total is the plank, not the seven on the go')
+  assert.equal(page.totalBytes, 6 * 1024, 'the bytes are the plank, not the seven on the go')
+  assert.deepEqual(page.genres, [], 'the rail draws no chip row and pays for none')
 })
 
 /**
