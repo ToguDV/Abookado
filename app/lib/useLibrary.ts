@@ -7,7 +7,13 @@ import {
   type Genre,
 } from '../../shared/books.ts'
 import { ApiError, libraryErrorMessage, listBooks } from './api.ts'
-import { recallCatalogue, rememberCatalogue, type SnapshotBook } from './offlineStore.ts'
+import {
+  forgetCatalogueBook,
+  mergeCatalogue,
+  recallCatalogue,
+  updateCatalogueBook,
+  type SnapshotBook,
+} from './offlineStore.ts'
 
 /** One page of the shelf: enough to fill a window without asking for the library. */
 const PAGE_SIZE = 60
@@ -44,8 +50,9 @@ function railOf(books: SnapshotBook[]): SnapshotBook[] {
  *
  * The server decides which books a page holds, so search and the chips are part
  * of the request instead of a filter over whatever happened to be loaded. The
- * snapshot is the pages this device has seen: a cold start with no network still
- * shows a shelf, and `stale` carries the timestamp of that copy (ADR-0031).
+ * snapshot is every page this device has seen, merged by book id: a cold start
+ * with no network still shows a shelf, and `stale` carries the timestamp of
+ * that copy (ADR-0031, ADR-0039).
  */
 export function useLibrary({
   query,
@@ -106,7 +113,9 @@ export function useLibrary({
       setTotalBytes(page.totalBytes)
       setFacets(page.genres)
       setCursor(page.nextCursor)
-      rememberCatalogue(page.books)
+      /* the page is one query; the copy on this device is every page it has
+         seen, so a search adds to it and a chip cannot cost the shelf */
+      mergeCatalogue([...page.books, ...reading.books])
       setStale(null)
     } catch (failure) {
       if (id !== requestId.current) return
@@ -164,10 +173,9 @@ export function useLibrary({
 
       setBooks((current) => {
         const seen = new Set((current ?? []).map((book) => book.id))
-        const next = [...(current ?? []), ...page.books.filter((book) => !seen.has(book.id))]
-        rememberCatalogue(next)
-        return next
+        return [...(current ?? []), ...page.books.filter((book) => !seen.has(book.id))]
       })
+      mergeCatalogue(page.books)
       setCursor(page.nextCursor)
       setTotal(page.total)
       setTotalBytes(page.totalBytes)
@@ -189,34 +197,33 @@ export function useLibrary({
     void load(latest.current)
   }, [load])
 
-  /** Write through to the snapshot: an edit must survive the next offline boot. */
-  const commit = useCallback((change: (current: SnapshotBook[]) => SnapshotBook[]) => {
-    setBooks((current) => {
-      const next = change(current ?? [])
-      rememberCatalogue(next)
-      return next
-    })
-  }, [])
-
+  /*
+   * An edit is written where the book sits in the snapshot: the shelf holds one
+   * page, and replacing the stored catalogue with it would keep the edit and
+   * lose the library.
+   */
   const add = useCallback(
     (book: BookSummary) => {
-      commit((current) => [book, ...current.filter((item) => item.id !== book.id)])
+      setBooks((current) => [book, ...(current ?? []).filter((item) => item.id !== book.id)])
+      updateCatalogueBook(book)
       setTotal((current) => current + 1)
       setTotalBytes((current) => current + book.size)
     },
-    [commit],
+    [],
   )
 
   const replace = useCallback(
     (book: BookSummary) => {
-      commit((current) => current.map((item) => (item.id === book.id ? book : item)))
+      setBooks((current) => (current ?? []).map((item) => (item.id === book.id ? book : item)))
+      updateCatalogueBook(book)
     },
-    [commit],
+    [],
   )
 
   const remove = useCallback(
     (id: number) => {
-      commit((current) => current.filter((item) => item.id !== id))
+      setBooks((current) => (current ?? []).filter((item) => item.id !== id))
+      forgetCatalogueBook(id)
       setRail((current) => current.filter((item) => item.id !== id))
       setTotal((current) => Math.max(0, current - 1))
       setTotalBytes((current) => {
@@ -224,7 +231,7 @@ export function useLibrary({
         return Math.max(0, current - (gone?.size ?? 0))
       })
     },
-    [books, commit],
+    [books],
   )
 
   return {

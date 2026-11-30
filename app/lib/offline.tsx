@@ -21,6 +21,7 @@ import {
   listOfflineBooks,
   queueOfflineAnnotation,
   queuedAnnotationIds,
+  updateCatalogueBook,
   warmPdfEngine,
   writeOfflineBook,
 } from './offlineStore.ts'
@@ -212,6 +213,10 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         )
 
         setSaved((current) => new Set(current).add(book.id))
+        /* the bytes are here, so the book has to be findable here: the catalogue
+           copy is what a cold offline boot draws the shelf from (ADR-0031,
+           ADR-0039) */
+        updateCatalogueBook(detail)
         /* a PDF needs pdf.js itself on the device, and the first offline open
            is the one that cannot fetch it (ADR-0036) */
         if (book.format === 'pdf') warmPdfEngine()

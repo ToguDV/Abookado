@@ -848,3 +848,47 @@ test('a shelf larger than one page shows sixty, then loads the rest on request',
   await expect(open).toHaveCount(total)
   await expect(more).toHaveCount(0)
 })
+
+/** The catalogue copy the browser keeps, in the order it wrote it. */
+async function storedCatalogue(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const raw = window.localStorage.getItem('library-catalogue')
+    if (!raw) return []
+
+    const parsed = JSON.parse(raw) as { books: { id: number }[] }
+    return parsed.books.map((book) => book.id)
+  })
+}
+
+/**
+ * The copy on this device is every page it has seen, not the page on screen.
+ * `load` used to store the answer to its own request, so one search replaced
+ * the shelf with its single hit and a cold offline boot showed that hit as "the
+ * catalogue saved on this device" — taking a book saved for offline reading
+ * with it whenever it was not among the hits (ADR-0031, ADR-0039).
+ */
+test('a search widens the stored catalogue instead of replacing it', async ({ page }) => {
+  seedFiller(70)
+  await signIn(page)
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(60)
+
+  /* page one and the reading rail are what the device has seen so far */
+  const stored = () => storedCatalogue(page).then((ids) => ids.length)
+  await expect.poll(stored).toBeGreaterThanOrEqual(60)
+  const before = await storedCatalogue(page)
+
+  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
+  await search.fill('filler 0')
+  /* a filler name repeats across seed batches: the hit is the title, not the row */
+  await expect(books.getByRole('button', { name: 'Open Shelf filler 0' }).first()).toBeVisible()
+
+  /* the hit joins the copy, and not one of the books already there is dropped */
+  await expect
+    .poll(async () => {
+      const after = await storedCatalogue(page)
+      return before.every((id) => after.includes(id)) && after.length > before.length
+    })
+    .toBe(true)
+})

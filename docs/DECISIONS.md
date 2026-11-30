@@ -1635,9 +1635,13 @@ that is the whole request budget for one shelf.
   an infinite scroll. The header counts the filtered total (`60 of 2,431 books`), not the page.
   Requests are guarded by a sequence id, so a slow answer for an abandoned search cannot overwrite
   a newer shelf; the search box is debounced 250 ms because a keystroke is not a query.
-- **The snapshot holds the pages this device has seen.** `localStorage` keeps the loaded pages; the
-  count and the facets are recomputed on the device. A cold offline boot shows a shelf, not the
-  whole library; the banner already says it is the saved copy (ADR-0031).
+- **The snapshot is every page this device has seen, merged by book id.** `localStorage` keeps the
+  union of the pages that were answered, newest first and bounded at 1000 books; a search or a chip
+  adds its hits to it and never replaces it with its own page, because the page on screen is one
+  query and the copy is the device's. An edit rewrites the one book where it sits, and a book saved
+  for offline reading is written into the copy as it is saved, so the Offline chip can always find
+  what the device holds. The count and the facets are recomputed on the device. A cold offline boot
+  shows a shelf, not the whole library; the banner already says it is the saved copy (ADR-0031).
 
 **Rejected.**
 
@@ -1684,8 +1688,12 @@ search is the one request that still costs tens of milliseconds at this size.
   the top no longer shifts a page under a reader.
 - Search is the slow request and the ADR names its ceiling: ~60 ms at 3000 books on one core. At six
   figures the next step is a stored folded column (or FTS5), not a different cursor.
-- A cold offline boot shows the pages this device had loaded, not the whole catalogue. The banner
-  says the catalogue is the saved copy, and `Load more` extends it when the network returns.
+- A cold offline boot shows the pages this device has seen, not the whole catalogue: a search adds
+  its hits to the copy rather than replacing it, so the shelf survives a query. The banner says the
+  catalogue is the saved copy, and `Load more` extends it when the network returns. Past 1000 books
+  the copy keeps the newest, which is why a book saved for offline reading is written into it as it
+  is saved.
 - `server/pages.test.ts` walks 130 books through the cursor and asserts every book exactly once in
   `(added_at, id)` order; `e2e/app.spec.ts` seeds a shelf past one page, proves the first request
-  is 60, searches for a book that was never loaded, and presses `Load more` with the keyboard.
+  is 60, searches for a book that was never loaded, presses `Load more` with the keyboard, and
+  proves the search left the stored catalogue larger than it found it.
