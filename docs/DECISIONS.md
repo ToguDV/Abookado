@@ -1639,9 +1639,15 @@ its own and a delete has to leave a record instead of erasing the only one.
 - **The delete's capture travels as a query parameter.** `DELETE /api/books/:id/annotations/:id?deletedAt=<ms>`,
   clamped by the same 24 h skew as a position and a create. It is a parameter of the request, not a
   document, so it does not get a body on a method that has no use for one.
-- **A delete stamps `max(Date.now(), createdAt + 1)`.** A device whose clock stepped back between
-  making a highlight and deleting it must still have its delete beat the create it is undoing; this
-  is the strictly-increasing rule ADR-0023 already uses, applied to the pair the delete resolves.
+- **A delete stamps `max(Date.now(), createdAt + 1)`, and the repository enforces the floor.** A
+  device whose clock stepped back between making a highlight and deleting it must still have its
+  delete beat the create it is undoing; this is the strictly-increasing rule ADR-0023 already uses,
+  applied to the pair the delete resolves. The client stamps it, but the ordering is not the
+  client's to keep: a row may be dated ahead of the server clock (a create up to the 24 h skew), and
+  `?deletedAt=` lets any capture in, so `deleteAnnotation` floors the stamp at the stored
+  `created_at + 1`. Without that floor a delete captured "now" on a future-dated row stores
+  `deleted_at < created_at`, and the create gate revives the annotation on the next replay — the very
+  failure this ADR exists to close.
 - **Deletes queue on the device.** `library-pending-annotation-deletes` holds `{ bookId, id,
   deletedAt }`, flushed after the creates — a create then a delete of one id therefore ends absent
   in either order — and retried on `online` and the 30 s timer beside the create queue. The reader

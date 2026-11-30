@@ -289,10 +289,16 @@ test('a delete is a tombstone: unreadable, un-patchable and taken with the book'
   /* the neighbour book keeps its own row: a delete is scoped by book */
   assert.equal((await listed(app, cookieB, other.id)).length, 1)
 
-  const tombstone = db
-    .prepare('select deleted_at from annot where id = ? and book_id = ?')
-    .get(id, book.id) as { deleted_at: number | null } | undefined
-  assert.equal(tombstone?.deleted_at, base, 'the row stays, stamped with the capture of the delete')
+  const row = db
+    .prepare('select created_at, deleted_at from annot where id = ? and book_id = ?')
+    .get(id, book.id) as { created_at: number; deleted_at: number | null } | undefined
+  assert.ok(row, 'the row stays')
+  /* the stamp is floored at created_at + 1, not pinned to the capture: a
+   * tombstone that predates its row would be revived by the row's own create */
+  assert.ok(
+    (row?.deleted_at ?? 0) > (row?.created_at ?? 0),
+    'the tombstone postdates the row it hides',
+  )
 
   /* deleting the book takes the tombstones with it: the cascade still holds */
   const removedBook = await app.inject({
@@ -305,6 +311,38 @@ test('a delete is a tombstone: unreadable, un-patchable and taken with the book'
     count: number
   }
   assert.equal(left.count, 0)
+
+  await app.close()
+})
+
+test('a delete captured before the row was created still beats the create', async () => {
+  const { app, db, cookieA, cookieB } = setup()
+  const book = await addBook(app, cookieA, 'Skew Book')
+  const base = Date.now() - 60_000
+  const id = randomUUID()
+  /* A's clock is an hour ahead, so the row is dated after the delete B captured */
+  const createdAt = base + 3_600_000
+  const queued = { id, kind: 'highlight' as const, cfi: cfiOne, createdAt }
+
+  assert.equal((await post(app, cookieA, book.id, queued)).statusCode, 201)
+  assert.equal((await remove(app, cookieB, book.id, id, base)).statusCode, 204)
+
+  const row = db
+    .prepare('select created_at, deleted_at from annot where id = ? and book_id = ?')
+    .get(id, book.id) as { created_at: number; deleted_at: number } | undefined
+  assert.equal(row?.created_at, createdAt)
+  assert.equal(
+    row?.deleted_at,
+    createdAt + 1,
+    'the tombstone is clamped above the row, whatever the delete was captured at',
+  )
+
+  /* A replays the queue: the id must stay gone, on both devices */
+  const replay = await post(app, cookieA, book.id, queued)
+  assert.equal(replay.statusCode, 409)
+  assert.deepEqual(replay.json(), { error: 'deleted' })
+  assert.deepEqual(await listed(app, cookieA, book.id), [])
+  assert.deepEqual(await listed(app, cookieB, book.id), [])
 
   await app.close()
 })

@@ -282,6 +282,11 @@ export type DeletedAnnotation = {
  * device would insert it again and the annotation the owner deleted would come
  * back. `deletedAt` is the client's capture of the delete, clamped like every
  * other capture time, and a replay only ever moves the tombstone forward.
+ *
+ * The stamp is also floored at `created_at + 1`, because the ordering is the
+ * repository's to own: a row can be dated in the future (a create with a clock
+ * ahead, up to the skew), so a delete captured "now" would otherwise store
+ * `deleted_at < created_at` and the create gate would revive it on replay.
  */
 export function deleteAnnotation(
   db: Db,
@@ -293,7 +298,9 @@ export function deleteAnnotation(
   const row = readAnnotation(db, bookId, id)
   if (!row) return null
 
-  const at = captureTime(deletedAt, now) ?? now
+  /* a tombstone always postdates the row it hides (ADR-0040): only that
+   * guarantees the create gate refuses a replay of the row's own create */
+  const at = Math.max(captureTime(deletedAt, now) ?? now, row.created_at + 1)
 
   if (row.deleted_at !== null) {
     /* the same delete sent twice: a newer capture extends the veto, an older
