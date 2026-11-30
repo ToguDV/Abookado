@@ -149,7 +149,8 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
   the password deletes every session (ADR-0017, narrowed by ADR-0041).
 - **Cookie:** `HttpOnly`, `SameSite=Lax`, `Secure` when `COOKIE_SECURE`/production, `Path=/`.
 - **Login throttle:** 10 failures per IP per 15 minutes, `429` afterwards, counted in the
-  `login_failure` table so ten failures survive a restart; expired rows are pruned on each failure.
+  `login_failure` table so ten failures survive a restart; expired rows are swept on the next
+  attempt and the table is capped, so a distributed burst cannot grow it without bound.
 - **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.

@@ -9,6 +9,7 @@ import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
 import { upsertOwner } from './auth/service.ts'
 import { hashToken } from './auth/session-store.ts'
+import { LoginThrottle } from './auth/throttle.ts'
 
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
@@ -66,6 +67,15 @@ function me(app: FastifyInstance, cookie?: string) {
     method: 'GET',
     url: '/api/auth/me',
     headers: cookie ? { cookie } : {},
+  })
+}
+
+function loginFrom(app: FastifyInstance, remoteAddress: string, password = PASSWORD) {
+  return app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    payload: { username: USERNAME, password },
+    remoteAddress,
   })
 }
 
@@ -392,22 +402,14 @@ test('an expired failure row is pruned instead of kept forever', async () => {
   const clock = { now: Date.UTC(2026, 5, 1) }
   const { app, db } = setup({ loginMaxFailures: 3, loginWindowMs: 15 * 60_000 }, clock)
 
-  const failFrom = (remoteAddress: string) =>
-    app.inject({
-      method: 'POST',
-      url: '/api/auth/login',
-      payload: { username: USERNAME, password: 'wrong' },
-      remoteAddress,
-    })
-
-  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
-  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
-  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
+  assert.equal((await loginFrom(app, '10.0.0.1', 'wrong')).statusCode, 401)
+  assert.equal((await loginFrom(app, '10.0.0.1', 'wrong')).statusCode, 401)
+  assert.equal((await loginFrom(app, '10.0.0.1', 'wrong')).statusCode, 401)
 
   clock.now += 16 * 60_000
 
   /* a new failure prunes the window that has already closed */
-  assert.equal((await failFrom('10.0.0.2')).statusCode, 401)
+  assert.equal((await loginFrom(app, '10.0.0.2', 'wrong')).statusCode, 401)
 
   const keys = (db.prepare('select key from login_failure order by key').all() as { key: string }[]).map(
     (row) => row.key,
@@ -415,4 +417,62 @@ test('an expired failure row is pruned instead of kept forever', async () => {
   assert.deepEqual(keys, ['10.0.0.2'])
 
   await app.close()
+})
+
+/** Every key the failure table holds, ordered, so a sweep is visible. */
+function failureKeys(db: Db) {
+  return (db.prepare('select key from login_failure order by key').all() as { key: string }[]).map(
+    (row) => row.key,
+  )
+}
+
+test('a window that closes while nobody is guessing goes on the next attempt', async () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const { app, db } = setup({ loginMaxFailures: 3, loginWindowMs: 15 * 60_000 }, clock)
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal((await loginFrom(app, '10.0.0.1', 'wrong')).statusCode, 401)
+  }
+  assert.deepEqual(failureKeys(db), ['10.0.0.1'])
+
+  /* the window closes with nobody guessing; the row must not wait for the
+   * next failure, so the owner's own sign-in from another address sweeps it */
+  clock.now += 16 * 60_000
+  assert.equal((await loginFrom(app, '10.0.0.9')).statusCode, 200)
+  assert.deepEqual(failureKeys(db), [])
+
+  await app.close()
+})
+
+/**
+ * The cap is proved on the class, not through the route: a login attempt costs
+ * one scrypt verification, so a distributed burst of a thousand addresses over
+ * HTTP is a slow test of the same two statements.
+ */
+test('a distributed burst stays under the row cap, dropping the soonest to expire', () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const db = openDatabase(':memory:')
+  const throttle = new LoginThrottle(db, {
+    limit: 3,
+    windowMs: 15 * 60_000,
+    now: () => clock.now,
+    maxRows: 20,
+  })
+
+  /* the route's order: retryAfter (the read path, where the sweep lives) then fail */
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    clock.now += 1000
+    const key = `10.0.0.${attempt}`
+    assert.equal(throttle.retryAfter(key), 0)
+    throttle.fail(key)
+  }
+
+  const keys = failureKeys(db)
+  /* the sweep rides the read path, so one cap's worth of writes can land
+   * before it fires: the bound is twice the cap, never the attack's size */
+  assert.ok(keys.length <= 40, `the table holds ${keys.length} rows, over twice the cap`)
+  assert.ok(keys.includes('10.0.0.49'), 'the newest failure is kept')
+  assert.ok(!keys.includes('10.0.0.0'), 'the soonest to expire is the one dropped')
+
+  db.close()
 })
