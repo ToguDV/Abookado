@@ -14,8 +14,7 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | --- | --- | --- | --- |
 | 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
 | 2 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 3 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 4 | Two devices offline on the same book | large | needs a design, not a patch |
+| 3 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
@@ -25,7 +24,7 @@ specimen or two, **large** is an ADR before a line of code.
 ## 1. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
-file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
+file name, `needsReview` turns on (gap 3, `server/import/pdf.ts`). Annoying, never destructive.
 
 **Scope.** Decode `ObjStm` and re-run the `/Info` lookup, or read XMP first and treat `/Info` as the
 fallback. Keep the current behaviour as the fallback path: a file that still yields nothing must
@@ -37,7 +36,7 @@ the uncompressed fixture is unchanged.
 ## 2. The library pages, instead of one list
 
 **Why later.** One request and client-side filtering is correct at today's ten books and wrong at
-two thousand (gap 5). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
+two thousand (gap 4). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
 is that decision, and it needs a number to justify it, not a hunch.
 
 **Scope.** `GET /api/books` takes `q`, `format` and a cursor; the shelf renders a page and appends.
@@ -48,20 +47,7 @@ reach is enough.
 **Done when** the first request for a large library returns a bounded page, search hits the server,
 and the shelf shows the same result set the client filter used to.
 
-## 3. Sessions that slide, a throttle that survives a restart
-
-**Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
-(gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
-locking anyone out — the safer failure, on purpose (ADR-0017).
-
-**Scope.** Sliding TTL with a write budget (renew at most once a day, so a read stays a read), and a
-`throttle` row or table so ten failures per IP survive a restart. Do not add a sliding renewal that
-writes on every request: the design goal was one indexed read per protected request.
-
-**Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
-mid-throttle keeps answering `429` with `Retry-After`.
-
-## 4. Two devices offline on the same book
+## 3. Two devices offline on the same book
 
 **Why last.** It is the one item that cannot be patched into the current model. The capture-time
 guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time

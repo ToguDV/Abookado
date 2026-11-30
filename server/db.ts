@@ -145,6 +145,22 @@ export const MIGRATIONS = [
 
   create index annot_book on annot(book_id, created_at desc);
   `,
+  /* 7 — a session slides with a write budget, and a login failure survives a
+   * restart (ADR-0041). `renewed_at` is the last time the expiry moved; NULL
+   * means "never renewed" and `created_at` is the budget's start. The throttle
+   * table replaces the in-memory Map: one row per client address, pruned by
+   * `reset_at`. */
+  `
+  alter table session add column renewed_at integer;
+
+  create table login_failure (
+    key      text    primary key,
+    count    integer not null check (count > 0),
+    reset_at integer not null
+  );
+
+  create index login_failure_reset on login_failure(reset_at);
+  `,
 ]
 
 export function openDatabase(path: string): Db {

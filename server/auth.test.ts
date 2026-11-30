@@ -18,7 +18,7 @@ after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
 })
 
-function setup(overrides: Partial<Config> = {}) {
+function setup(overrides: Partial<Config> = {}, clock?: { now: number }) {
   const dir = mkdtempSync(join(tmpdir(), 'library-auth-'))
   dirs.push(dir)
   const db = openDatabase(':memory:')
@@ -32,8 +32,16 @@ function setup(overrides: Partial<Config> = {}) {
     ...overrides,
   })
   upsertOwner(db, USERNAME, PASSWORD)
-  const app = buildApp({ db, config })
+  const app = buildApp({ db, config, now: clock ? () => clock.now : undefined })
   return { app, db, config }
+}
+
+/** A real database file, so two boots can read the same rows. */
+function openFileDatabase(dir: string) {
+  const databasePath = join(dir, 'library.db')
+  const db = openDatabase(databasePath)
+  upsertOwner(db, USERNAME, PASSWORD)
+  return { db, databasePath }
 }
 
 function cookieOf(response: { headers: Record<string, unknown> }, name = 'library_session') {
@@ -238,5 +246,173 @@ test('auth responses are not cacheable', async () => {
   const response = await login(app)
   assert.equal(response.headers['cache-control'], 'no-store')
   assert.equal(response.headers['x-content-type-options'], 'nosniff')
+  await app.close()
+})
+
+/* ------------------------------------------------- sliding sessions ---- */
+
+const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
+
+/** The shipped shape: seven days of life, one renewal per day at most. */
+function sliding(clock: { now: number }) {
+  return setup({ sessionTtlMs: 7 * DAY, sessionRenewMs: DAY }, clock)
+}
+
+function sessionRow(db: Db, cookie: string) {
+  return db
+    .prepare('select expires_at, renewed_at from session where token_hash = ?')
+    .get(hashToken(cookie.slice('library_session='.length))) as
+    | { expires_at: number; renewed_at: number | null }
+    | undefined
+}
+
+test('a session used inside the renewal budget outlives its seven days', async () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const { app, db } = sliding(clock)
+
+  const activeCookie = cookieOf(await login(app))
+  const idleCookie = cookieOf(await login(app))
+  assert.equal(sessionRow(db, activeCookie)?.expires_at, clock.now + 7 * DAY)
+
+  /* day two: a request renews the row and re-sends the cookie it belongs to */
+  clock.now += 2 * DAY
+  const renewed = await me(app, activeCookie)
+  assert.equal(renewed.statusCode, 200)
+  assert.equal(cookieOf(renewed), activeCookie, 'the renewal re-sends the same token')
+  assert.match(renewed.headers['set-cookie'] as string, /Max-Age=604800/)
+  assert.match(renewed.headers['set-cookie'] as string, /HttpOnly/)
+  assert.equal(sessionRow(db, activeCookie)?.expires_at, clock.now + 7 * DAY)
+  assert.equal(sessionRow(db, activeCookie)?.renewed_at, clock.now)
+
+  /* day eight is past the original seven-day expiry, and the used session is
+   * still signed in; the one nobody touched is gone */
+  clock.now += 6 * DAY
+  const stillHere = await me(app, activeCookie)
+  assert.equal(stillHere.statusCode, 200)
+  assert.equal(stillHere.json().user.username, USERNAME)
+  assert.ok(stillHere.json().expiresAt > clock.now)
+
+  assert.equal((await me(app, idleCookie)).statusCode, 401)
+  assert.equal(sessionRow(db, idleCookie), undefined, 'the idle row was removed')
+
+  await app.close()
+})
+
+test('a renewal happens at most once a day, on any protected route', async () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const { app, db } = sliding(clock)
+  const cookie = cookieOf(await login(app))
+
+  /* two days idle: the first request that comes back renews */
+  clock.now += 2 * DAY
+  const first = await app.inject({ method: 'GET', url: '/api/books', headers: { cookie } })
+  assert.equal(first.statusCode, 200)
+  assert.match(first.headers['set-cookie'] as string, /Max-Age=604800/)
+
+  const renewedAt = clock.now
+  const expiresAt = clock.now + 7 * DAY
+
+  /* an hour later, still the same day's budget: a read, no write, no cookie */
+  clock.now += HOUR
+  const second = await me(app, cookie)
+  assert.equal(second.statusCode, 200)
+  assert.equal(second.headers['set-cookie'], undefined, 'no renewal inside the budget')
+  assert.deepEqual(sessionRow(db, cookie), { expires_at: expiresAt, renewed_at: renewedAt })
+
+  const third = await app.inject({ method: 'GET', url: '/api/books', headers: { cookie } })
+  assert.equal(third.statusCode, 200)
+  assert.equal(third.headers['set-cookie'], undefined)
+
+  /* the next day the budget is back */
+  clock.now += DAY
+  const fourth = await me(app, cookie)
+  assert.equal(fourth.statusCode, 200)
+  assert.match(fourth.headers['set-cookie'] as string, /Max-Age=604800/)
+  assert.equal(sessionRow(db, cookie)?.renewed_at, clock.now)
+
+  await app.close()
+})
+
+/* -------------------------------------------- throttle across a boot ---- */
+
+test('ten failures per address survive a restart and keep answering 429', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-auth-'))
+  dirs.push(dir)
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const config = loadConfig({
+    databasePath: join(dir, 'library.db'),
+    dataDir: dir,
+    cookieSecure: false,
+    sessionTtlMs: 7 * DAY,
+    sessionRenewMs: DAY,
+    loginMaxFailures: 3,
+    loginWindowMs: 15 * 60_000,
+  })
+
+  const before = openFileDatabase(dir)
+  const first = buildApp({ db: before.db, config, now: () => clock.now })
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal((await login(first, 'wrong')).statusCode, 401)
+  }
+  const blocked = await login(first, 'wrong')
+  assert.equal(blocked.statusCode, 429)
+  assert.ok(Number(blocked.headers['retry-after']) > 0)
+
+  /* a restart: nothing in memory, the same database file */
+  await first.close()
+  before.db.close()
+
+  const restarted = openDatabase(before.databasePath)
+  const second = buildApp({ db: restarted, config, now: () => clock.now })
+
+  const stillBlocked = await login(second, 'wrong')
+  assert.equal(stillBlocked.statusCode, 429)
+  assert.equal(stillBlocked.json().error, 'too_many_attempts')
+  assert.ok(Number(stillBlocked.headers['retry-after']) > 0, 'Retry-After survives the boot')
+  assert.equal((await login(second)).statusCode, 429, 'the right password is throttled too')
+
+  const rows = restarted.prepare('select key, count from login_failure').all() as {
+    key: string
+    count: number
+  }[]
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].count, 3)
+
+  /* once the window is over the address may try again */
+  clock.now += 16 * 60_000
+  assert.equal((await login(second)).statusCode, 200)
+
+  await second.close()
+  restarted.close()
+})
+
+test('an expired failure row is pruned instead of kept forever', async () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const { app, db } = setup({ loginMaxFailures: 3, loginWindowMs: 15 * 60_000 }, clock)
+
+  const failFrom = (remoteAddress: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: USERNAME, password: 'wrong' },
+      remoteAddress,
+    })
+
+  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
+  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
+  assert.equal((await failFrom('10.0.0.1')).statusCode, 401)
+
+  clock.now += 16 * 60_000
+
+  /* a new failure prunes the window that has already closed */
+  assert.equal((await failFrom('10.0.0.2')).statusCode, 401)
+
+  const keys = (db.prepare('select key from login_failure order by key').all() as { key: string }[]).map(
+    (row) => row.key,
+  )
+  assert.deepEqual(keys, ['10.0.0.2'])
+
   await app.close()
 })

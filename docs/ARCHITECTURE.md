@@ -142,12 +142,14 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 
 - **Password:** scrypt (`N=2^15, r=8, p=1`, 32-byte key, 16-byte salt) in the format
   `scrypt$N$r$p$salt$key`. Created and rotated by `npm run auth:create`, never by the client.
-- **Sessions:** the cookie carries 32 random bytes; the database stores only the SHA-256. Fixed
-  seven-day TTL, no sliding renewal, so a protected request is one indexed read and no write.
-  Rotating the password deletes every session.
+- **Sessions:** the cookie carries 32 random bytes; the database stores only the SHA-256. The TTL
+  is seven days from the **last renewal**, and a session slides at most once a day
+  (`SESSION_RENEW_HOURS`), so an ordinary protected request is still one indexed read and no write;
+  the renewal re-sends the cookie with the new `max-age`. An idle session still expires. Rotating
+  the password deletes every session (ADR-0017, narrowed by ADR-0041).
 - **Cookie:** `HttpOnly`, `SameSite=Lax`, `Secure` when `COOKIE_SECURE`/production, `Path=/`.
-- **Login throttle:** in memory, 10 failures per IP per 15 minutes, `429` afterwards. It resets on
-  restart, which relaxes the limit rather than locking anyone out.
+- **Login throttle:** 10 failures per IP per 15 minutes, `429` afterwards, counted in the
+  `login_failure` table so ten failures survive a restart; expired rows are pruned on each failure.
 - **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
@@ -237,26 +239,29 @@ Not implemented yet, on purpose: sync conflicts between two offline readers.
 
 ## Data model
 
-Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`, `progress`,
-`annot`.
+Shipped: `user`, `session`, `login_failure`, `person`, `book`, `book_author`, `tag`, `book_tag`,
+`progress`, `annot`.
 
 ```
-user         id (always 1), username, password_hash, created_at, updated_at
-session      token_hash (pk), user_id, created_at, expires_at, user_agent
-person       id, name (unique, nocase), sort_name, created_at
-book         id, title, format, path, size, hash, original_name, language,
-             cover_path, cover_mime, title_source, added_at, updated_at
-book_author  book_id, person_id, position
-tag          id, name, kind (genre|subject)
-book_tag     book_id, tag_id
-progress     book_id (pk), cfi, fraction, section, updated_at, captured_at
-annot        id (uuid: the client mints it, the server mints one for an older shell),
-             book_id, kind, cfi, excerpt, note, color,
-             created_at (client clock, clamped to +24 h), updated_at (server clock)
+user          id (always 1), username, password_hash, created_at, updated_at
+session       token_hash (pk), user_id, created_at, expires_at, renewed_at, user_agent
+login_failure key (pk: the client address), count, reset_at
+person        id, name (unique, nocase), sort_name, created_at
+book          id, title, format, path, size, hash, original_name, language,
+              cover_path, cover_mime, title_source, added_at, updated_at
+book_author   book_id, person_id, position
+tag           id, name, kind (genre|subject)
+book_tag      book_id, tag_id
+progress      book_id (pk), cfi, fraction, section, updated_at, captured_at
+annot         id (uuid: the client mints it, the server mints one for an older shell),
+              book_id, kind, cfi, excerpt, note, color,
+              created_at (client clock, clamped to +24 h), updated_at (server clock)
 ```
 
 `progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
-ADR-0022). Rationale and rejected alternatives in `docs/DECISIONS.md`.
+ADR-0022). `renewed_at` is the sliding session's renewal budget, NULL until the first renewal, and
+`login_failure` is the throttle that outlives a restart (ADR-0041). Rationale and rejected
+alternatives in `docs/DECISIONS.md`.
 
 ## Metadata
 
@@ -310,9 +315,7 @@ this list by number.
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
-3. The login throttle is per process and in memory, and sessions do not slide: a device left open
-   for more than seven days signs in again.
-4. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+3. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-5. The library screen filters client-side over one list request; pagination is unbuilt and would
+4. The library screen filters client-side over one list request; pagination is unbuilt and would
    be the first thing to change for a much larger library.
