@@ -1632,12 +1632,12 @@ store that already exists.
 - **The table is swept, not grown.** Every attempt calls `retryAfter` before it authenticates, so
   the sweep rides the read path: a window that closes while nobody is guessing goes on the next
   attempt, and a failure stays one statement. A sweep runs at most once per window, or once per
-  `MAX_ROWS` (1000) failures, and it deletes the rows whose `reset_at` has passed and then the
-  ones closest to expiring until the table is back under the cap — dropping a failure only
-  relaxes that address's limit, which is the safe direction. So the table holds at most the
-  addresses that failed inside the window that is still open, at most twice `MAX_ROWS` between
-  two sweeps however large the burst, and a row never outlives the next attempt. A restart is
-  invisible: the same rows answer the same `429` with the same remaining seconds.
+  1000 failures, and it deletes the rows whose `reset_at` has passed and then the ones closest to
+  expiring until the table is back under the cap — dropping a failure only relaxes that address's
+  limit, which is the safe direction. So the table holds at most the addresses that failed inside
+  the window that is still open, at most twice that cap (2000 rows) between two sweeps however
+  large the burst, and a row never outlives the next attempt. A restart is invisible: the same
+  rows answer the same `429` with the same remaining seconds.
 - **One clock, injected.** `buildApp` accepts `now?: () => number` and hands it to the guard, the
   throttle and `authenticate`. The suite drives eight days and a fifteen-minute window in
   milliseconds; production passes nothing and reads `Date.now`.
