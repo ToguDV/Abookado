@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import { cleanText } from './text.ts'
 import type { ExtractedMetadata } from './types.ts'
 import { decodeEntities } from './xml.ts'
@@ -15,10 +16,14 @@ import { decodeEntities } from './xml.ts'
 const WHOLE_FILE_LIMIT = 6 * 1024 * 1024
 const HEAD_BYTES = 2 * 1024 * 1024
 const TAIL_BYTES = 4 * 1024 * 1024
+/** A stream that inflates past this is not a metadata stream. Refuse it, do not OOM. */
+const STREAM_LIMIT = 8 * 1024 * 1024
+/** Incremental updates chain `/Prev`; walk a few sections and give up. */
+const XREF_SECTION_LIMIT = 8
 
 export function readPdfMetadata(path: string): ExtractedMetadata {
-  const raw = readWindows(path)
-  const info = readInfo(raw)
+  const { raw, whole } = readWindows(path)
+  const info = readInfo(raw, whole)
   const xmp = readXmp(raw)
 
   return {
@@ -32,14 +37,18 @@ export function readPdfMetadata(path: string): ExtractedMetadata {
   }
 }
 
-function readWindows(path: string): string {
+function readWindows(path: string): { raw: string; whole: boolean } {
   const fd = openSync(path, 'r')
 
   try {
     const size = fstatSync(fd).size
-    if (size <= WHOLE_FILE_LIMIT) return readText(fd, 0, size)
+    if (size <= WHOLE_FILE_LIMIT) return { raw: readText(fd, 0, size), whole: true }
 
-    return `${readText(fd, 0, HEAD_BYTES)}\n${readText(fd, size - TAIL_BYTES, TAIL_BYTES)}`
+    return {
+      raw: `${readText(fd, 0, HEAD_BYTES)}\n${readText(fd, size - TAIL_BYTES, TAIL_BYTES)}`,
+      /* the two windows are joined, so byte offsets no longer address the file */
+      whole: false,
+    }
   } finally {
     closeSync(fd)
   }
@@ -60,12 +69,29 @@ type InfoFields = {
  * The trailer names the Info object (`/Info 4 0 R`); read the fields from that
  * object only. Scanning every `/Title` in the file is wrong — an outline or a
  * bookmark entry also has one, and it is usually the last thing in the file.
+ *
+ * Order: literal `/Info`, then `/Info` behind a compressed cross-reference and
+ * object stream, then the shape-based scan. XMP stays the last fallback
+ * (`readPdfMetadata` prefers whatever this returns).
+ *
+ * Decompressing before falling back to XMP, rather than the other way round,
+ * keeps one precedence rule for compressed and uncompressed files: a title the
+ * owner edited in Acrobat lives in the Info dict while the XMP packet often
+ * still holds what the producing tool wrote at creation, so letting XMP win for
+ * the compressed case would report a different title for the same edit. It also
+ * costs nothing on files that have no such stream — one failed `startxref` scan.
  */
-function readInfo(raw: string): InfoFields {
+function readInfo(raw: string, whole: boolean): InfoFields {
   const declared = readDeclaredInfo(raw)
   if (declared.title && declared.author) return declared
 
   const result: InfoFields = { ...declared }
+
+  if (whole && (!result.title || !result.author)) {
+    const compressed = readCompressedInfo(raw)
+    result.title ??= compressed.title
+    result.author ??= compressed.author
+  }
 
   for (const block of candidateInfoBlocks(raw)) {
     result.title ??= fieldInBlock(block, 'Title')
@@ -101,6 +127,327 @@ function findObjectBlock(raw: string, number: string, generation: string): strin
 
   while ((match = pattern.exec(raw)) !== null) block = match[1]
   return block
+}
+
+type PdfObject = {
+  /** the dictionary text, from the object header up to `stream` or `endobj` */
+  dict: string
+  /** stream bytes, cut to `/Length`; null when the object carries no stream */
+  data: Buffer | null
+}
+
+type PdfReference = { number: number }
+
+/** A cross-reference row: a literal object, one inside an object stream, or free. */
+type XrefEntry =
+  | { type: 1; offset: number }
+  | { type: 2; streamNumber: number }
+  | { type: 0 }
+
+/**
+ * A PDF 1.5+ file keeps its cross-reference in a stream (`/Type /XRef`) and, in
+ * the same breath, moves the document info into a compressed object stream
+ * (`/Type /ObjStm`). There is no `4 0 obj` to scan for, so the literal pass
+ * above finds nothing and the title falls back to the file name.
+ *
+ * Read the cross-reference stream, walk its rows to the Info object, inflate the
+ * object stream that holds it, read just that object. Every step returns `null`
+ * on anything unexpected: a file with a broken table still imports, flagged for
+ * review, exactly as before.
+ */
+function readCompressedInfo(raw: string): InfoFields {
+  const empty: InfoFields = { title: null, author: null }
+  const index = readXrefIndex(raw)
+  if (!index.info) return empty
+
+  const block = infoBlock(raw, index.entries, index.info)
+  if (!block) return empty
+
+  return { title: fieldInBlock(block, 'Title'), author: fieldInBlock(block, 'Author') }
+}
+
+/**
+ * `startxref` names the newest section; `/Prev` chains to the older ones after an
+ * incremental update. Rows from a newer section win, because they are the
+ * current version of the object.
+ */
+function readXrefIndex(raw: string): {
+  entries: Map<number, XrefEntry>
+  info: PdfReference | null
+} {
+  const entries = new Map<number, XrefEntry>()
+  const visited = new Set<number>()
+  let info: PdfReference | null = null
+  let offset = lastStartXref(raw)
+
+  while (offset !== null && visited.size < XREF_SECTION_LIMIT && !visited.has(offset)) {
+    visited.add(offset)
+
+    const section = sectionAt(raw, offset)
+    if (!section) break
+
+    info ??= referenceIn(section.dict, 'Info')
+    const rows = rowsIn(section)
+    if (rows) {
+      for (const [number, entry] of rows) {
+        if (!entries.has(number)) entries.set(number, entry)
+      }
+    }
+
+    offset = intIn(section.dict, 'Prev')
+  }
+
+  return { entries, info }
+}
+
+function lastStartXref(raw: string): number | null {
+  const pattern = /startxref\s+(\d+)/g
+  let match: RegExpExecArray | null
+  let offset: number | null = null
+
+  while ((match = pattern.exec(raw)) !== null) offset = Number(match[1])
+  return offset
+}
+
+function sectionAt(raw: string, offset: number): PdfObject | null {
+  const object = objectAt(raw, offset)
+  if (object) return object
+
+  /*
+   * A classic table: its rows point at literal objects the scan above already
+   * read, but its trailer still chains to an older section that may be a stream.
+   */
+  const region = raw.slice(offset, offset + 65536)
+  if (!region.startsWith('xref')) return null
+
+  const trailer = /trailer\s*<<([\s\S]{0,4000}?)>>/.exec(region)
+  return trailer ? { dict: trailer[1], data: null } : null
+}
+
+const OBJECT_HEADER = /^\s*\d+\s+\d+\s+obj\b/
+
+/** The object whose header sits at `offset`, dictionary and stream split. */
+function objectAt(raw: string, offset: number): PdfObject | null {
+  if (!Number.isInteger(offset) || offset < 0 || offset >= raw.length) return null
+
+  const header = OBJECT_HEADER.exec(raw.slice(offset, offset + 64))
+  if (!header) return null
+
+  const bodyStart = offset + header[0].length
+  const streamAt = raw.indexOf('stream', bodyStart)
+  const endAt = raw.indexOf('endobj', bodyStart)
+  const hasStream = streamAt >= 0 && (endAt < 0 || streamAt < endAt)
+  const dictEnd = hasStream ? streamAt : endAt < 0 ? raw.length : endAt
+
+  if (!hasStream) return { dict: raw.slice(bodyStart, dictEnd), data: null }
+
+  const dataStart = skipEol(raw, streamAt + 'stream'.length)
+  const dict = raw.slice(bodyStart, dictEnd)
+  const length = intIn(dict, 'Length')
+
+  if (length !== null && dataStart + length <= raw.length) {
+    return { dict, data: Buffer.from(raw.slice(dataStart, dataStart + length), 'latin1') }
+  }
+
+  /* `/Length` indirect or absent: the terminator is the last usable boundary */
+  const streamEnd = raw.indexOf('endstream', dataStart)
+  if (streamEnd < 0) return null
+
+  return {
+    dict: raw.slice(bodyStart, dictEnd),
+    data: Buffer.from(raw.slice(dataStart, streamEnd).replace(/\r?\n$/, ''), 'latin1'),
+  }
+}
+
+function skipEol(raw: string, cursor: number): number {
+  if (raw[cursor] === '\r') cursor += 1
+  if (raw[cursor] === '\n') cursor += 1
+  return cursor
+}
+
+/** The stream bytes, inflated when the only filter is Flate. */
+function inflated(object: PdfObject): Buffer | null {
+  if (!object.data) return null
+
+  const filters = filterList(object.dict)
+  if (filters.length === 0) return object.data
+  /* a filter chain or an ASCII wrapper is out of scope: no metadata, no throw */
+  if (filters.length !== 1 || filters[0] !== 'FlateDecode') return null
+
+  try {
+    return inflateSync(object.data, { maxOutputLength: STREAM_LIMIT })
+  } catch {
+    return null
+  }
+}
+
+function filterList(dict: string): string[] {
+  const match = /\/Filter\s*(\[[^\]]*\]|\/\w+)/.exec(dict)
+  if (!match) return []
+
+  return [...match[1].matchAll(/\/(\w+)/g)].map((name) => name[1])
+}
+
+/** `/DecodeParms` carries the predictor; nested, so it is read off the whole dict. */
+function rowsIn(section: PdfObject): Map<number, XrefEntry> | null {
+  const widths = intList(section.dict, 'W')
+  if (!widths || widths.length !== 3) return null
+
+  const rowLength = widths[0] + widths[1] + widths[2]
+  if (rowLength <= 0) return null
+
+  const predictor = intIn(section.dict, 'Predictor')
+  if (predictor === 2) return null /* TIFF predictor: not written by PDF producers */
+
+  const data = inflated(section)
+  if (!data) return null
+
+  const columns = intIn(section.dict, 'Columns') ?? rowLength
+  const rows = predictor !== null && predictor >= 10 ? pngRows(data, columns) : data
+  if (!rows || rows.length % rowLength !== 0) return null
+
+  const indexes = intList(section.dict, 'Index') ?? [0, intIn(section.dict, 'Size') ?? 0]
+  const entries = new Map<number, XrefEntry>()
+  let row = 0
+
+  for (let pair = 0; pair + 1 < indexes.length; pair += 2) {
+    for (let index = 0; index < indexes[pair + 1]; index += 1) {
+      const start = row * rowLength
+      if (start + rowLength > rows.length) return entries
+
+      const type = widths[0] === 0 ? 1 : uintAt(rows, start, widths[0])
+      const second = uintAt(rows, start + widths[0], widths[1])
+
+      entries.set(indexes[pair] + index, entryOf(type, second))
+      row += 1
+    }
+  }
+
+  return entries
+}
+
+function entryOf(type: number, second: number): XrefEntry {
+  if (type === 1) return { type: 1, offset: second }
+  if (type === 2) return { type: 2, streamNumber: second }
+  return { type: 0 }
+}
+
+function uintAt(data: Buffer, offset: number, width: number): number {
+  let value = 0
+  for (let index = 0; index < width; index += 1) value = value * 256 + data[offset + index]
+  return value
+}
+
+/**
+ * `/DecodeParms << /Predictor 12 /Columns N >>` prefixes every row with a PNG
+ * filter byte and stores deltas. pdf.js and most writers emit it, so skipping
+ * it would misread every offset in the table.
+ */
+function pngRows(data: Buffer, columns: number): Buffer | null {
+  if (columns <= 0) return null
+
+  const rowLength = columns + 1
+  if (data.length % rowLength !== 0) return null
+
+  const count = data.length / rowLength
+  const rows = Buffer.alloc(count * columns)
+  let previous = Buffer.alloc(columns)
+
+  for (let row = 0; row < count; row += 1) {
+    const filter = data[row * rowLength]
+    const source = row * rowLength + 1
+    const target = row * columns
+
+    for (let column = 0; column < columns; column += 1) {
+      const value = data[source + column]
+      const left = column > 0 ? rows[target + column - 1] : 0
+      const up = previous[column]
+
+      if (filter === 0) rows[target + column] = value
+      else if (filter === 1) rows[target + column] = (value + left) & 0xff
+      else if (filter === 2) rows[target + column] = (value + up) & 0xff
+      else if (filter === 3) rows[target + column] = (value + ((left + up) >> 1)) & 0xff
+      else if (filter === 4) {
+        const upperLeft = column > 0 ? previous[column - 1] : 0
+        rows[target + column] = (value + paeth(left, up, upperLeft)) & 0xff
+      } else return null
+    }
+
+    previous = Buffer.from(rows.subarray(target, target + columns))
+  }
+
+  return rows
+}
+
+function paeth(left: number, up: number, upperLeft: number): number {
+  const estimate = left + up - upperLeft
+  const toLeft = Math.abs(estimate - left)
+  const toUp = Math.abs(estimate - up)
+  const toUpperLeft = Math.abs(estimate - upperLeft)
+
+  if (toLeft <= toUp && toLeft <= toUpperLeft) return left
+  if (toUp <= toUpperLeft) return up
+  return upperLeft
+}
+
+function intIn(dict: string, key: string): number | null {
+  const match = new RegExp(`/${key}\\s+(\\d+)(?!\\d)(?!\\s+\\d+\\s+R)`).exec(dict)
+  return match ? Number(match[1]) : null
+}
+
+function intList(dict: string, key: string): number[] | null {
+  const match = new RegExp(`/${key}\\s*\\[([\\d\\s]+)\\]`).exec(dict)
+  if (!match) return null
+
+  return (match[1].match(/\d+/g) ?? []).map(Number)
+}
+
+function referenceIn(dict: string, key: string): PdfReference | null {
+  const match = new RegExp(`/${key}\\s+(\\d+)\\s+\\d+\\s+R`).exec(dict)
+  return match ? { number: Number(match[1]) } : null
+}
+
+/** The Info dictionary, from a literal object or out of the object stream that holds it. */
+function infoBlock(
+  raw: string,
+  entries: Map<number, XrefEntry>,
+  info: PdfReference,
+): string | null {
+  const entry = entries.get(info.number)
+  if (!entry || entry.type === 0) return null
+  if (entry.type === 1) return objectAt(raw, entry.offset)?.dict ?? null
+
+  const container = entries.get(entry.streamNumber)
+  if (!container || container.type !== 1) return null
+
+  const object = objectAt(raw, container.offset)
+  return object ? objectInStream(object, info.number) : null
+}
+
+/**
+ * An object stream opens with `/N` pairs of "object number, offset from /First";
+ * the objects themselves follow at `/First`. Read only the one asked for.
+ */
+function objectInStream(object: PdfObject, number: number): string | null {
+  const data = inflated(object)
+  const count = intIn(object.dict, 'N')
+  const first = intIn(object.dict, 'First')
+  if (!data || count === null || first === null || first > data.length) return null
+
+  const numbers = (data.toString('latin1', 0, first).match(/\d+/g) ?? []).map(Number)
+  const pairs: { number: number; offset: number }[] = []
+  for (let index = 0; index + 1 < numbers.length && pairs.length < count; index += 2) {
+    pairs.push({ number: numbers[index], offset: numbers[index + 1] })
+  }
+
+  const position = pairs.findIndex((pair) => pair.number === number)
+  if (position < 0) return null
+
+  const start = first + pairs[position].offset
+  const end = position + 1 < pairs.length ? first + pairs[position + 1].offset : data.length
+  if (start >= end || start >= data.length) return null
+
+  return data.toString('latin1', start, Math.min(end, data.length))
 }
 
 /**
