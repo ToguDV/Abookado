@@ -256,6 +256,17 @@ test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highligh
   await selectPageText(page)
   const palette = page.getByRole('toolbar', { name: 'Add annotation' })
   await expect(palette).toBeVisible()
+
+  /* A click in the book's own document is the dismissal that matters: the
+   * palette is a portal in the app's document and the page is in the frame's,
+   * so a listener on the app document never sees this click. The menu used to
+   * stay over the page it was opened from until a page turn or Escape. */
+  await pageFrame(page).click('body', { position: { x: 24, y: 24 } })
+  await expect(palette).toHaveCount(0)
+
+  /* selecting again after the dismissal still opens it */
+  await selectPageText(page)
+  await expect(palette).toBeVisible()
   await palette.getByRole('button', { name: 'moss highlight' }).click()
 
   /* painted inside the page, not merely stored: the painter is the SVG the
