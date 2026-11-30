@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.e2e.json",
     "build": "npm run check:tokens && npm run typecheck && vite build",
     "preview": "vite preview",
-    "check:tokens": "node scripts/check-tokens.mjs"
+    "check:tokens": "node scripts/check-tokens.mjs",
+    "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

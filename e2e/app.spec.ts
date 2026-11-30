@@ -171,3 +171,80 @@ test('Escape leaves the reader, an open drawer keeps it', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
+
+/** What the catalogue route says the server holds for one book. */
+async function storedProgress(page: Page, title: string): Promise<number | null> {
+  const response = await page.request.get('/api/books')
+  expect(response.ok()).toBe(true)
+  const body = (await response.json()) as {
+    books: Array<{ title: string; progress: number | null }>
+  }
+  return body.books.find((book) => book.title === title)?.progress ?? null
+}
+
+/**
+ * The whole offline story, with the network actually gone: the drawer saves a
+ * book, the worker boots the shell, IndexedDB opens the book, the page turn is
+ * queued, and coming back online moves that position into SQLite.
+ */
+test('a saved book opens with the network off, and its position syncs back', async ({
+  page,
+  context,
+}) => {
+  await signIn(page)
+
+  /* explicit per book (ADR-0012): saving is a decision, not a side effect */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved on this device')).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+  await expect(page.getByText('1 saved offline')).toBeVisible()
+
+  /* the worker must own the page and hold the shell before the network goes:
+     `controllerchange` hands it the assets this visit already fetched */
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true)
+  /* the engine is part of the shell: a saved book opens on the first offline
+     visit, not only after a book was read online once */
+  await expect
+    .poll(() => page.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
+    .toBe(true)
+
+  await context.setOffline(true)
+  await page.reload()
+
+  /* the shell, the session and the catalogue all come from the device */
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+
+  /* the saved book opens from IndexedDB, with no server anywhere */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+  await expect.poll(() => readerText(page)).toContain('Chapter 1')
+
+  /* a page turn with no network is kept on the device, not thrown away */
+  await page.getByRole('button', { name: 'Next location' }).click()
+  const shown = Number((await counter(page).innerText()).replace('%', ''))
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  /* a book nobody saved says so instead of hanging on a spinner */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${PDF_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await expect(page.getByText(/not saved on this device/)).toBeVisible()
+  await page.getByRole('button', { name: 'Back to the library' }).click()
+
+  await context.setOffline(false)
+
+  /* the queue leaves as soon as the API answers, and it carries the position
+     the offline reader showed — not the one the server had before */
+  await expect(page.getByText('Reading positions saved to the library')).toBeVisible()
+  await expect
+    .poll(async () => {
+      const stored = await storedProgress(page, EPUB_TITLE)
+      return stored === null ? null : Math.round(stored * 100)
+    })
+    .toBe(shown)
+})

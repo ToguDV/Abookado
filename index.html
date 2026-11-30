@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Library</title>
+    <!-- the install surface: icons are generated from src/lib/palette.json (npm run icons) -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-title" content="Library" />
+    <!-- these two mirror --canvas in src/index.css; the manifest carries the light one -->
+    <meta name="theme-color" content="#EDE9DE" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#141A14" media="(prefers-color-scheme: dark)" />
     <script>
       ;(function () {
         var theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
