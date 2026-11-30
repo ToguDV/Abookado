@@ -33,6 +33,7 @@ server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shi
 shared/         wire types both runtimes import
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
+public/sw.js    the worker: shell cache, no API responses, engine precached (ADR-0031)
 ```
 
 The sheet is not the app. It is the visual contract the app will consume. Two Vite entries share
@@ -46,7 +47,7 @@ the project: the application answers `/`, the sheet answers `/components` (ADR-0
 | Server | Node/TS + SQLite (`better-sqlite3`) | one language, types shared with the client, synchronous SQLite is fast on local disk |
 | Reading engine | `foliate-js` (client-side) | see below |
 | Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
-| PWA | installable shell, explicit per-book offline | see `DECISIONS.md` 0012 |
+| PWA | hand-written worker + manifest, explicit per-book offline in IndexedDB | no Workbox, no build step; the shell and a saved book survive a dead network (ADR-0012, ADR-0031) |
 
 ## The reader
 
@@ -215,8 +216,14 @@ Rules that are not optional:
   notes; PDF and fixed-layout get page bookmarks.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
+- **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
+  is downloaded only when the drawer says so (`app/lib/offline.tsx`). Bytes live in IndexedDB, the
+  catalogue/name/position snapshots in `localStorage`; a position captured without a network
+  queues and flushes on `online`; the shelf filter `Offline` lists what is on the device
+  (ADR-0031).
 
-Not implemented yet, on purpose: offline reading, sync conflicts and PDF text highlights.
+Not implemented yet, on purpose: sync conflicts between two offline readers, annotations created
+offline, and PDF text highlights.
 
 ## Data model
 
@@ -263,13 +270,17 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 ## Known gaps
 
 1. PDF text highlights (page-level vs range-level) — not offered; page bookmarks are.
-2. Offline: cache a book in IndexedDB, open from `Blob` (`view.open()` accepts `File`/`Blob`),
-   and resolve progress conflicts (the capture-time guard is single-reader only).
+2. Offline is per book and one-directional: positions queue, annotations do not (they need a
+   server id), and two devices reading the same book offline still lose one side — the
+   capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
+   offline only once `vendor/pdfjs/` has been cached by an online open; the worker precaches the
+   foliate modules, not those 5.3 MB.
 3. Opening a book is a full download. The file route answers single ranges, but the reader
    fetches the whole file before opening it (ADR-0014, ADR-0020).
 4. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
-   generated EPUB and PDF, turns pages, follows the TOC, bookmarks and checks that the position
-   comes back. One viewport, light theme, no golden images, and the sheet at `/components` is not
+   generated EPUB and PDF, turns pages, follows the TOC, bookmarks, checks that the position comes
+   back, and then saves a book, kills the network, boots the shell from the worker and reads the
+   saved copy. One viewport, light theme, no golden images, and the sheet at `/components` is not
    covered at all (ADR-0030). Server-side security is covered without a browser, by `auth` tests.
 5. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.

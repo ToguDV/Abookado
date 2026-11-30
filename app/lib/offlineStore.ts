@@ -1,0 +1,373 @@
+/**
+ * What the app keeps on the device so it can work with the network off.
+ *
+ * Three kinds of state, three homes, because they age differently (ADR-0031):
+ *
+ * - **Book bytes** live in IndexedDB, one record per book, only when the owner
+ *   asked for them. A 89 MB PDF in `localStorage` is impossible and in the
+ *   service worker's cache it could not be evicted one book at a time.
+ * - **Snapshots** (catalogue, session, last position) live in `localStorage`:
+ *   small JSON, read synchronously on boot, replaced on every success.
+ * - **Writes made offline** queue in `localStorage` and go out, oldest capture
+ *   first, when the API answers again. The server already refuses a capture
+ *   older than the stored one (ADR-0023), so a flush cannot move a position
+ *   backwards.
+ *
+ * This file has no React in it: the provider is `app/lib/offline.tsx`.
+ */
+import type { BookDetail, BookSummary } from '../../shared/books.ts'
+import type { ReadingProgress, SaveProgressRequest } from '../../shared/reader.ts'
+import type { SessionUser } from '../../shared/auth.ts'
+import { ApiError, downloadBookFile, saveProgress } from './api.ts'
+
+/* ------------------------------------------------------------- indexedb -- */
+
+const DB_NAME = 'library-offline'
+const DB_VERSION = 1
+const BYTES = 'bytes'
+const META = 'meta'
+
+/** One saved book: the detail it had when it was saved, plus the bytes' shape. */
+export type OfflineBook = {
+  book: BookDetail
+  /** The file name the server sent, kept for `File` identity inside the engine. */
+  name: string
+  mime: string
+  /** Unix epoch milliseconds */
+  savedAt: number
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('This browser cannot keep a book on the device.'))
+      return
+    }
+
+    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    request.onupgradeneeded = () => {
+      const database = request.result
+      if (!database.objectStoreNames.contains(BYTES)) database.createObjectStore(BYTES)
+      if (!database.objectStoreNames.contains(META)) database.createObjectStore(META, { keyPath: 'id' })
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('The offline store could not open.'))
+    request.onblocked = () => reject(new Error('Another tab is holding the offline store.'))
+  })
+}
+
+function ask<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('The offline store failed.'))
+  })
+}
+
+type MetaRow = OfflineBook & { id: number }
+
+/** Every book saved on this device, newest first. Never reads the bytes. */
+export async function listOfflineBooks(): Promise<OfflineBook[]> {
+  const database = await openDatabase()
+  try {
+    const rows = await ask<MetaRow[]>(database.transaction(META, 'readonly').objectStore(META).getAll())
+    return rows
+      .sort((left, right) => right.savedAt - left.savedAt)
+      .map(({ book, name, mime, savedAt }) => ({ book, name, mime, savedAt }))
+  } finally {
+    database.close()
+  }
+}
+
+/** The saved bytes as the engine wants them: a `File` with the server's name. */
+export async function readOfflineFile(id: number): Promise<File | null> {
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction([META, BYTES], 'readonly')
+    const meta = await ask<MetaRow | undefined>(transaction.objectStore(META).get(id))
+    if (!meta) return null
+    const bytes = await ask<Blob | undefined>(transaction.objectStore(BYTES).get(id))
+    if (!bytes) return null
+    return new File([bytes], meta.name, { type: meta.mime })
+  } finally {
+    database.close()
+  }
+}
+
+/** The detail as it was saved, so the reader can draw its chrome with no network. */
+export async function readOfflineDetail(id: number): Promise<BookDetail | null> {
+  const database = await openDatabase()
+  try {
+    const meta = await ask<MetaRow | undefined>(database.transaction(META, 'readonly').objectStore(META).get(id))
+    return meta?.book ?? null
+  } finally {
+    database.close()
+  }
+}
+
+export async function writeOfflineBook(book: OfflineBook, bytes: Blob): Promise<void> {
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction([META, BYTES], 'readwrite')
+    transaction.objectStore(META).put({ ...book, id: book.book.id } satisfies MetaRow)
+    transaction.objectStore(BYTES).put(bytes, book.book.id)
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error ?? new Error('The book could not be saved.'))
+      transaction.onabort = () => reject(transaction.error ?? new Error('The book could not be saved.'))
+    })
+  } finally {
+    database.close()
+  }
+}
+
+export async function deleteOfflineBook(id: number): Promise<void> {
+  const database = await openDatabase()
+  try {
+    const transaction = database.transaction([META, BYTES], 'readwrite')
+    transaction.objectStore(META).delete(id)
+    transaction.objectStore(BYTES).delete(id)
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error ?? new Error('The book could not be removed.'))
+      transaction.onabort = () => reject(transaction.error ?? new Error('The book could not be removed.'))
+    })
+  } finally {
+    database.close()
+  }
+}
+
+/* ------------------------------------------------------------ snapshots -- */
+
+const CATALOGUE_KEY = 'library-catalogue'
+const SESSION_KEY = 'library-session'
+const POSITION_KEY = 'library-positions'
+
+function readJson<T>(key: string): T | null {
+  try {
+    const stored = window.localStorage.getItem(key)
+    return stored ? (JSON.parse(stored) as T) : null
+  } catch {
+    return null
+  }
+}
+
+function writeJson(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    /* a full or blocked store is not a reason to break the screen */
+  }
+}
+
+function drop(key: string): void {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    /* nothing to do */
+  }
+}
+
+export type CatalogueSnapshot = { savedAt: number; books: BookSummary[] }
+
+/** The last catalogue the server answered with: what a cold offline boot shows. */
+export function rememberCatalogue(books: BookSummary[]): void {
+  writeJson(CATALOGUE_KEY, { savedAt: Date.now(), books } satisfies CatalogueSnapshot)
+}
+
+export function recallCatalogue(): CatalogueSnapshot | null {
+  const snapshot = readJson<CatalogueSnapshot>(CATALOGUE_KEY)
+  return snapshot && Array.isArray(snapshot.books) ? snapshot : null
+}
+
+export function forgetCatalogue(): void {
+  drop(CATALOGUE_KEY)
+}
+
+/**
+ * The cookie is the session; this is only the *name* on screen. It is what lets
+ * a cold offline boot render the library instead of the sign-in form; the
+ * server still refuses every call, and the first `401` clears it.
+ */
+export function rememberSession(user: SessionUser): void {
+  writeJson(SESSION_KEY, user)
+}
+
+export function recallSession(): SessionUser | null {
+  const user = readJson<SessionUser>(SESSION_KEY)
+  return user && typeof user.username === 'string' ? user : null
+}
+
+export function forgetSession(): void {
+  drop(SESSION_KEY)
+}
+
+/* ------------------------------------------------------------- position -- */
+
+type Positions = Record<string, ReadingProgress>
+
+/** The last position seen for a book, so an offline open resumes where it stopped. */
+export function rememberPosition(bookId: number, progress: ReadingProgress): void {
+  const positions = readJson<Positions>(POSITION_KEY) ?? {}
+  positions[bookId] = progress
+  writeJson(POSITION_KEY, positions)
+}
+
+export function recallPosition(bookId: number): ReadingProgress | null {
+  return (readJson<Positions>(POSITION_KEY) ?? {})[bookId] ?? null
+}
+
+/* ---------------------------------------------------------- write queue -- */
+
+const QUEUE_KEY = 'library-pending-progress'
+
+type QueuedWrite = SaveProgressRequest
+
+function readQueue(): Record<string, QueuedWrite> {
+  const queue = readJson<Record<string, QueuedWrite>>(QUEUE_KEY)
+  return queue && typeof queue === 'object' ? queue : {}
+}
+
+function writeQueue(queue: Record<string, QueuedWrite>): void {
+  if (Object.keys(queue).length === 0) drop(QUEUE_KEY)
+  else writeJson(QUEUE_KEY, queue)
+}
+
+/**
+ * One write per book, newest capture wins: the queue is not a log. A position
+ * captured before the one already queued is dropped here rather than sent and
+ * refused later.
+ */
+export function queueOfflineProgress(bookId: number, progress: SaveProgressRequest): void {
+  const queue = readQueue()
+  const queued = queue[bookId]
+  if (queued && (queued.updatedAt ?? 0) >= (progress.updatedAt ?? 0)) return
+  queue[bookId] = progress
+  writeQueue(queue)
+}
+
+export function pendingOfflineProgress(): number {
+  return Object.keys(readQueue()).length
+}
+
+/**
+ * Send everything the queue holds. A write that still fails stays queued; a
+ * `401` stops the flush (the session is gone, and the next sign-in retries); a
+ * refused write (`applied: false`) or a 4xx is gone for good, so it is dropped.
+ */
+export async function flushOfflineProgress(): Promise<{ sent: number; unauthorized: boolean }> {
+  const queue = readQueue()
+  let sent = 0
+
+  for (const [bookId, progress] of Object.entries(queue)) {
+    const id = Number(bookId)
+
+    try {
+      const { progress: stored, applied } = await saveProgress(id, progress)
+      if (applied) rememberPosition(id, stored)
+      sent += 1
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        return { sent, unauthorized: true }
+      }
+      if (failure instanceof ApiError && failure.status === 0) {
+        /* still offline or the server is down: keep the whole queue */
+        return { sent, unauthorized: false }
+      }
+    }
+
+    const current = readQueue()
+    delete current[bookId]
+    writeQueue(current)
+  }
+
+  return { sent, unauthorized: false }
+}
+
+/* ------------------------------------------------------------ the file -- */
+
+/** Why a book could not be opened without a network. */
+export class OfflineBookError extends Error {
+  readonly reason: 'offline' | 'not_saved'
+
+  constructor(reason: 'offline' | 'not_saved') {
+    super('offline_book_unavailable')
+    this.name = 'OfflineBookError'
+    this.reason = reason
+  }
+}
+
+export type BookFile = { file: File; source: 'network' | 'cache' }
+
+/**
+ * The bytes for one book: the network when there is one, the saved copy when
+ * there is not. Books are content-addressed and never rewritten, so a saved
+ * copy cannot be stale — only absent.
+ */
+export async function openBookFile(
+  id: number,
+  handlers: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {},
+): Promise<BookFile> {
+  if (!navigator.onLine) {
+    const saved = await readOfflineFile(id)
+    if (saved) return { file: saved, source: 'cache' }
+    throw new OfflineBookError('offline')
+  }
+
+  try {
+    const file = await downloadBookFile(id, handlers)
+    return { file, source: 'network' }
+  } catch (failure) {
+    if (handlers.signal?.aborted) throw failure
+    const saved = await readOfflineFile(id)
+    if (saved) return { file: saved, source: 'cache' }
+    throw failure
+  }
+}
+
+/* -------------------------------------------------------------- worker -- */
+
+/** Same string the worker listens for (`public/sw.js`). */
+const WARM_MESSAGE = 'library-warm-shell'
+
+/**
+ * Tell the worker which URLs this page already fetched. The assets of the visit
+ * that *installed* the worker were fetched before it controlled the page, so
+ * without this the first offline boot would have the document and no scripts.
+ * Only same-origin, non-API resources: those are the ones the shell needs.
+ */
+function warmShell(): void {
+  const controller = navigator.serviceWorker?.controller
+  if (!controller) return
+
+  const urls = performance
+    .getEntriesByType('resource')
+    .map((entry) => entry.name)
+    .filter((name) => name.startsWith(window.location.origin))
+    .filter((name) => !new URL(name).pathname.startsWith('/api/'))
+
+  if (urls.length > 0) controller.postMessage({ type: WARM_MESSAGE, urls })
+}
+
+/**
+ * Registered in a production build, and in the smoke suite
+ * (`VITE_ENABLE_SW=1`) because that is where the offline path is verified.
+ * Never in `npm run dev`: a cache-first worker over Vite's module graph would
+ * serve yesterday's source.
+ */
+export function registerServiceWorker(): void {
+  if (!('serviceWorker' in navigator)) return
+  if (!(import.meta.env.PROD || import.meta.env.VITE_ENABLE_SW === '1')) return
+
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker
+      .register('/sw.js')
+      .then(() => {
+        /* a first visit is claimed mid-session: hand over what it loaded */
+        navigator.serviceWorker.addEventListener('controllerchange', warmShell)
+        warmShell()
+      })
+      .catch(() => {
+        /* an unregistered worker only means no offline shell: the app still runs */
+      })
+  })
+}

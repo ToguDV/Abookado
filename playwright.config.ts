@@ -57,7 +57,9 @@ export default defineConfig({
          asks `127.0.0.1` — and then a 60 s timeout says only "webServer". */
       command: `npm run dev:web -- --port ${smoke.webPort} --strictPort --host 127.0.0.1`,
       url: webOrigin,
-      env: { API_URL: apiOrigin },
+      /* the worker is what the offline spec needs, and `npm run dev` never
+         registers it: Vite's module graph must not be served from a cache */
+      env: { API_URL: apiOrigin, VITE_ENABLE_SW: '1' },
       reuseExistingServer: false,
       timeout: 60_000,
       stdout: 'pipe',

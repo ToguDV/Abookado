@@ -15,7 +15,7 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, sync | auth, catalogue, reader and memory live; sync next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory and offline books live; cross-device sync next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -32,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 30 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 31 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -47,6 +47,7 @@ npm test              # server suite: node:test against fastify.inject
 npm run test:smoke    # browser suite: Playwright drives the real app and API
 npm run build         # check:tokens && typecheck (client + server + e2e) && vite build
 npm run check:tokens  # token guard (runs as part of build)
+npm run icons         # redraws public/icons/*.png from src/lib/palette.json
 ```
 
 `npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
@@ -86,6 +87,28 @@ EPUB opens a small palette: four highlight colours or a note. The annotations dr
 bookmarks, highlights and notes, jumps to them and edits/deletes them. PDF and fixed-layout EPUB
 get page bookmarks; text highlights there are deliberately not offered until the range model is
 verified. A CFI is never reused across books (ADR-0010, ADR-0022).
+
+### Install and read offline
+
+The app is a PWA: `public/manifest.webmanifest` plus icons generated from `palette.json`
+(`npm run icons`), and `public/sw.js`, a hand-written worker with no build step. The worker
+precaches the shell document, the manifest, the icons and the `foliate-js` modules (~250 KB), so
+the first offline boot has an app and an engine. It **never** caches `/api/*` — a cached `401` or
+catalogue would be a lie the client cannot see through — with one exception, book covers, which
+never change under an id.
+
+A book is offline only when you say so: the book drawer has a **Save** action with real download
+progress, and the **Offline** filter on the shelf lists what is on this device. Bytes go to
+IndexedDB (`app/lib/offlineStore.ts`), not to the worker's cache, so one book can be removed
+without touching the others. The last catalogue, the owner's name and the last position per book
+are snapshots in `localStorage`: that is what lets a cold start with no network show the shelf
+instead of the sign-in form, with the banner saying it is showing the saved copy. A position
+captured offline queues in `localStorage` and flushes when the API answers again; the server's
+capture-time guard settles the order (ADR-0023), so the queue never has to merge anything (ADR-0031).
+
+The worker registers in a production build only (and in the smoke suite through
+`VITE_ENABLE_SW=1`), never in `npm run dev`: cache-first over Vite's module graph would serve
+yesterday's source. It needs HTTPS in production, which the reverse proxy already provides.
 
 ### Catalogue API
 
@@ -362,6 +385,8 @@ app/
   lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
   lib/useLibrary.ts       the catalogue list, patched locally after edits
+  lib/offline.tsx         OfflineProvider / useOffline: save, remove, online state, write queue
+  lib/offlineStore.ts     IndexedDB bytes, localStorage snapshots, openBookFile, the worker
   lib/covers.ts           tone/motif derived from a book's identity, plus its real position
   lib/format.ts           bytes, dates, diacritic-insensitive search
 server/
@@ -381,14 +406,19 @@ shared/
 e2e/
   env.ts                  the smoke suite's ports, credential and throwaway directory
   seed.ts                 wipes .tmp/smoke and writes the owner credential
-  app.spec.ts             sign in, import, read EPUB and PDF, remember the position
+  app.spec.ts             sign in, import, read EPUB and PDF, remember the position, read offline
 playwright.config.ts      two real servers, one Chromium project, trace on failure
+public/
+  manifest.webmanifest    install surface: name, icons, theme colours
+  sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031)
+  icons/                  generated PNGs (npm run icons)
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
+  make-icons.mjs          draws the icons from palette.json, no dependency
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            30 append-only ADRs, each with its evidence
+  DECISIONS.md            31 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
@@ -403,7 +433,7 @@ against its base and decides; `build`, `smoke` and `docs` are guarded by that de
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `app/`, `server/`, `shared/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 

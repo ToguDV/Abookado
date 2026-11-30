@@ -31,7 +31,6 @@ import {
   bookFileUrl,
   createAnnotation,
   deleteAnnotation,
-  downloadBookFile,
   getBook,
   getProgress,
   libraryErrorMessage,
@@ -40,6 +39,14 @@ import {
   updateAnnotation,
 } from '../lib/api'
 import { formatBytes } from '../lib/format'
+import {
+  OfflineBookError,
+  openBookFile,
+  queueOfflineProgress,
+  readOfflineDetail,
+  recallPosition,
+  rememberPosition,
+} from '../lib/offlineStore'
 import {
   createFoliateView,
   loadFoliate,
@@ -139,6 +146,12 @@ function newestAtCfi(
 }
 
 function readerError(error: unknown): string {
+  if (error instanceof OfflineBookError) {
+    return 'This book is not saved on this device, and the library cannot be reached. Save it from the shelf while you have a connection.'
+  }
+  if (error instanceof ApiError && error.code === 'network_error') {
+    return 'The library cannot be reached, and this book is not saved on this device. Reconnect, or save it for offline from the shelf.'
+  }
   if (error instanceof ApiError && error.status === 404) {
     return 'This book is no longer on the server. It may have been deleted.'
   }
@@ -217,11 +230,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const progressClosed = useRef(false)
   const flushRef = useRef<(keepalive?: boolean) => void>(() => {})
 
+  /* one notice per session: `danger` for a write that will not happen, `info`
+   * for one that is waiting on the device */
   const notifyProgressFailure = useCallback(
-    (message: string) => {
+    (message: string, tone: 'danger' | 'info' = 'danger') => {
       if (progressNotified.current) return
       progressNotified.current = true
-      toast({ message, tone: 'danger' })
+      toast({ message, tone })
     },
     [toast],
   )
@@ -264,6 +279,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
             void signOut()
+            return
+          }
+
+          /* No network is not a lost position: the write goes to the device's
+           * queue and leaves when the API answers again (ADR-0031). */
+          if (failure instanceof ApiError && failure.code === 'network_error') {
+            queueOfflineProgress(pending.bookId, pending.progress)
+            notifyProgressFailure(
+              'Offline: your reading position stays on this device and syncs when the library is reachable.',
+              'info',
+            )
             return
           }
 
@@ -312,6 +338,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         sequence: progressSequence.current,
         attempts: 0,
       }
+      /* the device's own copy of the position: an offline open resumes here
+       * even if the write never leaves */
+      rememberPosition(id, { bookId: id, ...next, updatedAt: progressCapture.current })
       armFlush(900)
     },
     [armFlush],
@@ -371,9 +400,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
          * and saving it would overwrite the position that is actually stored. */
         const loadProgress = async (): Promise<ReadingProgress | null> => {
           try {
-            return await getProgress(bookId)
+            const stored = await getProgress(bookId)
+            if (stored) rememberPosition(bookId, stored)
+            return stored
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 401) throw failure
+            /* offline: the position the device remembers is the newest one this
+             * reader captured, which is exactly what an offline open wants */
+            if (failure instanceof ApiError && failure.code === 'network_error') {
+              return recallPosition(bookId)
+            }
             if (!disposed) {
               progressWritable.current = false
               notifyProgressFailure(
@@ -384,8 +420,23 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
+        /* The drawer cannot open a book it knows nothing about; the copy saved
+         * for offline carries the detail it was saved with (ADR-0031). */
+        const loadDetail = async (): Promise<BookDetail> => {
+          try {
+            return await getBook(bookId)
+          } catch (failure) {
+            if (failure instanceof ApiError && failure.status === 401) throw failure
+            if (failure instanceof ApiError && failure.code === 'network_error') {
+              const saved = await readOfflineDetail(bookId)
+              if (saved) return saved
+            }
+            throw failure
+          }
+        }
+
         const [detail, savedProgress, savedAnnotations] = await Promise.all([
-          getBook(bookId),
+          loadDetail(),
           loadProgress(),
           optional<ReaderAnnotation[]>(listAnnotations(bookId), []),
         ])
@@ -399,13 +450,15 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         setAnnotations(savedAnnotations)
         setPhase('downloading')
 
-        const file = await downloadBookFile(bookId, {
+        const { file, source } = await openBookFile(bookId, {
           signal: controller.signal,
           onProgress: (value) => {
             if (!disposed) setProgress(value)
           },
         })
         if (disposed) return
+        /* a saved copy is already here: the progress bar has nothing to report */
+        if (source === 'cache') setProgress(1)
         setPhase('preparing')
 
         await loadFoliate()

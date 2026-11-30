@@ -1,4 +1,4 @@
-import { BookOpen, Pencil, Trash2 } from 'lucide-react'
+import { BookOpen, Download, Pencil, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { BookSummary } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
@@ -10,6 +10,12 @@ import { FileBadge } from '../../src/components/FileBadge'
 import { coverUrl } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate } from '../lib/format'
+import { useOffline } from '../lib/offline'
+
+/** `save` reports a fraction; a whole number is all the button can show. */
+function savingLabel(fraction: number): string {
+  return `Saving… ${Math.min(99, Math.round(fraction * 100))}%`
+}
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -33,6 +39,8 @@ export function BookDrawer({
   onEdit: (book: BookSummary) => void
   onDelete: (book: BookSummary) => void
 }) {
+  const { online, saved, saving, available, save, remove } = useOffline()
+
   return (
     <Drawer
       open={Boolean(book)}
@@ -84,6 +92,15 @@ export function BookDrawer({
               </Row>
               <Row label="Size">{formatBytes(book.size)}</Row>
               <Row label="Added">{formatDate(book.addedAt)}</Row>
+              <Row label="Offline">
+                {saved.has(book.id) ? (
+                  <Badge tone="accent" dot>
+                    Saved on this device
+                  </Badge>
+                ) : (
+                  <span className="text-meta text-ink-muted">Not saved</span>
+                )}
+              </Row>
             </dl>
           </div>
 
@@ -108,6 +125,45 @@ export function BookDrawer({
               </div>
             ) : (
               <p className="mt-1 text-meta text-ink-muted">None imported.</p>
+            )}
+          </div>
+
+          {/* Explicit per book, never automatic: the library is far larger than
+              any device's quota (ADR-0012, ADR-0031). */}
+          <div className="rounded-xl bg-shell p-3.5 ring-1 ring-inset ring-line">
+            <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
+              Offline reading
+            </p>
+            {saved.has(book.id) ? (
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <p className="text-meta text-ink-soft">
+                  The file is on this device ({formatBytes(book.size)}). It opens with the network
+                  off.
+                </p>
+                <Button
+                  variant="quiet"
+                  icon={<Trash2 size={14} strokeWidth={1.8} aria-hidden />}
+                  onClick={() => void remove(book.id)}
+                >
+                  Remove
+                </Button>
+              </div>
+            ) : (
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <p className="text-meta text-ink-soft">
+                  {available
+                    ? 'Download it to this device to read it without a connection.'
+                    : 'This browser cannot keep books on the device.'}
+                </p>
+                <Button
+                  variant="secondary"
+                  disabled={!available || !online || saving !== null}
+                  icon={<Download size={14} strokeWidth={1.8} aria-hidden />}
+                  onClick={() => void save(book)}
+                >
+                  {saving?.id === book.id ? savingLabel(saving.fraction) : 'Save'}
+                </Button>
+              </div>
             )}
           </div>
         </div>

@@ -8,7 +8,8 @@ import {
   type ReactNode,
 } from 'react'
 import type { SessionUser } from '../../shared/auth.ts'
-import { getSession, login, loginErrorMessage, logout } from './api.ts'
+import { ApiError, getSession, login, loginErrorMessage, logout } from './api.ts'
+import { forgetSession, recallSession, rememberSession } from './offlineStore.ts'
 
 type SessionStatus = 'loading' | 'anonymous' | 'authenticated'
 
@@ -38,14 +39,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       .then((session) => {
         if (!active) return
         if (session) {
+          rememberSession(session.user)
           setUser(session.user)
           setStatus('authenticated')
         } else {
+          forgetSession()
           setStatus('anonymous')
         }
       })
       .catch((failure: unknown) => {
         if (!active) return
+        /* With no network there is nothing to ask. The cookie is still there and
+         * the name was kept with it, so the shell opens the library; every call
+         * it makes fails honestly, and the first `401` signs out (ADR-0031). */
+        const offline = failure instanceof ApiError && failure.code === 'network_error'
+        const cached = offline ? recallSession() : null
+        if (cached) {
+          setUser(cached)
+          setStatus('authenticated')
+          return
+        }
         setError(loginErrorMessage(failure))
         setStatus('anonymous')
       })
@@ -61,6 +74,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     try {
       const session = await login({ username, password })
+      rememberSession(session.user)
       setUser(session.user)
       setStatus('authenticated')
       return true
@@ -80,6 +94,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch {
       /* the cookie may survive a dead network; the row still expires server-side */
     } finally {
+      forgetSession()
       setUser(null)
       setStatus('anonymous')
       setError(null)

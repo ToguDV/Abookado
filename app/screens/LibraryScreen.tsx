@@ -1,5 +1,5 @@
 import { LogOut, Plus, SearchX } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BookSummary, UploadBookResponse } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
 import { Button, IconButton } from '../../src/components/Button'
@@ -14,7 +14,8 @@ import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
 import { ApiError, coverUrl, deleteBook, libraryErrorMessage } from '../lib/api'
 import { shelfBook } from '../lib/covers'
-import { formatBytes, normalizeForSearch } from '../lib/format'
+import { formatBytes, formatDate, normalizeForSearch } from '../lib/format'
+import { useOffline } from '../lib/offline'
 import { useSession } from '../lib/session'
 import { useLibrary } from '../lib/useLibrary'
 import { BookDrawer } from '../components/BookDrawer'
@@ -26,6 +27,7 @@ const FILTERS = [
   { value: 'epub', label: 'EPUB' },
   { value: 'pdf', label: 'PDF' },
   { value: 'azw3', label: 'AZW3' },
+  { value: 'offline', label: 'Offline' },
   { value: 'review', label: 'Unclassified' },
 ]
 
@@ -61,7 +63,8 @@ function SkeletonShelf() {
 export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   const { user, signOut } = useSession()
   const { toast } = useToast()
-  const { books, loading, error, reload, add, replace, remove } = useLibrary({
+  const { online, saved, remove: removeOffline } = useOffline()
+  const { books, loading, error, stale, reload, add, replace, remove } = useLibrary({
     onUnauthorized: () => {
       void signOut()
     },
@@ -85,14 +88,17 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
 
     return (books ?? []).filter((book) => {
       if (filter === 'review' && !book.needsReview) return false
-      if (filter !== 'all' && filter !== 'review' && book.format !== filter) return false
+      if (filter === 'offline' && !saved.has(book.id)) return false
+      if (filter !== 'all' && filter !== 'review' && filter !== 'offline' && book.format !== filter) {
+        return false
+      }
       if (!needle) return true
 
       return normalizeForSearch(
         [book.title, ...book.authors, ...book.subjects].join(' '),
       ).includes(needle)
     })
-  }, [books, filter, query])
+  }, [books, filter, query, saved])
 
   /*
    * The rail is the shelf: the books that are still open, most recently read
@@ -108,6 +114,18 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
       .slice(0, RAIL_SIZE)
   }, [books, query])
+
+  /* coming back online is the moment the snapshot stops being the truth */
+  const wasOffline = useRef(false)
+  useEffect(() => {
+    if (!online) {
+      wasOffline.current = true
+      return
+    }
+    if (!wasOffline.current) return
+    wasOffline.current = false
+    void reload()
+  }, [online, reload])
 
   function handleImported(result: UploadBookResponse) {
     add(result.book)
@@ -134,6 +152,8 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     try {
       await deleteBook(target.id)
       remove(target.id)
+      /* the bytes on this device go with the book, not after it */
+      void removeOffline(target.id)
       setSelected((current) => (current?.id === target.id ? null : current))
       setDeleting(null)
       toast({ message: `Deleted "${target.title}"`, tone: 'success' })
@@ -254,6 +274,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
               {books
                 ? `${books.length} ${books.length === 1 ? 'book' : 'books'} · ${formatBytes(totalBytes)} on the server`
                 : 'Opening your shelf…'}
+              {saved.size > 0 && ` · ${saved.size} saved offline`}
               {user && ` · signed in as ${user.username}`}
             </p>
           </div>
@@ -268,6 +289,18 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
           </div>
         </div>
+
+        {stale !== null && (
+          <Alert
+            tone="warning"
+            title="Showing the catalogue saved on this device"
+            className="mb-6"
+          >
+            The library server cannot be reached. Saved books still open and your place is kept
+            here; everything else waits until the server answers. Last synced{' '}
+            {formatDate(stale)}.
+          </Alert>
+        )}
 
         {rail.length > 0 && (
           <Shelf
