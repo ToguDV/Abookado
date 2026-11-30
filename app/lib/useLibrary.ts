@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   FINISHED_FRACTION,
   GENRES,
+  genreLabel,
   type BookFormat,
   type BookSummary,
   type Genre,
 } from '../../shared/books.ts'
+import { foldForSearch } from '../../shared/search.ts'
 import { ApiError, libraryErrorMessage, listBooks } from './api.ts'
 import {
   forgetCatalogueBook,
@@ -42,6 +44,58 @@ function railOf(books: SnapshotBook[]): SnapshotBook[] {
     .filter((book) => book.progress !== null && book.progress < FINISHED_FRACTION)
     .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
     .slice(0, RAIL_SIZE)
+}
+
+/**
+ * The fields and the folding the server's `q` searches, over one book. It is the
+ * client's copy of that rule, kept for the two places a request cannot answer:
+ * the snapshot a cold offline boot shows, and the books saved on this device.
+ * The hyphen spelling is part of it: the server reads `Body-Mind-Spirit` for
+ * "body mind", so the copy must not be stricter than the query (ADR-0039).
+ */
+function searchableText(book: SnapshotBook): string {
+  const spellings = (value: string) => [value, value.replaceAll('-', ' ')]
+
+  return foldForSearch(
+    [
+      book.title,
+      ...book.authors,
+      ...book.subjects.flatMap(spellings),
+      ...(book.genres ?? []).flatMap((name) => [...spellings(name), genreLabel(name)]),
+    ].join(' '),
+  )
+}
+
+/** Exactly the set `GET /api/books` would answer for this query, over one book. */
+export function matchesQuery(book: SnapshotBook, query: LibraryQuery): boolean {
+  if (query.format && book.format !== query.format) return false
+  if (query.genre && !(book.genres ?? []).includes(query.genre)) return false
+  if (query.needsReview === true && !book.needsReview) return false
+  if (query.needsReview === false && book.needsReview) return false
+
+  const needle = foldForSearch(query.q)
+  return !needle || searchableText(book).includes(needle)
+}
+
+/** One book written where it sits, in a list the caller already holds. */
+function patchBook(list: SnapshotBook[], book: SnapshotBook): SnapshotBook[] {
+  return list.map((item) => (item.id === book.id ? book : item))
+}
+
+/**
+ * Drop the genres whose last carrier a local mutation removed. The facet list
+ * came from the server and this device cannot ask again without a load, so the
+ * change trims what it knows it emptied instead of leaving a chip that opens an
+ * empty shelf; the next load answers with the library's own set again.
+ */
+function trimFacets(facets: Genre[], emptied: SnapshotBook, remaining: SnapshotBook[]): Genre[] {
+  const dropped = new Set(
+    (emptied.genres ?? []).filter(
+      (name) => !remaining.some((book) => book.genres?.includes(name)),
+    ),
+  )
+
+  return dropped.size === 0 ? facets : facets.filter((name) => !dropped.has(name))
 }
 
 /**
@@ -164,12 +218,16 @@ export function useLibrary({
     if (!cursor || loading || loadingMore) return
 
     const id = requestId.current
+    /* `load` bumps the counter when the debounce fires, up to 250 ms after the
+       query changed: a click inside that window must not append a page of the
+       search the owner just replaced */
+    const asked = latest.current
     setLoadingMore(true)
     setMoreError(null)
 
     try {
-      const page = await listBooks({ ...latest.current, cursor, limit: PAGE_SIZE })
-      if (id !== requestId.current) return
+      const page = await listBooks({ ...asked, cursor, limit: PAGE_SIZE })
+      if (id !== requestId.current || asked !== latest.current) return
 
       setBooks((current) => {
         const seen = new Set((current ?? []).map((book) => book.id))
@@ -200,36 +258,52 @@ export function useLibrary({
   /*
    * An edit is written where the book sits in the snapshot: the shelf holds one
    * page, and replacing the stored catalogue with it would keep the edit and
-   * lose the library.
+   * lose the library. The rail is patched the same way, because a card on it is
+   * the same book and must not wait for a full load to show a new title.
    */
   const add = useCallback(
-    (book: BookSummary) => {
-      setBooks((current) => [book, ...(current ?? []).filter((item) => item.id !== book.id)])
+    (book: BookSummary, { duplicate = false }: { duplicate?: boolean } = {}) => {
+      /* the query on screen is a set the server chose: a book it excludes is not
+         on this shelf, so it is not in the count either */
+      if (matchesQuery(book, latest.current)) {
+        setBooks((current) => [book, ...(current ?? []).filter((item) => item.id !== book.id)])
+        /* a duplicate import wrote no row: it was already counted */
+        if (!duplicate) {
+          setTotal((current) => current + 1)
+          setTotalBytes((current) => current + book.size)
+        }
+      }
+
+      setRail((current) => patchBook(current, book))
       updateCatalogueBook(book)
-      setTotal((current) => current + 1)
-      setTotalBytes((current) => current + book.size)
     },
     [],
   )
 
   const replace = useCallback(
     (book: BookSummary) => {
-      setBooks((current) => (current ?? []).map((item) => (item.id === book.id ? book : item)))
+      const previous = books?.find((item) => item.id === book.id) ?? null
+      const next = patchBook(books ?? [], book)
+
+      setBooks((current) => patchBook(current ?? [], book))
+      setRail((current) => patchBook(current, book))
+      if (previous) setFacets((current) => trimFacets(current, previous, next))
       updateCatalogueBook(book)
     },
-    [],
+    [books],
   )
 
   const remove = useCallback(
     (id: number) => {
+      const gone = books?.find((item) => item.id === id) ?? null
+      const remaining = (books ?? []).filter((item) => item.id !== id)
+
       setBooks((current) => (current ?? []).filter((item) => item.id !== id))
-      forgetCatalogueBook(id)
       setRail((current) => current.filter((item) => item.id !== id))
+      if (gone) setFacets((current) => trimFacets(current, gone, remaining))
+      forgetCatalogueBook(id)
       setTotal((current) => Math.max(0, current - 1))
-      setTotalBytes((current) => {
-        const gone = books?.find((item) => item.id === id)
-        return Math.max(0, current - (gone?.size ?? 0))
-      })
+      setTotalBytes((current) => Math.max(0, current - (gone?.size ?? 0)))
     },
     [books],
   )

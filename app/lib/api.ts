@@ -108,7 +108,9 @@ export function listBooks(query: BookListQuery = {}): Promise<BookListResponse> 
   if (query.q) params.set('q', query.q)
   if (query.format) params.set('format', query.format)
   if (query.genre) params.set('genre', query.genre)
-  if (query.needsReview) params.set('needsReview', 'true')
+  /* both values are a filter, so `false` travels too: "needs review" and
+     "already classified" are two different shelves */
+  if (query.needsReview !== undefined) params.set('needsReview', String(query.needsReview))
   if (query.sort) params.set('sort', query.sort)
   if (query.limit) params.set('limit', String(query.limit))
   /* the cursor is opaque: it is put back exactly as the server minted it */
