@@ -87,21 +87,47 @@ export class FixedLayout extends HTMLElement {
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         this.#root.append(element)
-        if (!src) return { blank: true, element, iframe }
+        if (!src) return { index, blank: true, element, iframe }
         return new Promise(resolve => {
             iframe.addEventListener('load', () => {
                 const doc = iframe.contentDocument
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
-                resolve({
-                    element, iframe,
+                const frame = {
+                    index, doc, element, iframe,
                     width: parseFloat(width),
                     height: parseFloat(height),
                     onZoom,
-                })
+                }
+                // Abookado patch (ADR-0034): a page that is not re-rendered by
+                // its own handler keeps one painter for its whole life. A page
+                // that is (pdf.js, below) gets a fresh one per render.
+                if (!onZoom) this.#createOverlayer(frame)
+                resolve(frame)
             }, { once: true })
             iframe.src = src
         })
+    }
+
+    // Abookado patch (ADR-0034): `view.js` owns one `Overlayer` per document and
+    // paints annotations through it, but this renderer never asked for one, so a
+    // fixed-layout page had nowhere to paint. Announce it the same way the
+    // paginator does; `attach` puts the SVG over the page and replaces any
+    // previous one, because a re-render builds new nodes and every range drawn
+    // from the old ones is dead.
+    #createOverlayer(frame) {
+        this.dispatchEvent(new CustomEvent('create-overlayer', { detail: {
+            doc: frame.doc, index: frame.index,
+            attach: overlayer => {
+                frame.overlayer?.element.remove()
+                frame.overlayer = overlayer
+                Object.assign(overlayer.element.style, {
+                    position: 'absolute', top: '0', left: '0',
+                    width: '100%', height: '100%',
+                })
+                frame.doc.body.append(overlayer.element)
+            },
+        }}))
     }
     #render(side = this.#side) {
         if (!side) return
@@ -135,7 +161,15 @@ export class FixedLayout extends HTMLElement {
         const transform = frame => {
             let { element, iframe, width, height, blank, onZoom } = frame
             if (!iframe) return
-            if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
+            if (onZoom) {
+                // Abookado patch (ADR-0034): the handler re-renders the page at
+                // the new scale, which rebuilds the text layer. When it settles,
+                // hand out a fresh overlayer so the app repaints its ranges
+                // against the nodes that are actually on screen.
+                Promise.resolve(onZoom({ doc: frame.iframe.contentDocument, scale }))
+                    .then(() => this.#createOverlayer(frame))
+                    .catch(() => {})
+            }
             const iframeScale = onZoom ? scale : 1
             Object.assign(iframe.style, {
                 width: `${width * iframeScale}px`,
@@ -306,10 +340,15 @@ export class FixedLayout extends HTMLElement {
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
     getContents() {
-        return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
-            doc: frame.contentDocument,
-            // TODO: index, overlayer
-        }))
+        // Abookado patch (ADR-0034): `view.js` finds a page by its spine index
+        // and needs the painter bound to it; a bare `doc` answers neither.
+        return [this.#center, this.#left, this.#right]
+            .filter(frame => frame?.iframe?.contentDocument)
+            .map(frame => ({
+                index: frame.index,
+                overlayer: frame.overlayer,
+                doc: frame.iframe.contentDocument,
+            }))
     }
     destroy() {
         this.#observer.unobserve(this)

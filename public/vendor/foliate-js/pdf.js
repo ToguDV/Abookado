@@ -35,6 +35,12 @@ const render = async (page, doc, zoom) => {
     doc.querySelector('#canvas').replaceChildren(doc.adoptNode(canvas))
 
     const container = doc.querySelector('.textLayer')
+    // Abookado patch (ADR-0034): pdf.js's viewer builds its text layer once and
+    // replaces it on a re-render. Here the handler re-rendered into the same
+    // container, so every zoom appended a second copy of the same page: the
+    // old spans stayed in the document at the old scale, and a range CFI built
+    // against them pointed at text that was no longer where it was drawn.
+    container.replaceChildren()
     const textLayer = new pdfjsLib.TextLayer({
         textContentSource: await page.streamTextContent(),
         container, viewport,

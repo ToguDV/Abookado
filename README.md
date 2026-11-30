@@ -83,11 +83,11 @@ inside the book iframe; `Escape` closes the reader unless a drawer or popover is
 
 The reader remembers. On open it fetches the saved CFI and annotations, resolves the position
 against **this** book and drops it if it no longer resolves. Relocations are written back after
-900 ms and flushed on close, `pagehide` and `visibilitychange`. Selecting a passage on flowable
-EPUB opens a small palette: four highlight colours or a note. The annotations drawer lists
-bookmarks, highlights and notes, jumps to them and edits/deletes them. PDF and fixed-layout EPUB
-get page bookmarks; text highlights there are deliberately not offered until the range model is
-verified. A CFI is never reused across books (ADR-0010, ADR-0022).
+900 ms and flushed on close, `pagehide` and `visibilitychange`. Selecting a passage opens a small
+palette: four highlight colours or a note. That works in a reflowed EPUB and inside a PDF's text
+layer, and a fixed-layout page keeps a page bookmark as well. The annotations drawer lists
+bookmarks, highlights and notes, jumps to them and edits/deletes them (ADR-0034). A CFI is never
+reused across books (ADR-0010, ADR-0022).
 
 ### Install and read offline
 

@@ -215,9 +215,12 @@ A component is not done until all five steps are in:
 - Engine: `foliate-js`, MIT, plain ES modules, no types, no releases or tags — pinned by commit
   SHA `78914aef` under `public/vendor/foliate-js/`. `VENDORED.md` records the source, the patch and
   the update procedure; ADR-0021 records the decision.
-- **`pdf.js` carries two patches** (static asset base, trailing slash); without them the dev
-  server fails with a 500, then a MIME error, then a worker 404. The code is commented inline in
-  the vendored file and reproduced in ADR-0015.
+- **The vendored engine carries three code patches**, all commented inline and listed in
+  `VENDORED.md`: `pdf.js` resolves its assets from a static base and keeps the trailing slash
+  (otherwise the dev server answers 500, then a MIME error, then a worker 404 — ADR-0015);
+  `fixed-layout.js` hands each page document a painter; `pdf.js` clears the text layer before
+  rebuilding it (ADR-0034). Drop the last two and a PDF highlight silently never paints — nothing
+  throws, the draw is simply skipped.
 - **The engine is precached by `public/sw.js`** (a hard-coded list of its modules, not
   `vendor/pdfjs/`). Re-vendoring means updating that list, or a book saved for offline opens on
   the first visit only if a book was read online first.
@@ -230,8 +233,8 @@ A component is not done until all five steps are in:
 - **EPUB and PDF share one reader surface.** `folio-view` (paginator) renders both; PDF content
   is a canvas plus a text layer, so typography overrides do not apply to PDF — only zoom.
 - **Positions:** EPUB stores the range CFI from `relocate`; PDF/fixed-layout stores the base page
-  CFI. Text highlights are offered on flowable EPUB only; PDF gets page bookmarks until range
-  highlights are verified.
+  CFI. Annotations are the other way round: a highlight or a note stores the range it was selected
+  from in either format, and only a bookmark stores the page (ADR-0034).
 - **Writes:** progress is debounced 900 ms and flushed on close, `pagehide` and
   `visibilitychange` with `keepalive` — one debounced write at a time, which a keepalive flush may
   overlap. The client stamps each capture in `updatedAt`; the server stores it in
