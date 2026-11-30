@@ -1593,7 +1593,8 @@ the reader may want to see.
 ## ADR-0040 — Two offline readers converge by id, and a delete leaves a tombstone
 
 **Status** Accepted · 2026-12-08 · closes the backlog's *Two devices offline on the same book*,
-narrows gap 1
+narrows gap 1 · supersedes ADR-0037's rejected *Tombstones and a merge policy for two devices —
+still open (backlog item 4)*: the item is decided here
 
 **Context.** ADR-0023 ordered positions by the client's capture time and ADR-0037 gave an
 annotation an id the creating device mints, so a write can queue and a flush can replay. Both are
@@ -1627,15 +1628,21 @@ its own and a delete has to leave a record instead of erasing the only one.
   delete keeps the row and stamps the column with the client's capture of the delete. The list and
   every other read filter tombstones out, and a partial index (`annot_live`, same columns as
   `annot_book`, `where deleted_at is null`) keeps the list query the same shape it was.
-- **The newest capture for an id wins, whichever write it is.** `POST` inserts a new row, replays a
-  live one as a `200` with the stored row (ADR-0037, unchanged), and revives a tombstone only when
-  it carries a `createdAt` that is strictly newer than `deleted_at` — otherwise `409 deleted`. A
-  create with no capture time cannot revive one: it was stamped with the server's clock, so it has
+- **A delete always beats the row it tombstoned; only a strictly newer create revives the id.**
+  The two writes are not symmetric, and the asymmetry is the rule. `DELETE` on a live row
+  tombstones it unconditionally: it never compares `deletedAt` against `created_at`, because the
+  repository floors the stamp at `created_at + 1` (next bullet), so a tombstone always postdates
+  the row it hides — a delete captured 30 s before the create still wins, and that is deliberate:
+  the device that says "remove this" is the device holding the row. From then on the id stays
+  deleted, and the only write that undoes it is a create whose `createdAt` is **strictly newer**
+  than `deleted_at`; that revival answers `201`, like a create, because the row was written and
+  not re-sent. A create captured at or before the tombstone answers `409 deleted`, and a create
+  with no capture time cannot revive one at all: it was stamped with the server's clock, so it has
   nothing to prove it is newer, and the only client that replays an id is the queue, which always
-  carries the capture. A revival answers `201`, like a create: the row was written, not re-sent. `DELETE`
-  tombstones a live row and answers `204`; a replayed delete also answers `204`, moving
-  `deleted_at` forward only, so a replay cannot weaken a veto. `PATCH` and `getAnnotation` see live
-  rows only: a stale note patch can neither edit nor revive a deleted annotation.
+  carries the capture. `POST` inserts a new row or replays a live one as a `200` with the stored
+  row (ADR-0037, unchanged); `DELETE` on a tombstone answers `204` and moves `deleted_at` forward
+  only, so a replay cannot weaken a veto. `PATCH` and `getAnnotation` see live rows only: a stale
+  note patch can neither edit nor revive a deleted annotation.
 - **The delete's capture travels as a query parameter.** `DELETE /api/books/:id/annotations/:id?deletedAt=<ms>`,
   clamped by the same 24 h skew as a position and a create. It is a parameter of the request, not a
   document, so it does not get a body on a method that has no use for one.
@@ -1652,7 +1659,9 @@ its own and a delete has to leave a record instead of erasing the only one.
   deletedAt }`, flushed after the creates — a create then a delete of one id therefore ends absent
   in either order — and retried on `online` and the 30 s timer beside the create queue. The reader
   hides the row at once and the list subtracts queued deletes from what the server answered, so a
-  reopen before the flush does not bring the row back.
+  reopen before the flush does not bring the row back. When the device has no room to keep the
+  removal, the row stays on screen and the toast says the removal will not happen: hiding it there
+  would show as done what was just admitted to be impossible.
 - **A queued delete has no card, so nothing claims it synced.** The row is gone from the panel;
   the toast says "Removed on this device", which is all this device knows. *Not synced* stays what
   it was: a create that exists on screen and not in the library.
@@ -1717,11 +1726,18 @@ its own and a delete has to leave a record instead of erasing the only one.
   the `409`: tombstones do not cross the wire.
 - Gap 1 stays open for reading, and it says so: an offline open still lists only the creates this
   device is waiting to send.
-- The regression is measured, not asserted: `server/reader.merge.test.ts` replays two devices'
-  queues out of order against one book and asserts a single final annotation set and a single
-  position — a create on A, a delete on B and A's replayed create (no resurrection, `409`), a
-  delete followed by a re-create with a newer stamp (one row, revived), a flush replayed twice
-  (still one row, still `204`), and two positions arriving late (the newer capture, both devices
-  reading it back); `server/db.test.ts` migrates a version-6 library and proves its rows come out
-  live and the partial index is there. What the suite cannot do is two browsers offline at once:
-  the two-device replay is a server test, and the offline *delete* path is a hand check.
+- **Measured, and by which test.** The server-side guard is
+  `server/reader.merge.test.ts`: it replays two devices' queues out of order against one book and
+  asserts a single final annotation set and a single position — a create on A, a delete on B and
+  A's replayed create (no resurrection, `409`), a delete followed by a re-create with a newer
+  stamp (one row, revived), a flush replayed twice (still one row, still `204`), and a refused
+  late position answered with the stored row; `server/db.test.ts` migrates a version-6 library and
+  proves its rows come out live and the partial index is there. The position half of that file is a
+  **guard, not a regression test**: the ordering rule it exercises already held on `main`, so it
+  passes with the client repair reverted. The client half is measured against two real browsers:
+  `e2e/app.spec.ts`'s *two offline devices converge on one position and one set* puts two contexts
+  offline on one saved book, gives each a highlight and a position, reconnects both, and asserts
+  the device whose capture lost adopts the stored position and that both drawers list the same two
+  ids — remove the adoption from `flushOfflineProgress` and it fails. Still **hand-checked**: the
+  *online* refusal path in `flushProgress` (same one-line rule, no browser case), the offline
+  delete queue, and a `409` taking a painted card back.

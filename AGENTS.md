@@ -250,9 +250,10 @@ A component is not done until all five steps are in:
   last-write-wins (ADR-0023).
 - **An annotation's id is the client's.** It is a v4 UUID minted by the reader
   (`app/lib/ids.ts`), stored verbatim as `annot.id`, and `POST` is an idempotent insert: a
-  replayed flush answers `200` with the stored row and never makes a second one. A create the
-  API cannot take yet queues in `localStorage` and the drawer marks the card **Not synced**;
-  deleting a queued one only drops the entry (ADR-0037).
+  replayed flush answers `200` with the stored row, or `409` once the id is a tombstone, and never
+  makes a second one. A create the API cannot take yet queues in `localStorage` and the drawer
+  marks the card **Not synced**; deleting a queued one drops the entry **and** sends (or queues) a
+  tombstone for its id, so the replay cannot bring it back (ADR-0037, ADR-0040).
 - **A delete is a tombstone, ordered by the same capture time.** `annot.deleted_at` keeps the row
   and stamps when the removal was captured, so a queued create replayed afterwards answers `409`
   instead of resurrecting it; only a create captured later revives the id. Removals queue in
