@@ -212,20 +212,32 @@ trailer << /Root 1 0 R /Size 6 ${info ? '/Info 4 0 R' : ''} >>
 /**
  * A PDF 1.5 file whose cross-reference is a compressed stream and whose Info
  * dictionary lives inside a compressed object stream, the shape Word and
- * pdf.js write: there is no literal `4 0 obj` holding `/Title` for a text scan
+ * pdf.js write: there is no literal `N 0 obj` holding `/Title` for a text scan
  * to find, only a `/Type /XRef` stream, an `/Type /ObjStm` and a `startxref`.
  *
- * Built in one pass over bytes: object 6 is the last thing written, so its own
- * offset is the cursor at that moment, and the cross-reference rows can be
- * encoded (with the PNG Up predictor real files use) before it exists.
+ * The object stream packs three objects and the Info dict is the middle one, as
+ * in a real file: reading "the only object" or "the first object" picks the
+ * decoy outline entry that also carries a `/Title`, so the middle position is
+ * what makes the number lookup and the offset slice testable.
+ *
+ * Built in one pass over bytes: the cross-reference stream's own offset is the
+ * cursor at the moment it is written, and the rows can be encoded (with the PNG
+ * Up predictor real files use) before the stream that holds them exists.
  */
 export function buildCompressedPdf(options: {
   title?: string
   author?: string
   /** add an XMP packet claiming a different title, to pin the precedence */
   xmpTitle?: string
+  /** comment bytes before the cross-reference stream, to push the file past 6 MB */
+  padBytes?: number
 } = {}): Buffer {
-  const { title = 'Compressed Title', author = 'Compressed Author', xmpTitle } = options
+  const {
+    title = 'Compressed Title',
+    author = 'Compressed Author',
+    xmpTitle,
+    padBytes = 0,
+  } = options
   const escape = (value: string) =>
     value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
 
@@ -243,18 +255,44 @@ export function buildCompressedPdf(options: {
     write(`${id} 0 obj\n${body}\nendobj\n`)
   }
 
+  const objectStream = 4
+  const infoObject = 6
+  const xrefId = 8
+  const metadataId = 9
+
   write('%PDF-1.5\n')
-  object(1, `<< /Type /Catalog /Pages 2 0 R${xmpTitle ? ' /Metadata 7 0 R' : ''} >>`)
+  object(1, `<< /Type /Catalog /Pages 2 0 R${xmpTitle ? ` /Metadata ${metadataId} 0 R` : ''} >>`)
   object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
   object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>')
 
-  /* object 5 (the Info dictionary) lives inside object stream 4 */
-  const info = `<< /Title (${escape(title)}) /Author (${escape(author)}) /Producer (fixture) >>`
-  const header = '5 0 '
-  const packed = deflateSync(Buffer.from(header + info, 'latin1'))
+  /*
+   * Objects 5, 6 and 7 live inside object stream 4. Object 5 is an outline entry
+   * that carries a `/Title` too, and the document info (6) is packed second: a
+   * lookup that takes the first object would report the decoy.
+   */
+  const packedObjects = [
+    { number: 5, body: '<< /Title (Chapter One, A Decoy) /Parent 1 0 R >>' },
+    {
+      number: infoObject,
+      body: `<< /Title (${escape(title)}) /Author (${escape(author)}) /Producer (fixture) >>`,
+    },
+    { number: 7, body: '<< /Type /Annot /Subtype /Link /Contents (a third packed object) >>' },
+  ]
+
+  const pairs: string[] = []
+  const bodies: string[] = []
+  let packedCursor = 0
+  for (const packedObject of packedObjects) {
+    pairs.push(`${packedObject.number} ${packedCursor}`)
+    bodies.push(packedObject.body)
+    packedCursor += packedObject.body.length + 1 /* the newline before the next object */
+  }
+
+  const header = `${pairs.join(' ')} `
+  const packed = deflateSync(Buffer.from(header + bodies.join('\n'), 'latin1'))
   object(
-    4,
-    `<< /Type /ObjStm /N 1 /First ${header.length} /Filter /FlateDecode ` +
+    objectStream,
+    `<< /Type /ObjStm /N ${packedObjects.length} /First ${header.length} /Filter /FlateDecode ` +
       `/Length ${packed.length} >>\nstream\n${packed.toString('latin1')}\nendstream`,
   )
 
@@ -269,20 +307,28 @@ export function buildCompressedPdf(options: {
       '<?xpacket end="w"?>'
 
     object(
-      7,
+      metadataId,
       `<< /Type /Metadata /Subtype /XML /Length ${Buffer.byteLength(packet, 'latin1')} >>` +
         `\nstream\n${packet}\nendstream`,
     )
   }
 
-  const xrefId = 6
-  const size = xmpTitle ? 8 : 7
+  /*
+   * Padding is a comment, so it is legal PDF and it moves the cross-reference
+   * stream past the importer's 6 MB whole-file window without changing the
+   * objects: the same bytes read whole carry a title, read from two windows
+   * they must not be read at all.
+   */
+  if (padBytes > 0) write(`%${'x'.repeat(padBytes)}\n`)
+
+  const size = xmpTitle ? metadataId + 1 : xrefId + 1
   const xrefOffset = cursor
 
   /* /W [1 2 1]: type, then an offset or an object-stream number, then a generation or index */
   const rows = Array.from({ length: size }, (_, id): [number, number, number] => {
     if (id === 0) return [0, 0, 255]
-    if (id === 5) return [2, 4, 0]
+    const packedOffset = packedObjects.findIndex((packedObject) => packedObject.number === id)
+    if (packedOffset >= 0) return [2, objectStream, packedOffset]
     return [1, offsets.get(id) ?? xrefOffset, 0]
   })
 
@@ -301,7 +347,7 @@ export function buildCompressedPdf(options: {
   const table = deflateSync(encoded)
   object(
     xrefId,
-    `<< /Type /XRef /Size ${size} /W [1 2 1] /Index [0 ${size}] /Root 1 0 R /Info 5 0 R ` +
+    `<< /Type /XRef /Size ${size} /W [1 2 1] /Index [0 ${size}] /Root 1 0 R /Info ${infoObject} 0 R ` +
       `/Filter /FlateDecode /DecodeParms << /Columns ${columns} /Predictor 12 >> ` +
       `/Length ${table.length} >>\nstream\n${table.toString('latin1')}\nendstream`,
   )

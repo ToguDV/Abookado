@@ -254,6 +254,35 @@ test('prefers the object-stream Info dict over an XMP packet that disagrees', as
   await app.close()
 })
 
+test('falls back to the file name when a compressed xref is outside the whole-file window', async () => {
+  const { app, cookie } = setup({ maxUploadBytes: 20 * 1024 * 1024 })
+  const options = { title: 'The Pragmatic Programmer', author: 'Andrew Hunt' }
+
+  /* the same bytes read whole carry the title: the padding is what changes the answer */
+  const small = await upload(app, cookie, 'whole-window.pdf', buildCompressedPdf(options))
+  const smallBook = (small.json() as UploadBookResponse).book
+  assert.equal(smallBook.title, 'The Pragmatic Programmer')
+  assert.equal(smallBook.needsReview, false)
+
+  /*
+   * A 6 MB comment in front of the cross-reference stream keeps every offset in
+   * the file valid and makes the file too large for one read. The compressed
+   * path needs byte offsets, so it must not be attempted on the two windows:
+   * the answer is the file name, not whatever sits at a shifted offset.
+   */
+  const padded = buildCompressedPdf({ ...options, padBytes: 6 * 1024 * 1024 })
+  assert.ok(padded.length > 6 * 1024 * 1024)
+
+  const response = await upload(app, cookie, 'two-window.pdf', padded)
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'two-window')
+  assert.deepEqual(book.authors, [])
+  assert.equal(book.needsReview, true)
+  await app.close()
+})
+
 test('falls back to XMP when the PDF has no Info dictionary', async () => {
   const { app, cookie } = setup()
 
