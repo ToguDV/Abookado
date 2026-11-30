@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import type { LibraryBook } from '../lib/books'
 import { cn } from '../lib/cn'
 import { CoverArt } from './CoverArt'
@@ -8,6 +8,8 @@ type BookCoverProps = {
   /** The book's own jacket (same-origin). The generated art stays behind it as the fallback. */
   coverSrc?: string
   className?: string
+  /** Size set by the caller (the shelf sizes covers in px so it can pack rows). */
+  style?: CSSProperties
   progress?: boolean
   interactive?: boolean
   onClick?: () => void
@@ -23,6 +25,7 @@ export function BookCover({
   book,
   coverSrc,
   className,
+  style,
   progress,
   interactive,
   onClick,
@@ -54,11 +57,17 @@ export function BookCover({
   )
 
   if (!onClick) {
-    return <div className={base}>{art}</div>
+    return <div className={base} style={style}>{art}</div>
   }
 
   return (
-    <button type="button" onClick={onClick} aria-label={alt ?? `Open ${book.title}`} className={base}>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={alt ?? `Open ${book.title}`}
+      className={base}
+      style={style}
+    >
       {art}
     </button>
   )

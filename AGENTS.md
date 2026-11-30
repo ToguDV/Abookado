@@ -186,7 +186,8 @@ piece you need usually exists. If it does not fit, the order is fixed and no ste
 
 The failure this rule exists to prevent: `LibraryScreen` shipped its own grid while `Shelf`,
 `SpineShelf`, `BookCover` and `CoverArt` sat unused in the sheet (ADR-0025). The grid is gone:
-the browser is `SpineShelf`, extended with rows rather than copied (ADR-0028). A component that is
+the browser is the sheet's `Shelf` extended with rows rather than copied, and `SpineShelf` went
+back to the single-row showpiece it is (ADR-0029). A component that is
 in the catalogue and not in the app is either waiting for its screen or a decision nobody wrote
 down — and "we did not look" is not a decision.
 

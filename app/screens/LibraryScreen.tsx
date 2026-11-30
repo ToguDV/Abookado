@@ -9,7 +9,6 @@ import { FilterChips } from '../../src/components/FilterChips'
 import { SearchField } from '../../src/components/SearchField'
 import { Shelf } from '../../src/components/Shelf'
 import { Skeleton } from '../../src/components/Skeleton'
-import { SpineShelf } from '../../src/components/SpineShelf'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
@@ -34,20 +33,24 @@ const FILTERS = [
 const FINISHED_AT = 0.995
 const RAIL_SIZE = 6
 
-/** The shelf's shape while the first list arrives: two rows of unborn spines. */
+/** The shelf's shape while the first list arrives: two rows of unborn covers. */
 function SkeletonShelf() {
   return (
     <div aria-hidden>
       {Array.from({ length: 2 }, (_, row) => (
         <div key={row}>
-          <div className="flex items-end gap-1 overflow-hidden pt-10">
-            {Array.from({ length: 40 }, (_, index) => (
-              <Skeleton key={index} variant="spine" className="shrink-0" />
+          <div className="flex items-end gap-3.5 overflow-hidden pt-4">
+            {Array.from({ length: 24 }, (_, index) => (
+              <Skeleton
+                key={index}
+                variant="cover"
+                className="h-[160px] w-[107px] shrink-0"
+              />
             ))}
           </div>
           <div>
-            <div className="h-[2px] bg-line/70" />
-            <div className="h-[7px] bg-plank/90 shadow-plank" />
+            <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+            <div className="h-[9px] bg-plank shadow-shelf" />
           </div>
         </div>
       ))}
@@ -199,15 +202,19 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     )
   } else {
     /*
-     * The browser is the sheet's shelf: search and filters decide which books
-     * stand on it, the width decides how many rows they need. One click opens
-     * the drawer, where the jacket and the metadata live.
+     * The browser is the sheet's shelf, the shape the rail already uses: search
+     * and filters decide which books stand on it and the width how many rows
+     * they take. A click opens the drawer, where the metadata lives.
      */
     content = (
-      <SpineShelf
+      <Shelf
         rows
-        expand={false}
-        books={visible.map(shelfBook)}
+        title="All books"
+        progress
+        books={visible.map((book) => ({
+          ...shelfBook(book),
+          coverSrc: book.hasCover ? coverUrl(book.id) : undefined,
+        }))}
         onOpen={(book) => {
           const summary = visible.find((item) => String(item.id) === book.id)
           if (summary) setSelected(summary)

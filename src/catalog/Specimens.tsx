@@ -33,12 +33,6 @@ import { usePersistentState } from '../lib/usePersistentState'
 const reading = byStatus('reading')
 const next = byStatus('next')
 
-/** The sheet's twelve books, repeated with unique ids: the row packer needs more
- * than one shelf's worth to show, and the open spine is 222 px wide. */
-const shelfTest = [0, 1, 2].flatMap((copy) =>
-  books.map((book) => ({ ...book, id: `${book.id}-${copy}` })),
-)
-
 /**
  * The sheet has no external images, so this data URI stands in for the cover an
  * EPUB carries: `BookCover` paints it over the generated jacket and falls back
@@ -142,23 +136,27 @@ export function ShelfSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void 
   const { toast } = useToast()
 
   return (
-    <Shelf
-      title="All books"
-      books={books.slice(0, 8).map((book, index) =>
-        index === 1 ? { ...book, coverSrc: fileCover } : book,
-      )}
-      progress
-      action
-      onAction={() =>
-        toast({ message: 'The app\u2019s library screen is the full shelf', tone: 'info' })
-      }
-      onOpen={onOpen}
-    />
+    <div className="w-full space-y-9">
+      <Shelf
+        title="Continue reading"
+        books={books.slice(0, 6).map((book, index) =>
+          index === 1 ? { ...book, coverSrc: fileCover } : book,
+        )}
+        progress
+        action
+        onAction={() =>
+          toast({ message: 'The rail is the sheet\u2019s horizontal shelf', tone: 'info' })
+        }
+        onOpen={onOpen}
+      />
+
+      <Shelf title="All books" books={books} rows progress onOpen={onOpen} />
+    </div>
   )
 }
 
 export function SpineSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {
-  return <SpineShelf books={shelfTest} rows onOpen={onOpen} initialId="summer-0" />
+  return <SpineShelf books={books} onOpen={onOpen} initialId="summer" />
 }
 
 export function PreviewSpecimen({ onOpen }: { onOpen: (book: LibraryBook) => void }) {
