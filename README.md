@@ -32,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 31 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | the append-only ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -428,7 +428,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            36 append-only ADRs, each with its evidence
+  DECISIONS.md            append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
