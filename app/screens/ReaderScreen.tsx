@@ -565,6 +565,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             }
           })
 
+          /* The palette is a portal in this window and the text lives in the
+           * frame's, so a click in the book never reaches the document-level
+           * dismissal: without this the menu stayed over the page it was opened
+           * from, and nothing but Escape or a page turn took it away. Pressing
+           * down also starts a new drag, whose selection reopens it on mouseup. */
+          doc.addEventListener('mousedown', () => setSelection(null))
+
           doc.addEventListener('mouseup', () => {
             /* the selection is final after the mouseup has bubbled */
             window.setTimeout(() => {
