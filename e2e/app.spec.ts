@@ -301,6 +301,56 @@ test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highligh
   await expect.poll(() => paintedRects(page)).toBe(0)
 })
 
+/** The genre set the server holds for one book, read straight from the catalogue. */
+async function storedGenres(page: Page, title: string): Promise<string[]> {
+  const response = await page.request.get('/api/books')
+  expect(response.ok()).toBe(true)
+  const body = (await response.json()) as {
+    books: Array<{ title: string; genres: string[] }>
+  }
+  return body.books.find((book) => book.title === title)?.genres ?? []
+}
+
+/**
+ * The edit dialog sends genres only when the owner touched them. The list is a
+ * replacement, and a copy of the catalogue saved before genres existed has no
+ * field at all, so sending what such a copy knows would delete the server's set
+ * (ADR-0038).
+ */
+test('editing a book whose genres the client never saw keeps the server set', async ({ page }) => {
+  await signIn(page)
+  expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
+
+  /* an older shell answered without genres: open the shelf the way it did */
+  await page.route('**/api/books', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    const body = (await response.json()) as { books: Array<Record<string, unknown>> }
+    for (const book of body.books) delete book.genres
+    await route.fulfill({ response, json: body })
+  })
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  /* the drawer reads the gap as a genre gap, and the review word stays its own */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await expect(page.getByText('No genre yet.')).toBeVisible()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  /* nothing typed and nothing picked: the patch must not name genres at all */
+  await page
+    .getByRole('dialog', { name: 'Edit details' })
+    .getByRole('button', { name: 'Save changes' })
+    .click()
+  await expect(page.getByRole('dialog', { name: 'Edit details' })).toHaveCount(0)
+  expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
+
+  /* the screen is the live catalogue again for the specs that follow */
+  await page.unroute('**/api/books')
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
 /**
  * The point of the change: pdf.js asks for the windows it needs, so the first
  * page paints with most of the file still on the server. Every byte here is
@@ -631,4 +681,73 @@ test('a saved PDF opens with the network off, before it was ever read', async ({
   expect(missing).toEqual([])
 
   await context.setOffline(false)
+})
+
+const NEIGHBOUR_TITLE = 'Smoke History'
+
+/**
+ * The loop the owner actually walks: the importer derives a genre from the
+ * file's subjects, the owner adds one by hand, and the shelf's genre row is
+ * built from the books that carry one. A genre the dialog only remembered
+ * would fail the reload; a chip wired to nothing would fail the narrowing.
+ */
+test('a genre picked by hand survives a reload and narrows the shelf', async ({ page }) => {
+  await signIn(page)
+
+  /* a second book, so "narrowed" is one book and not an empty shelf. Its own
+     subjects say History, so nothing but the pick can carry Fantasy */
+  await importBook(
+    page,
+    'smoke-history.epub',
+    buildReadableEpub({ title: NEIGHBOUR_TITLE, subjects: ['History'] }),
+  )
+  await expect(
+    shelf(page, 'All books').getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` }),
+  ).toBeVisible()
+
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Edit details' })
+
+  /* the file's subject arrived as a genre and stays one: the pick is added to
+     the set, not swapped in for it */
+  /* exact, or "Fiction" also matches Nonfiction, Science Fiction and Historical
+     Fiction: the labels contain the word */
+  await expect(dialog.getByRole('checkbox', { name: 'Fiction', exact: true })).toBeChecked()
+
+  /* The checkbox input is visually hidden behind its label, so a pointer click
+     hits the label and the hit check refuses it. The keyboard is the path the
+     control is built for, and it is the same `change` React listens to. */
+  const picked = dialog.getByRole('checkbox', { name: 'Fantasy', exact: true })
+  await picked.press('Space')
+  await expect(picked).toBeChecked()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  /* the drawer reads the row the PATCH answered with, not the dialog's state */
+  await expect(
+    page.getByRole('dialog', { name: EPUB_TITLE }).getByText('Fantasy', { exact: true }),
+  ).toBeVisible()
+
+  /* a reload throws away every copy the client held: what is left came from SQLite */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await expect(
+    page.getByRole('dialog', { name: EPUB_TITLE }).getByText('Fantasy', { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
+  /* the chip row is the shelf's own set, so Fantasy is there because one book
+     now carries it, and pressing it leaves that one book on the shelf */
+  const genres = page.getByRole('group', { name: 'Filter by genre' })
+  const chip = genres.getByRole('button', { name: 'Fantasy' })
+  await chip.click()
+  await expect(chip).toHaveAttribute('aria-pressed', 'true')
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: `Open ${EPUB_TITLE}` })).toBeVisible()
+  await expect(books.getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` })).toHaveCount(0)
+  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
 })

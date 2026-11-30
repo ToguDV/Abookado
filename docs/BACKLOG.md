@@ -12,31 +12,17 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 1 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
-| 2 | PDF metadata inside object streams | medium | a real title is reported as missing |
-| 3 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 4 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 5 | Two devices offline on the same book | large | needs a design, not a patch |
+| 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
+| 2 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
+| 3 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
+| 4 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
 ---
 
-## 1. Genres: write them, edit them, filter by them
-
-**Why later.** The column is already reserved and empty. `tag.kind` accepts `genre`, the import
-writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI edits either
-(gap 5). So a shelf can filter by subject but not by the thing a reader actually browses by.
-
-**Scope.** A genre list in the import mapper (small, closed set, not free text), an edit surface in
-`EditBookDialog` reusing the existing tag input, and a filter chip in the library bar. Keep
-`subject` as the imported, free-text kind — do not collapse the two.
-
-**Done when** a genre set by hand survives reload, a book imported with a recognisable subject gets
-one, and the filter narrows the shelf.
-
-## 2. PDF metadata inside object streams
+## 1. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
 file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
@@ -48,10 +34,10 @@ import, not throw.
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
 
-## 3. The library pages, instead of one list
+## 2. The library pages, instead of one list
 
 **Why later.** One request and client-side filtering is correct at today's ten books and wrong at
-two thousand (gap 6). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
+two thousand (gap 5). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
 is that decision, and it needs a number to justify it, not a hunch.
 
 **Scope.** `GET /api/books` takes `q`, `format` and a cursor; the shelf renders a page and appends.
@@ -62,7 +48,7 @@ reach is enough.
 **Done when** the first request for a large library returns a bounded page, search hits the server,
 and the shelf shows the same result set the client filter used to.
 
-## 4. Sessions that slide, a throttle that survives a restart
+## 3. Sessions that slide, a throttle that survives a restart
 
 **Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
 (gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
@@ -75,7 +61,7 @@ writes on every request: the design goal was one indexed read per protected requ
 **Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
 mid-throttle keeps answering `429` with `Retry-After`.
 
-## 5. Two devices offline on the same book
+## 4. Two devices offline on the same book
 
 **Why last.** It is the one item that cannot be patched into the current model. The capture-time
 guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time

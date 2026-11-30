@@ -1,6 +1,6 @@
 import { BookOpen, Download, Pencil, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { BookSummary } from '../../shared/books.ts'
+import { genreLabel } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
 import { Badge } from '../../src/components/Badge'
 import { BookCover } from '../../src/components/BookCover'
@@ -11,6 +11,7 @@ import { coverUrl } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate } from '../lib/format'
 import { useOffline } from '../lib/offline'
+import type { SnapshotBook } from '../lib/offlineStore'
 
 /** `save` reports a fraction; a whole number is all the button can show. */
 function savingLabel(fraction: number): string {
@@ -33,11 +34,11 @@ export function BookDrawer({
   onEdit,
   onDelete,
 }: {
-  book: BookSummary | null
+  book: SnapshotBook | null
   onClose: () => void
-  onRead: (book: BookSummary) => void
-  onEdit: (book: BookSummary) => void
-  onDelete: (book: BookSummary) => void
+  onRead: (book: SnapshotBook) => void
+  onEdit: (book: SnapshotBook) => void
+  onDelete: (book: SnapshotBook) => void
 }) {
   const { online, saved, saving, available, save, remove } = useOffline()
 
@@ -101,6 +102,33 @@ export function BookDrawer({
               searchable.
             </Alert>
           )}
+
+          {/* Genres arrive in `GENRES` order from the catalogue (the repository
+              sorts them), so they are mapped as they come: no second sort here.
+              A copy saved before genres existed has none to read, which is not
+              the same as a book the owner left empty. */}
+          <div>
+            <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
+              Genre
+            </p>
+            {book.genres && book.genres.length > 0 ? (
+              <>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {book.genres.map((genre) => (
+                    <Badge key={genre} tone="neutral">
+                      {genreLabel(genre)}
+                    </Badge>
+                  ))}
+                </div>
+                <p className="mt-2 text-meta text-ink-muted">
+                  Suggested by the file's subjects, or picked by you. The subjects below stay as
+                  the file wrote them.
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-meta text-ink-muted">No genre yet.</p>
+            )}
+          </div>
 
           <div>
             <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance } from 'fastify'
-import type { UploadBookResponse, UpdateBookRequest } from '../../shared/books.ts'
+import { GENRES, type UploadBookResponse, type UpdateBookRequest } from '../../shared/books.ts'
 import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
 import type { Db } from '../db.ts'
@@ -21,6 +21,7 @@ import {
   insertBook,
   listBooks,
   updateBook,
+  type BookPatch,
 } from './repository.ts'
 import { sendBookFile } from './file-response.ts'
 import {
@@ -55,6 +56,13 @@ const updateBody = {
       type: 'array',
       maxItems: 20,
       items: { type: 'string', minLength: 1, maxLength: 120 },
+    },
+    /* the set is closed on purpose: an unknown genre is a 400, never new free text */
+    genres: {
+      type: 'array',
+      maxItems: 5,
+      uniqueItems: true,
+      items: { type: 'string', enum: [...GENRES] },
     },
   },
 } as const
@@ -163,6 +171,7 @@ export function registerBookRoutes(
         coverMime: metadata.cover?.mime ?? null,
         titleSource: metadata.title ? 'file' : 'filename',
         subjects: metadata.subjects,
+        genres: metadata.genres,
       })
 
       return reply.code(201).send({ book, duplicate: false } satisfies UploadBookResponse)
@@ -192,7 +201,7 @@ export function registerBookRoutes(
     { preHandler: guard, schema: { params: idParams, body: updateBody } },
     async (request, reply) => {
       const body = request.body
-      const patch: { title?: string; authors?: string[]; subjects?: string[] } = {}
+      const patch: BookPatch = {}
 
       if (body.title !== undefined) {
         const title = cleanRequired(body.title, 512)
@@ -206,6 +215,11 @@ export function registerBookRoutes(
 
       if (body.subjects !== undefined) {
         patch.subjects = cleanSubjects(body.subjects)
+      }
+
+      /* the schema already guarantees these are genres from the closed set */
+      if (body.genres !== undefined) {
+        patch.genres = body.genres
       }
 
       const book = updateBook(db, request.params.id, patch)

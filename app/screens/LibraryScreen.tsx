@@ -1,6 +1,12 @@
 import { LogOut, Plus, SearchX } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { BookSummary, UploadBookResponse } from '../../shared/books.ts'
+import {
+  GENRES,
+  genreLabel,
+  type BookSummary,
+  type Genre,
+  type UploadBookResponse,
+} from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
 import { Button, IconButton } from '../../src/components/Button'
 import { ConfirmDialog } from '../../src/components/ConfirmDialog'
@@ -16,6 +22,7 @@ import { ApiError, coverUrl, deleteBook, libraryErrorMessage } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate, normalizeForSearch } from '../lib/format'
 import { useOffline } from '../lib/offline'
+import type { SnapshotBook } from '../lib/offlineStore'
 import { useSession } from '../lib/session'
 import { useLibrary } from '../lib/useLibrary'
 import { BookDrawer } from '../components/BookDrawer'
@@ -72,16 +79,46 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
+  const [genre, setGenre] = useState('all')
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [selected, setSelected] = useState<BookSummary | null>(null)
-  const [editing, setEditing] = useState<BookSummary | null>(null)
-  const [deleting, setDeleting] = useState<BookSummary | null>(null)
+  /* the drawer and the dialogs read a book off the shelf, which may be a copy
+     written before genres existed, so its `genres` may be absent */
+  const [selected, setSelected] = useState<SnapshotBook | null>(null)
+  const [editing, setEditing] = useState<SnapshotBook | null>(null)
+  const [deleting, setDeleting] = useState<SnapshotBook | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
   const totalBytes = useMemo(
     () => (books ?? []).reduce((sum, book) => sum + book.size, 0),
     [books],
   )
+
+  /*
+   * The genre row is built from the shelf, not from `GENRES`: an empty chip that
+   * matches nothing is a dead end. The order is still the canonical one, so the
+   * row moves only when a book arrives or leaves.
+   */
+  const genreItems = useMemo(() => {
+    const carried = new Set<Genre>()
+    for (const book of books ?? []) {
+      for (const name of book.genres ?? []) carried.add(name)
+    }
+
+    const chips = GENRES.filter((name) => carried.has(name)).map((name) => ({
+      value: name,
+      label: genreLabel(name),
+    }))
+
+    return chips.length > 0 ? [{ value: 'all', label: 'All genres' }, ...chips] : []
+  }, [books])
+
+  /*
+   * The selection is reconciled with the shelf before it is applied: a genre no
+   * book carries any more cannot stay active, or the filter outlives the chip
+   * that named it and an edit or a delete leaves the shelf empty with nothing
+   * pressed. Editing the genre back brings the chip, and the filter, back.
+   */
+  const activeGenre = genreItems.some((item) => item.value === genre) ? genre : 'all'
 
   const visible = useMemo(() => {
     const needle = normalizeForSearch(query)
@@ -92,13 +129,21 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       if (filter !== 'all' && filter !== 'review' && filter !== 'offline' && book.format !== filter) {
         return false
       }
+      if (activeGenre !== 'all' && !(book.genres ?? []).some((name) => name === activeGenre)) {
+        return false
+      }
       if (!needle) return true
 
       return normalizeForSearch(
-        [book.title, ...book.authors, ...book.subjects].join(' '),
+        [
+          book.title,
+          ...book.authors,
+          ...book.subjects,
+          ...(book.genres ?? []).flatMap((name) => [name, genreLabel(name)]),
+        ].join(' '),
       ).includes(needle)
     })
-  }, [books, filter, query, saved])
+  }, [activeGenre, books, filter, query, saved])
 
   /*
    * The rail is the shelf: the books that are still open, most recently read
@@ -171,6 +216,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   function clearFilters() {
     setQuery('')
     setFilter('all')
+    setGenre('all')
   }
 
   let content: ReactNode
@@ -211,7 +257,9 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         description={
           query
             ? `Nothing matches “${query}” with this filter.`
-            : 'No book in the library has this format or needs review.'
+            : activeGenre !== 'all'
+              ? 'No book in the library carries this genre with the other filters.'
+              : 'No book in the library has this format or needs review.'
         }
         action={
           <Button variant="secondary" onClick={clearFilters}>
@@ -281,12 +329,22 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
 
           <div className="flex w-full flex-col gap-2.5 lg:w-auto lg:items-end">
             <SearchField
-              placeholder="Search title, author or subject"
+              placeholder="Search title, author, subject or genre"
               value={query}
               onChange={setQuery}
               className="w-full lg:w-80"
             />
-            <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
+            {/* both chip rows are named: the first one is not "formats", it also
+                carries Offline and Unclassified, so a screen reader needs the
+                label to tell the two groups apart */}
+            <div role="group" aria-label="Filter the shelf">
+              <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
+            </div>
+            {genreItems.length > 0 && (
+              <div role="group" aria-label="Filter by genre">
+                <FilterChips items={genreItems} value={activeGenre} onChange={setGenre} />
+              </div>
+            )}
           </div>
         </div>
 

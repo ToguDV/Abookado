@@ -568,3 +568,205 @@ test('a missing file on disk answers 404 instead of a broken stream', async () =
   assert.equal(response.statusCode, 404)
   await app.close()
 })
+
+test('derives genres from the file subjects, on the response and on the detail', async () => {
+  const { app, cookie } = setup()
+  const epub = buildEpub({
+    title: 'A Wizard of Earthsea',
+    authors: ['Ursula K. Le Guin'],
+    subjects: ['Fiction / Fantasy'],
+  })
+
+  const response = await upload(app, cookie, 'earthsea.epub', epub)
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.deepEqual(book.genres, ['fiction', 'fantasy'])
+
+  const detail = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(detail.statusCode, 200)
+  assert.deepEqual((detail.json() as { book: BookDetail }).book.genres, ['fiction', 'fantasy'])
+  await app.close()
+})
+
+test('the import keeps every subject as the file wrote it', async () => {
+  const { app, cookie } = setup()
+  const subjects = ['Fiction / Fantasy', 'Space Opera', 'Essays']
+
+  const response = await upload(
+    app,
+    cookie,
+    'subjects.epub',
+    buildEpub({ title: 'Subjects Stay Text', authors: ['A'], subjects }),
+  )
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  /* the free text survives verbatim: no segment is renamed to a genre */
+  assert.deepEqual([...book.subjects].sort(), [...subjects].sort())
+  assert.equal(book.subjects.includes('Fiction / Fantasy'), true)
+  assert.equal(book.subjects.includes('Space Opera'), true)
+
+  /* while the closed set is derived beside it, never instead of it */
+  assert.deepEqual(book.genres, ['fiction', 'fantasy', 'science-fiction'])
+  await app.close()
+})
+
+test('a patch of one tag kind never wipes the other', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'tags.epub', buildEpub({ title: 'Tags', authors: ['A'], subjects: ['Essays'] }))
+  ).json() as UploadBookResponse
+  const url = `/api/books/${uploaded.book.id}`
+  assert.deepEqual(uploaded.book.genres, [])
+
+  const genresOnly = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { genres: ['poetry'] },
+  })
+  assert.equal(genresOnly.statusCode, 200)
+  const afterGenre = (genresOnly.json() as { book: BookDetail }).book
+  assert.deepEqual(afterGenre.genres, ['poetry'])
+  assert.deepEqual(afterGenre.subjects, ['Essays'])
+
+  const detail = await app.inject({ method: 'GET', url, headers: { cookie } })
+  assert.deepEqual((detail.json() as { book: BookDetail }).book.genres, ['poetry'])
+
+  let { books } = (await list(app, cookie)).json() as { books: BookDetail[] }
+  assert.deepEqual(books[0].genres, ['poetry'])
+  assert.deepEqual(books[0].subjects, ['Essays'])
+
+  const subjectsOnly = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { subjects: ['Letters', 'Diaries'] },
+  })
+  assert.equal(subjectsOnly.statusCode, 200)
+  const afterSubjects = (subjectsOnly.json() as { book: BookDetail }).book
+  assert.deepEqual(afterSubjects.genres, ['poetry'], 'a subjects patch wiped the genres')
+  assert.deepEqual([...afterSubjects.subjects].sort(), ['Diaries', 'Letters'])
+
+  ;({ books } = (await list(app, cookie)).json() as { books: BookDetail[] })
+  assert.deepEqual(books[0].genres, ['poetry'])
+  assert.deepEqual([...books[0].subjects].sort(), ['Diaries', 'Letters'])
+  await app.close()
+})
+
+test('a genre patch replaces the set in GENRES order and keeps the subjects', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'genres.epub', buildEpub({ title: 'Genres', authors: ['A'], subjects: ['Essays'] }))
+  ).json() as UploadBookResponse
+  const url = `/api/books/${uploaded.book.id}`
+
+  const patched = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { genres: ['history', 'biography'] },
+  })
+  assert.equal(patched.statusCode, 200)
+
+  const book = (patched.json() as { book: BookDetail }).book
+  assert.deepEqual(book.genres, ['biography', 'history'])
+  assert.deepEqual(book.subjects, ['Essays'])
+
+  const cleared = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { genres: [] },
+  })
+  assert.equal(cleared.statusCode, 200)
+  const clearedBook = (cleared.json() as { book: BookDetail }).book
+  assert.deepEqual(clearedBook.genres, [])
+  assert.deepEqual(clearedBook.subjects, ['Essays'])
+  await app.close()
+})
+
+test('an unknown or repeated genre is rejected, and the book is untouched', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'invalid.epub', buildEpub({ title: 'Invalid', authors: ['A'], subjects: ['Essays'] }))
+  ).json() as UploadBookResponse
+  const url = `/api/books/${uploaded.book.id}`
+
+  const unknown = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { genres: ['western'] },
+  })
+  assert.equal(unknown.statusCode, 400)
+  assert.deepEqual(unknown.json(), { error: 'invalid_request' })
+
+  const repeated = await app.inject({
+    method: 'PATCH',
+    url,
+    headers: { cookie },
+    payload: { genres: ['poetry', 'poetry'] },
+  })
+  assert.equal(repeated.statusCode, 400)
+  assert.deepEqual(repeated.json(), { error: 'invalid_request' })
+
+  const detail = await app.inject({ method: 'GET', url, headers: { cookie } })
+  const book = (detail.json() as { book: BookDetail }).book
+  assert.deepEqual(book.genres, [])
+  assert.deepEqual(book.subjects, ['Essays'])
+  await app.close()
+})
+
+test('deleting a book leaves no genre tag orphaned', async () => {
+  const { app, db, cookie } = setup()
+  const classified = (
+    await upload(app, cookie, 'classified.epub', buildEpub({ title: 'Classified', authors: ['A'], subjects: ['Poetry'] }))
+  ).json() as UploadBookResponse
+  const plain = (
+    await upload(app, cookie, 'unclassified.epub', buildEpub({ title: 'Unclassified', authors: ['B'] }))
+  ).json() as UploadBookResponse
+  assert.deepEqual(classified.book.genres, ['poetry'])
+  assert.deepEqual(plain.book.genres, [])
+
+  const genreTags = () =>
+    (db.prepare("select count(*) as count from tag where kind = 'genre'").get() as { count: number })
+      .count
+  const genreLinks = () =>
+    (
+      db
+        .prepare(
+          `select count(*) as count
+             from book_tag bt
+             join tag t on t.id = bt.tag_id
+            where t.kind = 'genre'`,
+        )
+        .get() as { count: number }
+    ).count
+
+  assert.equal(genreTags(), 1)
+  assert.equal(genreLinks(), 1)
+
+  const deleted = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${classified.book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(deleted.statusCode, 204)
+  assert.equal(genreTags(), 0)
+  assert.equal(genreLinks(), 0)
+
+  const survivor = await app.inject({
+    method: 'GET',
+    url: `/api/books/${plain.book.id}`,
+    headers: { cookie },
+  })
+  assert.equal(survivor.statusCode, 200)
+  assert.deepEqual((survivor.json() as { book: BookDetail }).book.genres, [])
+  await app.close()
+})
