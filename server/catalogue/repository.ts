@@ -1,4 +1,11 @@
-import type { BookDetail, BookFormat, BookSummary } from '../../shared/books.ts'
+import {
+  GENRES,
+  isGenre,
+  type BookDetail,
+  type BookFormat,
+  type BookSummary,
+  type Genre,
+} from '../../shared/books.ts'
 import type { Db } from '../db.ts'
 
 type BookRow = {
@@ -34,6 +41,7 @@ export type NewBook = {
   /** `filename` when the file carried no title and we used the file name. */
   titleSource: 'file' | 'filename'
   subjects: string[]
+  genres: Genre[]
   now?: number
 }
 
@@ -41,6 +49,7 @@ export type BookPatch = {
   title?: string
   authors?: string[]
   subjects?: string[]
+  genres?: Genre[]
 }
 
 const BOOK_SELECT = `
@@ -93,31 +102,55 @@ function authorsByBook(db: Db, bookIds: number[]): Map<number, string[]> {
   return map
 }
 
-function subjectsByBook(db: Db, bookIds: number[]): Map<number, string[]> {
-  const map = new Map<number, string[]>()
+/** Both tag kinds a book carries, read in one query. */
+export type BookTags = {
+  subjects: string[]
+  genres: Genre[]
+}
+
+const GENRE_ORDER = new Map<string, number>(GENRES.map((genre, index) => [genre, index]))
+
+/**
+ * Subjects keep the file's wording and their case-insensitive alphabetical order;
+ * genres are a closed set and come back in `GENRES` order, so the wire is stable.
+ */
+function tagsByBook(db: Db, bookIds: number[]): Map<number, BookTags> {
+  const map = new Map<number, BookTags>()
   if (bookIds.length === 0) return map
 
   /* one query for the whole list: no `in (...)` placeholder limit as the library grows */
   const rows = db
     .prepare(
-      `select bt.book_id, t.name
+      `select bt.book_id, t.name, t.kind
          from book_tag bt
          join tag t on t.id = bt.tag_id
         order by t.name collate nocase`,
     )
-    .all() as Array<{ book_id: number; name: string }>
+    .all() as Array<{ book_id: number; name: string; kind: string }>
 
   const wanted = new Set(bookIds)
   for (const row of rows) {
     if (!wanted.has(row.book_id)) continue
-    const list = map.get(row.book_id) ?? []
-    list.push(row.name)
-    map.set(row.book_id, list)
+
+    const tags = map.get(row.book_id) ?? { subjects: [], genres: [] }
+    map.set(row.book_id, tags)
+
+    if (row.kind === 'genre') {
+      /* a tag row could name something outside the set; the wire only carries genres */
+      if (isGenre(row.name)) tags.genres.push(row.name)
+    } else {
+      tags.subjects.push(row.name)
+    }
   }
+
+  for (const tags of map.values()) {
+    tags.genres.sort((a, b) => (GENRE_ORDER.get(a) ?? 0) - (GENRE_ORDER.get(b) ?? 0))
+  }
+
   return map
 }
 
-function toSummary(row: BookRow, authors: string[], subjects: string[]): BookSummary {
+function toSummary(row: BookRow, authors: string[], tags: BookTags): BookSummary {
   return {
     id: row.id,
     title: row.title,
@@ -127,20 +160,23 @@ function toSummary(row: BookRow, authors: string[], subjects: string[]): BookSum
     addedAt: row.added_at,
     hasCover: Boolean(row.cover_path),
     needsReview: row.title_source === 'filename' || authors.length === 0,
-    subjects,
+    subjects: tags.subjects,
+    genres: tags.genres,
     progress: row.fraction,
     lastReadAt: row.read_at,
   }
 }
 
-function toDetail(row: BookRow, authors: string[], subjects: string[]): BookDetail {
+function toDetail(row: BookRow, authors: string[], tags: BookTags): BookDetail {
   return {
-    ...toSummary(row, authors, subjects),
+    ...toSummary(row, authors, tags),
     originalName: row.original_name,
     language: row.language,
     updatedAt: row.updated_at,
   }
 }
+
+const noTags = (): BookTags => ({ subjects: [], genres: [] })
 
 export function listBooks(db: Db): BookSummary[] {
   const rows = db
@@ -149,10 +185,10 @@ export function listBooks(db: Db): BookSummary[] {
 
   const ids = rows.map((row) => row.id)
   const authors = authorsByBook(db, ids)
-  const subjects = subjectsByBook(db, ids)
+  const tags = tagsByBook(db, ids)
 
   return rows.map((row) =>
-    toSummary(row, authors.get(row.id) ?? [], subjects.get(row.id) ?? []),
+    toSummary(row, authors.get(row.id) ?? [], tags.get(row.id) ?? noTags()),
   )
 }
 
@@ -163,7 +199,7 @@ export function getBook(db: Db, id: number): BookDetail | null {
   return toDetail(
     row,
     authorsByBook(db, [id]).get(id) ?? [],
-    subjectsByBook(db, [id]).get(id) ?? [],
+    tagsByBook(db, [id]).get(id) ?? noTags(),
   )
 }
 
@@ -174,7 +210,7 @@ export function findBookByHash(db: Db, hash: string): BookDetail | null {
   return toDetail(
     row,
     authorsByBook(db, [row.id]).get(row.id) ?? [],
-    subjectsByBook(db, [row.id]).get(row.id) ?? [],
+    tagsByBook(db, [row.id]).get(row.id) ?? noTags(),
   )
 }
 
@@ -189,18 +225,38 @@ function replaceAuthors(db: Db, bookId: number, authors: string[], now: number):
   })
 }
 
-function replaceSubjects(db: Db, bookId: number, subjects: string[]): void {
-  db.prepare('delete from book_tag where book_id = ?').run(bookId)
+type TagKind = 'subject' | 'genre'
+
+/** Replaces the book's tags of one kind; the other kind is left untouched. */
+function replaceTagsOfKind(
+  db: Db,
+  bookId: number,
+  kind: TagKind,
+  names: readonly string[],
+): void {
+  db.prepare(
+    `delete from book_tag
+      where book_id = ?
+        and tag_id in (select id from tag where kind = ?)`,
+  ).run(bookId, kind)
 
   const insertTag = db.prepare('insert or ignore into tag (name, kind) values (?, ?)')
   const selectTag = db.prepare('select id from tag where name = ? and kind = ?')
   const link = db.prepare('insert or ignore into book_tag (book_id, tag_id) values (?, ?)')
 
-  for (const name of subjects) {
-    insertTag.run(name, 'subject')
-    const tag = selectTag.get(name, 'subject') as { id: number }
+  for (const name of names) {
+    insertTag.run(name, kind)
+    const tag = selectTag.get(name, kind) as { id: number }
     link.run(bookId, tag.id)
   }
+}
+
+function replaceSubjects(db: Db, bookId: number, subjects: string[]): void {
+  replaceTagsOfKind(db, bookId, 'subject', subjects)
+}
+
+function replaceGenres(db: Db, bookId: number, genres: Genre[]): void {
+  replaceTagsOfKind(db, bookId, 'genre', genres)
 }
 
 export function insertBook(db: Db, input: NewBook): BookDetail {
@@ -232,6 +288,7 @@ export function insertBook(db: Db, input: NewBook): BookDetail {
     const id = Number(result.lastInsertRowid)
     replaceAuthors(db, id, input.authors, now)
     replaceSubjects(db, id, input.subjects)
+    replaceGenres(db, id, input.genres)
 
     return getBook(db, id) as BookDetail
   })()
@@ -263,6 +320,7 @@ export function updateBook(
 
     if (patch.authors !== undefined) replaceAuthors(db, id, patch.authors, now)
     if (patch.subjects !== undefined) replaceSubjects(db, id, patch.subjects)
+    if (patch.genres !== undefined) replaceGenres(db, id, patch.genres)
 
     return getBook(db, id)
   })()
@@ -281,7 +339,7 @@ export function deleteBook(db: Db, id: number): DeletedBook | null {
     if (!row) return null
 
     db.prepare('delete from book where id = ?').run(id)
-    /* authors and subjects are shared between books; drop the unreferenced ones */
+    /* authors and tags (subjects, genres) are shared between books; drop the unreferenced ones */
     db.prepare(
       'delete from tag where id not in (select tag_id from book_tag)',
     ).run()

@@ -38,6 +38,8 @@ export function readEpubMetadata(path: string): ExtractedMetadata {
       title: firstField(document, 'title'),
       authors: allFields(document, 'creator'),
       subjects: allFields(document, 'subject'),
+      /* filled in by `extractMetadata`: the rule table lives one level up */
+      genres: [],
       language: firstField(document, 'language'),
       cover: null,
     }

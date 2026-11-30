@@ -25,6 +25,8 @@ export function readPdfMetadata(path: string): ExtractedMetadata {
     title: info.title ?? xmp.title,
     authors: info.author ? [info.author] : xmp.authors,
     subjects: xmp.subjects,
+    /* filled in by `extractMetadata`: the rule table lives one level up */
+    genres: [],
     language: xmp.language,
     cover: null,
   }

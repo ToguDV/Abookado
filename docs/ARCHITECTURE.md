@@ -159,9 +159,9 @@ Upload, import, browse, edit and delete — all behind the session.
 | Route | Does |
 | --- | --- |
 | `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
-| `GET /api/books` | summaries, newest first, with authors and subjects |
+| `GET /api/books` | summaries, newest first, with authors, subjects and genres |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
-| `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`; replaces lists |
+| `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
@@ -207,9 +207,9 @@ Rules that are not optional:
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
   real fraction and the file's own cover), then every book on the same `Shelf` with `rows`: jackets
   packed into as many rows as the width holds, one plank per row, each book's position where it has
-  one. Search (title/authors/subjects), format and `needsReview` filters, import dialog, detail
-  drawer, edit dialog, delete confirmation. One request: `BookSummary` carries `progress` /
-  `lastReadAt` (ADR-0026).
+  one. Search (title/authors/subjects/genres), format, genre and `needsReview` filters, import
+  dialog, detail drawer, edit dialog, delete confirmation. One request: `BookSummary` carries
+  `progress` / `lastReadAt` (ADR-0026).
 - **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
   (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
   (ADR-0019, narrowed by ADR-0026).
@@ -268,6 +268,12 @@ So: **import what the file claims, mark the rest as unclassified, and let the ow
 Author is canonicalised with the variants kept; tags accumulate instead of competing. This puts an
 edit surface in the app, which is why the component sheet needs input primitives, not just covers.
 
+Genres are the exception to "import what the file claims": a small rule table
+(`server/import/genres.ts`) derives them from the subjects at import, inside the closed set in
+`shared/books.ts`, deduplicated, in that set's order and capped at five. File text never writes
+one; the owner does, in the edit dialog (ADR-0038). Subjects stay the imported, free-text kind and
+are never collapsed into genres.
+
 ## What is simulated today
 
 | In the sheet | Reality |
@@ -308,6 +314,5 @@ this list by number.
    for more than seven days signs in again.
 4. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-5. `tag.kind` reserves `genre`, but only `subject` is written today; genres are not editable yet.
-6. The library screen filters client-side over one list request; pagination is unbuilt and would
+5. The library screen filters client-side over one list request; pagination is unbuilt and would
    be the first thing to change for a much larger library.

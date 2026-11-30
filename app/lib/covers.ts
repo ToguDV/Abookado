@@ -5,11 +5,17 @@ const TONES: Tone[] = ['moss', 'sage', 'mist', 'sand', 'stone', 'opal']
 const MOTIFS: Motif[] = ['sun', 'ridge', 'arch', 'lines', 'window', 'crescent', 'dot', 'wave']
 
 /**
+ * The part of a catalogue book a jacket is drawn from: the identity, the format
+ * and the position, whether or not the copy on this device knows its genres.
+ */
+type CoverSeed = Pick<BookSummary, 'id' | 'title' | 'authors' | 'format' | 'progress'>
+
+/**
  * The design system draws covers from a kit of tones and motifs. A real book
  * has no tone, so derive one from its identity: the same title always gets the
  * same jacket, and there is nothing to store.
  */
-function seedOf(book: BookSummary): number {
+function seedOf(book: CoverSeed): number {
   let hash = 2166136261
   for (const char of `${book.id}:${book.title}`) {
     hash ^= char.charCodeAt(0)
@@ -18,7 +24,7 @@ function seedOf(book: BookSummary): number {
   return hash >>> 0
 }
 
-export function coverBook(book: BookSummary): LibraryBook {
+export function coverBook(book: CoverSeed): LibraryBook {
   const seed = seedOf(book)
 
   return {
@@ -36,6 +42,6 @@ export function coverBook(book: BookSummary): LibraryBook {
 }
 
 /** The same jacket, carrying the position the server stored for this book. */
-export function shelfBook(book: BookSummary): LibraryBook {
+export function shelfBook(book: CoverSeed): LibraryBook {
   return { ...coverBook(book), progress: book.progress ?? 0 }
 }

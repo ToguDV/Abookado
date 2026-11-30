@@ -5,6 +5,50 @@
 
 export type BookFormat = 'epub' | 'pdf' | 'azw3'
 
+/**
+ * The closed set of genres, in canonical order. A genre is never free text: the
+ * importer derives it from a book file's subjects and the owner may pick it by
+ * hand. Subjects stay the imported, free-text kind.
+ */
+export const GENRES = [
+  'fiction',
+  'nonfiction',
+  'fantasy',
+  'science-fiction',
+  'mystery',
+  'thriller',
+  'romance',
+  'horror',
+  'historical-fiction',
+  'poetry',
+  'drama',
+  'biography',
+  'history',
+  'philosophy',
+  'science',
+  'technology',
+  'business',
+  'self-help',
+  'reference',
+  'children',
+] as const
+
+export type Genre = (typeof GENRES)[number]
+
+const GENRE_SET: ReadonlySet<string> = new Set(GENRES)
+
+export function isGenre(value: string): value is Genre {
+  return GENRE_SET.has(value)
+}
+
+/** `science-fiction` reads `Science Fiction`, `self-help` reads `Self Help`. */
+export function genreLabel(genre: Genre): string {
+  return genre
+    .split('-')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+}
+
 export type BookSummary = {
   id: number
   title: string
@@ -19,6 +63,8 @@ export type BookSummary = {
   /** The file did not carry a title or an author; the owner should fix it. */
   needsReview: boolean
   subjects: string[]
+  /** the closed set, chosen by the owner; empty when the owner has not picked one */
+  genres: Genre[]
   /** 0–1 position from the last accepted reading write; `null` when never opened */
   progress: number | null
   /** Unix epoch milliseconds of that write; `null` when never opened */
@@ -50,6 +96,8 @@ export type UpdateBookRequest = {
   /** Replaces the list; `[]` removes every author. */
   authors?: string[]
   subjects?: string[]
+  /** Replaces the list; `[]` removes every genre. */
+  genres?: Genre[]
 }
 
 export type BookErrorCode =

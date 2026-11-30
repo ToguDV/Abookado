@@ -17,7 +17,7 @@
  *
  * This file has no React in it: the provider is `app/lib/offline.tsx`.
  */
-import type { BookDetail, BookSummary } from '../../shared/books.ts'
+import type { BookDetail, BookSummary, Genre } from '../../shared/books.ts'
 import type { ReaderAnnotation, ReadingProgress, SaveProgressRequest } from '../../shared/reader.ts'
 import type { SessionUser } from '../../shared/auth.ts'
 import {
@@ -180,15 +180,24 @@ function drop(key: string): void {
   }
 }
 
-export type CatalogueSnapshot = { savedAt: number; books: BookSummary[] }
+/**
+ * A catalogue book as a snapshot holds it. A shell that predates genres wrote
+ * none, so the field is optional here: the absence is a fact about the copy on
+ * this device, and nothing may turn it into "the owner picked none" (ADR-0038).
+ */
+export type SnapshotBook = Omit<BookSummary, 'genres'> & { genres?: Genre[] }
+
+export type CatalogueSnapshot = { savedAt: number; books: SnapshotBook[] }
 
 /** The last catalogue the server answered with: what a cold offline boot shows. */
-export function rememberCatalogue(books: BookSummary[]): void {
+export function rememberCatalogue(books: SnapshotBook[]): void {
   writeJson(CATALOGUE_KEY, { savedAt: Date.now(), books } satisfies CatalogueSnapshot)
 }
 
 export function recallCatalogue(): CatalogueSnapshot | null {
   const snapshot = readJson<CatalogueSnapshot>(CATALOGUE_KEY)
+
+  /* read as written: a snapshot without `genres` says the set is unknown, not empty */
   return snapshot && Array.isArray(snapshot.books) ? snapshot : null
 }
 

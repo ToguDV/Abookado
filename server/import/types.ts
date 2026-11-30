@@ -1,4 +1,4 @@
-import type { BookFormat } from '../../shared/books.ts'
+import type { BookFormat, Genre } from '../../shared/books.ts'
 
 export type CoverImage = {
   data: Buffer
@@ -12,12 +12,14 @@ export type ExtractedMetadata = {
   title: string | null
   authors: string[]
   subjects: string[]
+  /** derived from `subjects` through the rule table; never edited from the file */
+  genres: Genre[]
   language: string | null
   cover: CoverImage | null
 }
 
 export function emptyMetadata(): ExtractedMetadata {
-  return { title: null, authors: [], subjects: [], language: null, cover: null }
+  return { title: null, authors: [], subjects: [], genres: [], language: null, cover: null }
 }
 
 export type ImportResult = ExtractedMetadata & {

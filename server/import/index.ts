@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import type { BookFormat } from '../../shared/books.ts'
 import { readAzw3Metadata } from './azw3.ts'
 import { readEpubMetadata } from './epub.ts'
+import { genresFromSubjects } from './genres.ts'
 import { readPdfMetadata } from './pdf.ts'
 import { cleanText, uniqueNames } from './text.ts'
 import { emptyMetadata, type ExtractedMetadata } from './types.ts'
@@ -48,16 +49,20 @@ export function extractMetadata(path: string, format: BookFormat): ExtractedMeta
           ? readPdfMetadata(path)
           : readAzw3Metadata(path)
 
+    const subjects = uniqueNames(
+      raw.subjects.map((subject) => cleanText(subject, 120)),
+      20,
+    )
+
     return {
       title: cleanText(raw.title, 512),
       authors: uniqueNames(
         raw.authors.map((author) => cleanText(author, 200)),
         5,
       ),
-      subjects: uniqueNames(
-        raw.subjects.map((subject) => cleanText(subject, 120)),
-        20,
-      ),
+      subjects,
+      /* the closed set, derived here; the subjects themselves stay file text */
+      genres: genresFromSubjects(subjects),
       language: cleanText(raw.language, 16),
       cover: raw.cover,
     }

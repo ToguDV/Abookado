@@ -39,7 +39,7 @@ type OfflineContextValue = {
   available: boolean
   /** Annotation ids waiting for the API, so the drawer can say so. */
   pending: Set<string>
-  save: (book: BookSummary) => Promise<void>
+  save: (book: Pick<BookSummary, 'id' | 'title' | 'format'>) => Promise<void>
   remove: (id: number) => Promise<void>
   /**
    * Keep a create the API would not take; it goes out on the next `online`.
@@ -191,7 +191,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   }, [flush])
 
   const save = useCallback(
-    async (book: BookSummary) => {
+    async (book: Pick<BookSummary, 'id' | 'title' | 'format'>) => {
       if (savingRef.current) return
       setSaving({ id: book.id, fraction: 0 })
 

@@ -51,6 +51,8 @@ export function readAzw3Metadata(path: string): ExtractedMetadata {
       title: cleanText(exth.updatedTitle ?? fullName, 512),
       authors: exth.authors,
       subjects: exth.subjects,
+      /* filled in by `extractMetadata`: the rule table lives one level up */
+      genres: [],
       language: cleanText(exth.language, 16),
       cover: null,
     }
