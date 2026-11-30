@@ -15,6 +15,7 @@ import {
   deleteOfflineBook,
   flushOfflineProgress,
   listOfflineBooks,
+  warmPdfEngine,
   writeOfflineBook,
 } from './offlineStore.ts'
 import { useSession } from './session'
@@ -132,6 +133,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         )
 
         setSaved((current) => new Set(current).add(book.id))
+        /* a PDF needs pdf.js itself on the device, and the first offline open
+           is the one that cannot fetch it (ADR-0036) */
+        if (book.format === 'pdf') warmPdfEngine()
         toast({ message: `Saved "${book.title}" on this device`, tone: 'success' })
       } catch (failure) {
         if (failure instanceof ApiError && failure.status === 401) {

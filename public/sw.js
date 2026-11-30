@@ -24,10 +24,11 @@ const COVERS = 'library-covers'
  * online once. `view.js` imports the format handlers dynamically, so leaving
  * them out would cache the entry point and nothing it needs.
  *
- * `vendor/pdfjs/` (5.3 MB) is deliberately absent: the PDF path caches itself
- * the first time a PDF is opened, and a reader who never opens one should not
- * download it. `public/vendor/foliate-js/VENDORED.md` says to keep this list in
- * sync when the engine is re-vendored.
+ * `vendor/pdfjs/` is not here on purpose: it is 5.3 MB and a reader who never
+ * opens a PDF should not pay for it, nor should the install wait on it. It is
+ * warmed when a PDF is saved (`PDFJS`, below) — ADR-0036.
+ * `public/vendor/foliate-js/VENDORED.md` says to keep these lists in sync when
+ * the engine is re-vendored.
  */
 const ENGINE = [
   'view.js',
@@ -58,6 +59,45 @@ const SHELL_URLS = [
   '/icons/icon-maskable-512.png',
   ...ENGINE,
 ]
+
+/*
+ * Every PDF needs these four, so saving a PDF is the moment to fetch them: the
+ * renderer, its worker and the two style sheets it reads at module load.
+ */
+const PDFJS_CORE = [
+  'pdf.mjs',
+  'pdf.worker.mjs',
+  'text_layer_builder.css',
+  'annotation_layer_builder.css',
+].map((file) => `/vendor/foliate-js/vendor/pdfjs/${file}`)
+
+/*
+ * The standard 14 fonts, unembedded: what a document that names Helvetica and
+ * ships no font file needs before it can draw a glyph. 804 KB for the set.
+ *
+ * `cmaps/` (169 files, 1.7 MB) stays out: only a CID-keyed CJK font needs one,
+ * pdf.js asks for the single file it needs, and the fetch handler caches it on
+ * the first online open. A CJK PDF saved offline therefore breaks on its first
+ * offline open — a recorded edge, not a silent one (ADR-0036).
+ */
+const PDFJS_FONTS = [
+  'FoxitDingbats.pfb',
+  'FoxitFixed.pfb',
+  'FoxitFixedBold.pfb',
+  'FoxitFixedBoldItalic.pfb',
+  'FoxitFixedItalic.pfb',
+  'FoxitSerif.pfb',
+  'FoxitSerifBold.pfb',
+  'FoxitSerifBoldItalic.pfb',
+  'FoxitSerifItalic.pfb',
+  'FoxitSymbol.pfb',
+  'LiberationSans-Bold.ttf',
+  'LiberationSans-BoldItalic.ttf',
+  'LiberationSans-Italic.ttf',
+  'LiberationSans-Regular.ttf',
+].map((file) => `/vendor/foliate-js/vendor/pdfjs/standard_fonts/${file}`)
+
+const PDFJS = [...PDFJS_CORE, ...PDFJS_FONTS]
 
 /** `GET /api/books/:id/cover` is the only API answer worth keeping. */
 const COVER_PATH = /^\/api\/books\/\d+\/cover$/
@@ -123,8 +163,18 @@ self.addEventListener('fetch', (event) => {
  */
 self.addEventListener('message', (event) => {
   const data = event.data
-  if (!data || data.type !== 'library-warm-shell' || !Array.isArray(data.urls)) return
-  event.waitUntil(warm(data.urls))
+  if (!data || typeof data.type !== 'string') return
+
+  if (data.type === 'library-warm-shell' && Array.isArray(data.urls)) {
+    event.waitUntil(warm(data.urls))
+    return
+  }
+
+  /* posted by the app when a PDF is saved for offline: best effort, and a
+     no-op for any file already in the cache (ADR-0036) */
+  if (data.type === 'library-warm-pdf') {
+    event.waitUntil(warm(PDFJS))
+  }
 })
 
 async function warm(urls) {
@@ -132,14 +182,16 @@ async function warm(urls) {
 
   await Promise.all(
     urls.map(async (url) => {
-      const path = new URL(url).pathname
+      /* the page hands over absolute URLs, the precache lists hold paths */
+      const target = new URL(url, self.location.origin)
+      if (target.origin !== self.location.origin) return
       /* book bytes and JSON are the app's business, never this cache's */
-      if (path.startsWith('/api/') || path === '/sw.js') return
-      if (await cache.match(url, { ignoreVary: true })) return
+      if (target.pathname.startsWith('/api/') || target.pathname === '/sw.js') return
+      if (await cache.match(target.href, { ignoreVary: true })) return
 
       try {
-        const response = await fetch(url)
-        if (response.ok) await cache.put(url, response.clone())
+        const response = await fetch(target.href)
+        if (response.ok) await cache.put(target.href, response.clone())
       } catch {
         /* a resource that vanished is not a reason to fail the handover */
       }

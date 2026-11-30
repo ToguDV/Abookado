@@ -446,3 +446,73 @@ test('a saved book opens with the network off, and its position syncs back', asy
     })
     .toBe(shown)
 })
+
+const OFFLINE_PDF_TITLE = 'Offline PDF'
+
+/**
+ * The tail of the offline story: an EPUB's engine is precached by the worker's
+ * install, but pdf.js is 3.7 MB that only a PDF reader needs, so it is fetched
+ * when a PDF is saved (ADR-0036). This is the visit that used to fail — a
+ * saved PDF whose reader was never opened online had no engine to open it
+ * with, and the failure looked like a book that would not load.
+ */
+test('a saved PDF opens with the network off, before it was ever read', async ({ page, context }) => {
+  await signIn(page)
+
+  /* nobody has opened this one, so nothing of pdf.js is in the cache yet */
+  await importBook(
+    page,
+    'offline-doc.pdf',
+    buildReadablePdf({ title: OFFLINE_PDF_TITLE, pages: 3 }),
+  )
+
+  /* the message needs a worker to land on: the save does the warming */
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true)
+
+  await shelf(page, 'All books')
+    .getByRole('button', { name: `Open ${OFFLINE_PDF_TITLE}` })
+    .click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('On device')).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
+  /* the renderer, its worker and the standard font the fixture's Helvetica
+     resolves to are all in the shell cache before the network goes */
+  for (const asset of [
+    '/vendor/foliate-js/vendor/pdfjs/pdf.mjs',
+    '/vendor/foliate-js/vendor/pdfjs/pdf.worker.mjs',
+    '/vendor/foliate-js/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
+  ]) {
+    await expect.poll(() => page.evaluate((url) => caches.match(url).then(Boolean), asset)).toBe(true)
+  }
+
+  const missing: string[] = []
+  page.on('requestfailed', (request) => {
+    if (request.url().includes('/vendor/')) missing.push(request.url())
+  })
+
+  await context.setOffline(true)
+  await page.reload()
+
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+
+  await shelf(page, 'All books')
+    .getByRole('button', { name: `Open ${OFFLINE_PDF_TITLE}` })
+    .click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+
+  /* the fixed-layout renderer really laid the page out, text layer included */
+  await expect(counter(page)).toHaveText('1 / 3')
+  await expect
+    .poll(() => pageFrame(page).locator('.textLayer span').count())
+    .toBeGreaterThan(3)
+
+  /* nothing of the engine was asked for and missing */
+  expect(missing).toEqual([])
+
+  await context.setOffline(false)
+})

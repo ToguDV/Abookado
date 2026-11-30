@@ -98,6 +98,11 @@ the first offline boot has an app and an engine. It **never** caches `/api/*` â€
 catalogue would be a lie the client cannot see through â€” with one exception, book covers, which
 never change under an id.
 
+pdf.js is 3.7 MB that only a PDF needs, so it is fetched when a PDF is **saved** and not at
+install: an EPUB-only reader pays nothing, the install never waits on it, and a saved PDF opens on
+the first offline visit instead of the second. Its CMaps (1.7 MB of CJK tables) are the one part
+left on the online-first path (ADR-0036).
+
 A book is offline only when you say so: the book drawer has a **Save** action with real download
 progress, and the **Offline** filter on the shelf lists what is on this device. Bytes go to
 IndexedDB (`app/lib/offlineStore.ts`), not to the worker's cache, so one book can be removed
@@ -414,7 +419,8 @@ e2e/
 playwright.config.ts      two real servers, one Chromium project, trace on failure
 public/
   manifest.webmanifest    install surface: name, icons, theme colours
-  sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031)
+  sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031),
+                          pdf.js warmed when a PDF is saved (ADR-0036)
   icons/                  generated PNGs (npm run icons)
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
@@ -422,7 +428,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            35 append-only ADRs, each with its evidence
+  DECISIONS.md            36 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
