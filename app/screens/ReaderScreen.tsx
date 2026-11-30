@@ -298,11 +298,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         keepalive,
         signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
       })
-        .then(({ applied }) => {
-          /* A refused write is not a failure: the server already holds a newer
-           * captured position, so this snapshot is obsolete and is neither
-           * retried nor resurrected. */
-          if (!applied) return
+        .then(({ progress: stored }) => {
+          /* The stored row is the library's answer whether or not the capture
+           * won: a refused write still has to reach the snapshot, or this
+           * device keeps the position it lost and an offline open of the book
+           * resumes there while the library holds another one (ADR-0040;
+           * `flushOfflineProgress` adopts it the same way). */
+          rememberPosition(pending.bookId, stored)
         })
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
@@ -1137,7 +1139,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
     /* a create still in the queue was minted here, so the entry can go: the
      * DELETE below is the intent, and it may land where the create did */
-    if (pending.has(annotation.id)) forgetAnnotation(annotation.id)
+    const wasPending = pending.has(annotation.id)
+    if (wasPending) forgetAnnotation(annotation.id)
 
     try {
       await deleteAnnotation(bookId, annotation.id, { deletedAt })
@@ -1149,20 +1152,24 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         return
       }
       if (retryableAnnotationFailure(failure)) {
-        const kept = queueDelete({ bookId, id: annotation.id, deletedAt })
+        if (!queueDelete({ bookId, id: annotation.id, deletedAt })) {
+          /* Nowhere to keep the intent: the row is still in the library, so it
+           * stays on screen. Hiding it here would show a removal that is not
+           * going to happen, and swallowing the queued create as well would
+           * lose the annotation entirely. */
+          if (wasPending) queueAnnotation(annotation)
+          toast({
+            message:
+              'There is no room on this device to keep the removal, and the library could not be reached. The annotation is still in the library.',
+            tone: 'danger',
+          })
+          return
+        }
         hideAnnotation(annotation)
-        toast(
-          kept
-            ? {
-                message: 'Removed on this device. It will sync when the library is reachable.',
-                tone: 'info',
-              }
-            : {
-                message:
-                  'There is no room on this device to keep the removal, and the library could not be reached.',
-                tone: 'danger',
-              },
-        )
+        toast({
+          message: 'Removed on this device. It will sync when the library is reachable.',
+          tone: 'info',
+        })
         return
       }
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
