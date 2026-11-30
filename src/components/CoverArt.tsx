@@ -57,15 +57,7 @@ const motifs: Record<Motif, ReactElement> = {
   ),
 }
 
-export function CoverArt({
-  book,
-  progress,
-  className,
-}: {
-  book: LibraryBook
-  progress?: boolean
-  className?: string
-}) {
+export function CoverArt({ book, className }: { book: LibraryBook; className?: string }) {
   const tone = tones[book.tone]
 
   return (
@@ -85,7 +77,8 @@ export function CoverArt({
         {motifs[book.motif]}
       </svg>
 
-      <span className="cover-type absolute inset-0 flex flex-col justify-between p-[9%]">
+      {/* the bottom band is the reading rail's: the lettering never runs into it */}
+      <span className="cover-type absolute inset-0 flex flex-col justify-between p-[9%] pb-[14%]">
         <span className="text-cover-meta font-mono uppercase opacity-70">{book.author}</span>
 
         <span className="flex flex-col gap-[4%]">
@@ -96,12 +89,6 @@ export function CoverArt({
           </span>
         </span>
       </span>
-
-      {progress && book.progress > 0 && (
-        <span className="absolute inset-x-0 bottom-0 h-[3px] bg-black/15">
-          <span className="block h-full bg-cover-paper/90" style={{ width: `${book.progress * 100}%` }} />
-        </span>
-      )}
     </div>
   )
 }

@@ -297,8 +297,8 @@ the metadata, edit and delete. The grid of jackets (`BookCard`) is gone, not kep
 | `SearchField` | `components/SearchField.tsx` | `placeholder`, `value`, `defaultValue`, `onChange` |
 | `FilterChips` | `components/FilterChips.tsx` | `items`, `value`, `onChange` |
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
-| `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress`, `interactive`, `onClick` |
-| `CoverArt` | `components/CoverArt.tsx` | `book`, `progress` (non-interactive cover) |
+| `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress` (the reading rail, painted above the jacket), `interactive`, `onClick` |
+| `CoverArt` | `components/CoverArt.tsx` | `book` (the generated jacket; no reading state) |
 | `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction`, `rows` (wrap into rows, one plank each) |
 | `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |

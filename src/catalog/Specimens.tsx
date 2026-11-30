@@ -46,6 +46,18 @@ const fileCover = `data:image/svg+xml,${encodeURIComponent(
     `</svg>`,
 )}`
 
+/**
+ * The pale jacket a reading rail used to disappear into: same stand-in, in the
+ * lightest palette colour, so the specimen proves the bar over a white cover.
+ */
+const paleCover = `data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 150">` +
+    `<rect width="100" height="150" fill="${palette.vanilla}"/>` +
+    `<circle cx="50" cy="64" r="25" fill="none" stroke="${palette.morning}" stroke-width="1.5"/>` +
+    `<path d="M26 112h48" stroke="${palette.morning}" stroke-width="2"/>` +
+    `</svg>`,
+)}`
+
 export function WordmarkSpecimen() {
   return <Wordmark />
 }
@@ -94,8 +106,8 @@ export function CoverSpecimen() {
   return (
     <div className="flex items-end gap-3">
       <BookCover book={reading[0]} className="h-[142px]" progress interactive />
-      <BookCover book={reading[1]} className="h-[158px]" interactive />
-      <BookCover book={next[0]} className="h-[130px]" interactive />
+      <BookCover book={reading[1]} className="h-[158px]" coverSrc={paleCover} progress interactive />
+      <BookCover book={reading[2]} className="h-[130px]" coverSrc={fileCover} progress interactive />
       <BookCover book={next[1]} className="h-[150px]" coverSrc={fileCover} interactive />
     </div>
   )
