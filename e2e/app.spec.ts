@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
@@ -763,6 +764,7 @@ test('a genre picked by hand survives a reload and narrows the shelf', async ({ 
   await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
 })
 
+/** The stem of this test's book title: every attempt brings its own suffix. */
 const MERGE_TITLE = 'Smoke Merge'
 
 /** The position the device would resume from with no network at all. */
@@ -811,13 +813,22 @@ test('two offline devices converge on one position and one set', async ({
   })
   const other = await otherContext.newPage()
 
-  /* a book of this test's own, so the merge has a set that starts empty */
+  /* A book of this test's own, so the merge has a set that starts empty — and a
+   * title of this attempt's own, because a retry runs against the library the
+   * first attempt filled. The fixture is deterministic, so a fixed title lands
+   * on the same content-addressed row with the first attempt's two annotations
+   * still on it, and every count below comes back doubled. */
+  const title = `${MERGE_TITLE} ${randomUUID()}`
   await signIn(page)
-  await importBook(page, 'smoke-merge.epub', buildReadableEpub({ title: MERGE_TITLE }))
+  await importBook(page, 'smoke-merge.epub', buildReadableEpub({ title }))
+
+  /* the ids the book already holds, so the flush lands as a delta rather than
+   * as a total: "nothing was invented" then holds for a book that is not empty */
+  const before = new Set((await storedAnnotations(page, title)).map((entry) => entry.id))
 
   /** The book is on this device and the worker holds the shell for it. */
   async function prepare(device: Page) {
-    await shelf(device, 'All books').getByRole('button', { name: `Open ${MERGE_TITLE}` }).click()
+    await shelf(device, 'All books').getByRole('button', { name: `Open ${title}` }).click()
     await device.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(device.getByText('On device')).toBeVisible()
     await device.getByRole('button', { name: 'Close panel' }).click()
@@ -843,7 +854,7 @@ test('two offline devices converge on one position and one set', async ({
   /** The saved book, opened from the device with no server anywhere. */
   async function openSaved(device: Page) {
     await expect(device.getByText('Showing the catalogue saved on this device')).toBeVisible()
-    await shelf(device, 'All books').getByRole('button', { name: `Open ${MERGE_TITLE}` }).click()
+    await shelf(device, 'All books').getByRole('button', { name: `Open ${title}` }).click()
     await device.getByRole('button', { name: 'Read' }).click()
     await waitForReader(device)
     await expect.poll(() => readerText(device)).toContain('Chapter 1')
@@ -929,18 +940,24 @@ test('two offline devices converge on one position and one set', async ({
   await expect(page.getByText('Annotations saved to the library')).toBeVisible()
   await expect.poll(() => rememberedPosition(page)).toBe(shownB)
 
-  /* the library holds both ids, once each, and nothing this device invented */
-  await expect.poll(async () => (await storedAnnotations(page, MERGE_TITLE)).length).toBe(2)
-  expect((await storedAnnotations(page, MERGE_TITLE)).map((entry) => entry.id).sort()).toEqual(
-    [queuedA[0].id, queuedB[0].id].sort(),
-  )
+  /* the library holds both ids, once each, and nothing this device invented:
+   * the set the book gained is exactly the two queued ids, read against what it
+   * held before the highlights */
+  await expect
+    .poll(async () => {
+      const stored = await storedAnnotations(page, title)
+      return stored.filter((entry) => !before.has(entry.id)).length
+    })
+    .toBe(2)
+  const added = (await storedAnnotations(page, title)).filter((entry) => !before.has(entry.id))
+  expect(added.map((entry) => entry.id).sort()).toEqual([queuedA[0].id, queuedB[0].id].sort())
 
   /* Both online, cold: the reader reads the library's list and position, which
    * is the only place the two sets can agree. */
   for (const device of [page, other]) {
     await device.reload()
     await expect(device.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-    await openReader(device, MERGE_TITLE)
+    await openReader(device, title)
   }
 
   const readout = async (device: Page) =>

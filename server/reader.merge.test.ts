@@ -251,6 +251,14 @@ test('a flush replayed twice is still one row, and a delete replayed twice is st
   assert.equal((await remove(app, cookieA, book.id, id, base + 500)).statusCode, 204)
   assert.deepEqual(await listed(app, cookieB, book.id), [])
 
+  /* The stamp the three deletes above left behind is base + 1_000, and this
+   * asserts it rather than restating it: a create captured between the earlier
+   * replay and the stored stamp is still a replay of what the delete hid. Let
+   * the older stamp shorten the tombstone and this create revives the row. */
+  const mid = await post(app, cookieA, book.id, { ...body, createdAt: base + 750 })
+  assert.equal(mid.statusCode, 409, 'the replayed delete did not weaken the veto')
+  assert.deepEqual(await listed(app, cookieB, book.id), [])
+
   /* the two queues in one flush: the create and the removal of the same id end
    * absent, whichever device sent which */
   const other = randomUUID()
