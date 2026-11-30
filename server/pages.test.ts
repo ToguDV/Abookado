@@ -163,12 +163,17 @@ test('the cursor walks every book once, newest first, and then stops', async () 
   }
 })
 
-test('a limit is clamped, and a cursor the server did not mint is refused', async () => {
+test('a limit is bounded by the schema, and a cursor the server did not mint is refused', async () => {
   const { app, db, cookie } = setup()
   for (let index = 0; index < 250; index += 1) seed(db, { title: `Book ${index}` })
 
-  const capped = (await get(app, cookie, 'limit=1000')).json() as BookListResponse
-  assert.equal(capped.books.length, 200, 'a page never carries more than 200')
+  /* the schema and the repository agree on the maximum: a client that asks for
+     more is told so instead of silently getting a shorter page */
+  const over = await get(app, cookie, 'limit=1000')
+  assert.equal(over.statusCode, 400)
+
+  const capped = (await get(app, cookie, 'limit=200')).json() as BookListResponse
+  assert.equal(capped.books.length, 200, 'the largest page is exactly 200')
   assert.ok(capped.nextCursor)
 
   const tiny = (await get(app, cookie, 'limit=1')).json() as BookListResponse
@@ -229,6 +234,12 @@ test('search folds diacritics and case, and hits title, authors, subjects and ge
   /* a subject is still searchable, as it was when the filter was client-side */
   assert.deepEqual(await titles('psychohistory'), ['Foundation'])
 
+  /* the hyphen rule is the server's: a subject written "Body-Mind-Spirit" is
+     found by the words a person types, and it keeps the file's own spelling */
+  seed(db, { title: 'The Whole Self', subjects: ['Body-Mind-Spirit'] })
+  assert.deepEqual(await titles('body mind'), ['The Whole Self'])
+  assert.deepEqual(await titles('body-mind'), ['The Whole Self'])
+
   /* a wildcard in the needle is a character, not a permission */
   assert.deepEqual(await titles('%'), [])
   assert.deepEqual(await titles('_'), [])
@@ -260,6 +271,15 @@ test('format, genre and needsReview narrow the same query the count reports', as
     review.books.map((book) => book.title),
     ['Untitled scan'],
   )
+
+  /* `false` means "the books that do not need review", not "no filter": the
+     schema advertises a boolean, so both values have to mean something */
+  const clean = (await get(app, cookie, 'needsReview=false')).json() as BookListResponse
+  assert.deepEqual(
+    clean.books.map((book) => book.title).sort(),
+    ['A PDF', 'An AZW3', 'An EPUB'],
+  )
+  assert.equal(clean.total, 3)
 
   /* filters compose, and the cursor stays a page inside the filtered set */
   const fiction = (await get(app, cookie, 'genre=fiction&limit=1')).json() as BookListResponse
@@ -298,6 +318,13 @@ test('the rail is the same query sorted by the progress clock', async () => {
     page.books.map((book) => book.id),
     [second.id, first.id],
   )
+
+  /* the rail reads `books` only, so it does not pay for a full-library count or
+     the genre facet: total is the plank's own size and the facet it never draws
+     is empty, instead of the library's four genres */
+  assert.equal(page.total, page.books.length)
+  assert.equal(page.totalBytes, 2 * 1024)
+  assert.deepEqual(page.genres, [])
 })
 
 /**

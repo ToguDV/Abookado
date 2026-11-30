@@ -18,6 +18,7 @@ import { detectFormat, extractMetadata } from '../import/index.ts'
 import { titleFromFilename } from '../import/text.ts'
 import { cleanAuthors, cleanRequired, cleanSubjects, originalNameOf } from './input.ts'
 import {
+  PAGE_SIZE_MAX,
   decodeCursor,
   deleteBook,
   findBookByHash,
@@ -78,8 +79,9 @@ type IdParams = { id: number }
 /**
  * `GET /api/books` is a page, not the library (ADR-0039). Every parameter
  * narrows the same query the server already owns, so the shelf and the count
- * above it can never disagree; `limit` is clamped by the repository and the
- * schema only refuses values no client should send.
+ * above it can never disagree. `limit` above `PAGE_SIZE_MAX` is a `400`, not
+ * a silently shortened page: the schema and the repository agree on the most
+ * a request can ask for.
  */
 const listQuery = {
   type: 'object',
@@ -91,7 +93,7 @@ const listQuery = {
     needsReview: { type: 'boolean' },
     sort: { type: 'string', enum: ['added', 'reading'] },
     cursor: { type: 'string', maxLength: 200 },
-    limit: { type: 'integer', minimum: 1, maximum: 1000 },
+    limit: { type: 'integer', minimum: 1, maximum: PAGE_SIZE_MAX },
   },
 } as const
 

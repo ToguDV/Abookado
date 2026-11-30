@@ -264,9 +264,14 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
     filterValues.push(query.genre)
   }
 
-  if (query.needsReview) {
+  /* `false` is a filter too: "the books that do not need review" — the shape
+     the schema advertises, not "no filter at all" */
+  if (query.needsReview === true) {
     filters.push(`(b.title_source = 'filename'
       or not exists (select 1 from book_author ba where ba.book_id = b.id))`)
+  } else if (query.needsReview === false) {
+    filters.push(`(b.title_source <> 'filename'
+      and exists (select 1 from book_author ba where ba.book_id = b.id))`)
   }
 
   const reading = query.sort === 'reading'
@@ -299,6 +304,30 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
   const hasMore = !reading && rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
 
+  const ids = pageRows.map((row) => row.id)
+  const authors = authorsByBook(db, ids)
+  const tags = tagsByBook(db, ids)
+  const books = pageRows.map((row) =>
+    toSummary(row, authors.get(row.id) ?? [], tags.get(row.id) ?? noTags()),
+  )
+
+  const last = pageRows.at(-1)
+  const nextCursor = hasMore && last ? encodeCursor({ addedAt: last.added_at, id: last.id }) : null
+
+  /* The rail is six books on one plank: it reads `books` and nothing else, so
+     it must not pay for the two full-library scans below on every shelf load
+     (a count/sum and a distinct over every tag). Its own size answers `total`,
+     and the chip row it never draws is empty (ADR-0039). */
+  if (reading) {
+    return {
+      books,
+      nextCursor,
+      total: books.length,
+      totalBytes: pageRows.reduce((sum, row) => sum + row.size, 0),
+      genres: [],
+    }
+  }
+
   /* the count and the bytes are the filtered set, never the page: the header
    * above the shelf says how big the library is, not how much of it is loaded */
   const totals = db
@@ -322,18 +351,9 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
     .all() as Array<{ name: string }>
   const carriedSet = new Set(carried.map((row) => row.name))
 
-  const ids = pageRows.map((row) => row.id)
-  const authors = authorsByBook(db, ids)
-  const tags = tagsByBook(db, ids)
-  const books = pageRows.map((row) =>
-    toSummary(row, authors.get(row.id) ?? [], tags.get(row.id) ?? noTags()),
-  )
-
-  const last = pageRows.at(-1)
-
   return {
     books,
-    nextCursor: hasMore && last ? encodeCursor({ addedAt: last.added_at, id: last.id }) : null,
+    nextCursor,
     total: totals.total,
     totalBytes: totals.bytes,
     genres: GENRES.filter((genre) => carriedSet.has(genre)),
