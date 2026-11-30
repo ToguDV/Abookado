@@ -1629,9 +1629,15 @@ store that already exists.
   window, extends a live one, or restarts a stale one, so a failure is never a read followed by a
   write another caller could interleave with. `retryAfter` still answers seconds and the route
   still sends `429` with `Retry-After`.
-- **The table is pruned, not grown.** Every `fail` deletes rows whose `reset_at` has passed, so the
-  table holds at most the addresses that failed inside one window. A restart is invisible: the
-  same rows answer the same `429` with the same remaining seconds.
+- **The table is swept, not grown.** Every attempt calls `retryAfter` before it authenticates, so
+  the sweep rides the read path: a window that closes while nobody is guessing goes on the next
+  attempt, and a failure stays one statement. A sweep runs at most once per window, or once per
+  `MAX_ROWS` (1000) failures, and it deletes the rows whose `reset_at` has passed and then the
+  ones closest to expiring until the table is back under the cap — dropping a failure only
+  relaxes that address's limit, which is the safe direction. So the table holds at most the
+  addresses that failed inside the window that is still open, at most twice `MAX_ROWS` between
+  two sweeps however large the burst, and a row never outlives the next attempt. A restart is
+  invisible: the same rows answer the same `429` with the same remaining seconds.
 - **One clock, injected.** `buildApp` accepts `now?: () => number` and hands it to the guard, the
   throttle and `authenticate`. The suite drives eight days and a fifteen-minute window in
   milliseconds; production passes nothing and reads `Date.now`.
@@ -1665,6 +1671,10 @@ store that already exists.
   library and checks the row).
 - `session.expires_at` is the truth, the cookie is its copy, and the two are re-synchronised by the
   renewal response rather than by a client timer.
+- **A stolen session cookie lives as long as somebody keeps using it.** Renewal is usage-based, so
+  a token an attacker uses daily is extended daily and never expires; an absolute cap on a
+  session's total life, or rotating the token on renewal, is what closes that, and both are
+  follow-ups rather than part of this change.
 - The throttle outlives the process, so the ten-failure budget is per address per window even
   across a deploy. A load-balanced pair would still share it, because it is in the database — the
   single-process assumption in ADR-0017 is no longer load-bearing for this limit.
@@ -1672,6 +1682,8 @@ store that already exists.
   behaves like the old fixed TTL, which is the safe direction, and `.env.example` says so.
 - `server/auth.test.ts` proves the shape with an injected clock: a session used on day two and
   again on day eight is still signed in while its untouched twin is gone, a second request inside
-  the same day sends no cookie and leaves `expires_at` and `renewed_at` where they were, a second
-  `buildApp` over the same database file still answers `429` with `Retry-After` once the budget is
-  spent, and an expired failure row is pruned rather than kept.
+  the same day sends no cookie and leaves `expires_at` and `renewed_at` where they were, the
+  renewal's whole `Set-Cookie` is asserted on a streamed `206` from `GET /api/books/:id/file`, a
+  second `buildApp` over the same database file still answers `429` with `Retry-After` once the
+  budget is spent, a closed window is swept by the owner's next sign-in rather than by the next
+  failure, and a distributed burst stays under the row cap.
