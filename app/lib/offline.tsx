@@ -13,14 +13,18 @@ import type { ReaderAnnotation } from '../../shared/reader.ts'
 import { useToast } from '../../src/components/ToastProvider'
 import { ApiError, downloadBookFile, getBook, libraryErrorMessage } from './api.ts'
 import {
+  ANNOTATION_DELETE_QUEUE_KEY,
   ANNOTATION_QUEUE_KEY,
   deleteOfflineBook,
   flushOfflineAnnotations,
   flushOfflineProgress,
   forgetQueuedAnnotation,
   listOfflineBooks,
+  pendingAnnotationDeleteIds,
   queueOfflineAnnotation,
+  queueOfflineAnnotationDelete,
   queuedAnnotationIds,
+  type QueuedDeletion,
   warmPdfEngine,
   writeOfflineBook,
 } from './offlineStore.ts'
@@ -39,6 +43,11 @@ type OfflineContextValue = {
   available: boolean
   /** Annotation ids waiting for the API, so the drawer can say so. */
   pending: Set<string>
+  /**
+   * Creates the library answered `409` for: another device removed that id, so
+   * the row is not in the library and a reader showing it has to drop it.
+   */
+  superseded: Set<string>
   save: (book: Pick<BookSummary, 'id' | 'title' | 'format'>) => Promise<void>
   remove: (id: number) => Promise<void>
   /**
@@ -48,6 +57,12 @@ type OfflineContextValue = {
   queueAnnotation: (annotation: ReaderAnnotation) => boolean
   /** Drop a queued create: the server has it, or the reader deleted it. */
   forgetAnnotation: (id: string) => void
+  /**
+   * Keep a removal the API would not take. A delete is a tombstone with the
+   * moment it was captured, so it can still win against a create for the same
+   * id that another device has not sent yet (ADR-0040). False means no room.
+   */
+  queueDelete: (deletion: QueuedDeletion) => boolean
 }
 
 const OfflineContext = createContext<OfflineContextValue | null>(null)
@@ -75,6 +90,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState<Saving | null>(null)
   const [available, setAvailable] = useState(true)
   const [pending, setPending] = useState<Set<string>>(() => new Set())
+  /* how many removals are waiting; only the retry timer reads the count */
+  const [pendingDeletes, setPendingDeletes] = useState(0)
+  const [superseded, setSuperseded] = useState<Set<string>>(() => new Set())
 
   const savingRef = useRef<Saving | null>(null)
   savingRef.current = saving
@@ -103,6 +121,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       if (next.size === current.size && [...next].every((id) => current.has(id))) return current
       return next
     })
+    /* a removals queue has no card to mark, so a count is all the provider
+     * needs: it arms the same timer the creates do */
+    setPendingDeletes(pendingAnnotationDeleteIds().size)
   }, [])
 
   useEffect(() => {
@@ -131,8 +152,27 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         signOutRef.current()
         return
       }
-      if (annotations.sent > 0 && user) {
+      if ((annotations.sent > 0 || annotations.deleted > 0) && user) {
         toast({ message: 'Annotations saved to the library', tone: 'success' })
+      }
+      if (annotations.superseded.length > 0) {
+        /* the id is not in the library any more, so a reader open right now has
+         * to take its row back as well as hear about it */
+        setSuperseded((current) => {
+          const next = new Set(current)
+          for (const annotation of annotations.superseded) next.add(annotation.id)
+          return next
+        })
+        if (user) {
+          /* the other device's delete is the news, not the library refusing us */
+          toast({
+            message:
+              annotations.superseded.length === 1
+                ? 'An annotation saved on this device was removed on another device.'
+                : `${annotations.superseded.length} annotations saved on this device were removed on another device.`,
+            tone: 'info',
+          })
+        }
       }
       if (annotations.dropped.length > 0) {
         /* the server will never take them, and the queue was their only copy */
@@ -161,15 +201,21 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
    * interval, not a timeout: a failed attempt changes nothing, and a timer
    * that is not re-armed would leave the queue waiting for the next reload. */
   useEffect(() => {
-    if (!online || pending.size === 0) return
+    if (!online || (pending.size === 0 && pendingDeletes === 0)) return
     const timer = window.setInterval(() => void flush(), RETRY_MS)
     return () => window.clearInterval(timer)
-  }, [online, pending, flush])
+  }, [online, pending, pendingDeletes, flush])
 
   /* another tab shares this queue: a flush or a delete there is a badge here */
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === ANNOTATION_QUEUE_KEY) refreshPending()
+      if (
+        event.key === null ||
+        event.key === ANNOTATION_QUEUE_KEY ||
+        event.key === ANNOTATION_DELETE_QUEUE_KEY
+      ) {
+        refreshPending()
+      }
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -263,6 +309,15 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [refreshPending],
   )
 
+  const queueDelete = useCallback(
+    (deletion: QueuedDeletion): boolean => {
+      const kept = queueOfflineAnnotationDelete(deletion)
+      refreshPending()
+      return kept
+    },
+    [refreshPending],
+  )
+
   const value = useMemo<OfflineContextValue>(
     () => ({
       online,
@@ -270,12 +325,26 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       saving,
       available,
       pending,
+      superseded,
       save,
       remove,
       queueAnnotation,
       forgetAnnotation,
+      queueDelete,
     }),
-    [online, saved, saving, available, pending, save, remove, queueAnnotation, forgetAnnotation],
+    [
+      online,
+      saved,
+      saving,
+      available,
+      pending,
+      superseded,
+      save,
+      remove,
+      queueAnnotation,
+      forgetAnnotation,
+      queueDelete,
+    ],
   )
 
   return <OfflineContext.Provider value={value}>{children}</OfflineContext.Provider>
