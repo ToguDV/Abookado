@@ -10,10 +10,30 @@ type BookCoverProps = {
   className?: string
   /** Size set by the caller (the shelf sizes covers in px so it can pack rows). */
   style?: CSSProperties
+  /** Show the reading rail on the jacket. It renders only when the book has progress. */
   progress?: boolean
   interactive?: boolean
   onClick?: () => void
   alt?: string
+}
+
+/**
+ * The reading rail on the jacket's bottom edge. The track is the dark scrim and
+ * the fill the cover paper, so the pair keeps its contrast whatever the jacket
+ * underneath: a light cover gets a dark trough, a dark one a paper sliver. The
+ * hairline ring keeps the pill's silhouette on a white jacket (ADR-0032).
+ */
+function ReadingRail({ value }: { value: number }) {
+  const filled = Math.min(100, Math.max(0, value * 100))
+
+  return (
+    <span
+      aria-hidden
+      className="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-scrim/55 ring-1 ring-scrim/40"
+    >
+      <span className="block h-full rounded-full bg-cover-paper" style={{ width: `${filled}%` }} />
+    </span>
+  )
 }
 
 /**
@@ -42,7 +62,7 @@ export function BookCover({
 
   const art = (
     <>
-      <CoverArt book={book} progress={progress} />
+      <CoverArt book={book} />
       {coverSrc && !failed && (
         <img
           src={coverSrc}
@@ -53,6 +73,8 @@ export function BookCover({
           className="absolute inset-0 h-full w-full object-cover"
         />
       )}
+      {/* last, so a jacket image cannot paint over the rail */}
+      {progress && book.progress > 0 && <ReadingRail value={book.progress} />}
     </>
   )
 
