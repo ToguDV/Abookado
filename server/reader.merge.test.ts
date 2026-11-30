@@ -348,7 +348,7 @@ test('a delete captured before the row was created still beats the create', asyn
 })
 
 test('a delete capture time is clamped and validated like every other capture', async () => {
-  const { app, cookieA } = setup()
+  const { app, db, cookieA } = setup()
   const book = await addBook(app, cookieA, 'Clock Book')
   const now = Date.now()
   const id = randomUUID()
@@ -356,9 +356,35 @@ test('a delete capture time is clamped and validated like every other capture', 
 
   /* a device a year ahead is clamped to the skew the server allows, exactly as
    * a position and a create are */
+  const before = Date.now()
   assert.equal((await remove(app, cookieA, book.id, id, now + 365 * 86_400_000)).statusCode, 204)
+  const after = Date.now()
+
+  /* The clamp has to be visible in the row, or the next assertion cannot see
+   * it: stored verbatim, the tombstone would be a year out and refuse every
+   * real create for that year, while a create captured "now" still gets a 409
+   * either way. The server's clock is inside [before, after], so a stamp clamped
+   * to it lands in that window plus the 24 h skew — and nothing else does. */
+  const { deleted_at: deletedAt } = db
+    .prepare('select deleted_at from annot where id = ? and book_id = ?')
+    .get(id, book.id) as { deleted_at: number }
+  assert.ok(
+    deletedAt >= before + 86_400_000 && deletedAt <= after + 86_400_000,
+    `the tombstone must be clamped to the server clock + 24 h, got ${deletedAt - before} ms ahead`,
+  )
+
   const late = await post(app, cookieA, book.id, { id, kind: 'highlight', cfi: cfiOne, createdAt: now })
   assert.equal(late.statusCode, 409, 'the clamp still leaves the tombstone ahead of a real clock')
+
+  /* an empty capture is "absent", exactly as a create body's `null` is: the
+   * schema carries `null` in the union so Ajv coerces it instead of rejecting
+   * it (and so a real `null` in a body is not turned into 0, the epoch) */
+  const empty = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${book.id}/annotations/${randomUUID()}?deletedAt=`,
+    headers: { cookie: cookieA },
+  })
+  assert.equal(empty.statusCode, 404, 'an empty capture means now, not a bad value')
 
   for (const value of ['later', -1, 4_102_444_800_001, 1.5]) {
     const response = await app.inject({

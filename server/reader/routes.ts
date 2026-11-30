@@ -42,12 +42,17 @@ const annotationParams = {
 } as const
 
 /* the client's capture of the delete, so a tombstone can be ordered against a
- * create replayed later (ADR-0040); absent means now, as it does everywhere */
+ * create replayed later (ADR-0040); absent means now, as it does everywhere.
+ * `null` is in the union for the same reason as `createdAt`: absent has to stay
+ * absent. In a querystring the literal for it is the empty value
+ * (`?deletedAt=`), which Ajv coerces to null only because the union is there;
+ * an integer-only schema rejects it, and a create body's `null` would be
+ * coerced to 0, the epoch */
 const deleteAnnotationQuery = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    deletedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
+    deletedAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -203,7 +208,8 @@ export function registerReaderRoutes(
         db,
         request.params.id,
         request.params.annotationId,
-        request.query.deletedAt,
+        /* `null` is the empty parameter, which is the querystring's "absent" */
+        request.query.deletedAt ?? undefined,
       )
       if (!deleted) return reply.code(404).send({ error: 'not_found' })
       /* 204 whether the row was live or already a tombstone: a replayed

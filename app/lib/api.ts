@@ -315,7 +315,7 @@ export function deleteAnnotation(
   annotationId: string,
   query: DeleteAnnotationQuery = {},
 ): Promise<void> {
-  const search = query.deletedAt === undefined ? '' : `?deletedAt=${query.deletedAt}`
+    const search = typeof query.deletedAt === 'number' ? `?deletedAt=${query.deletedAt}` : ''
   return request<void>(`/api/books/${bookId}/annotations/${annotationId}${search}`, {
     method: 'DELETE',
   })

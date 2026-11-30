@@ -93,10 +93,11 @@ export type UpdateAnnotationRequest = {
 /**
  * `DELETE /api/books/:id/annotations/:annotationId` takes the moment the client
  * removed the annotation, because a delete is a tombstone ordered against a
- * create another device may replay later (ADR-0040). Absent means now, which is
- * what an older shell means. The route answers `204` whether the row was live or
+ * create another device may replay later (ADR-0040). Absent — or a `null` the
+ * route's schema coerces from an empty `?deletedAt=` — means now, which is what
+ * an older shell means. The route answers `204` whether the row was live or
  * already a tombstone, so a replayed delete is not an error.
  */
 export type DeleteAnnotationQuery = {
-  deletedAt?: number
+  deletedAt?: number | null
 }
