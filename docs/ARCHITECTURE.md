@@ -168,7 +168,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id/progress` | the saved position or `null` |
 | `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
 | `GET /api/books/:id/annotations` | bookmarks, highlights and notes for this book |
-| `POST /api/books/:id/annotations` | create one annotation |
+| `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
 | `DELETE /api/books/:id/annotations/:annotationId` | remove one annotation |
 
@@ -250,8 +250,9 @@ book_author  book_id, person_id, position
 tag          id, name, kind (genre|subject)
 book_tag     book_id, tag_id
 progress     book_id (pk), cfi, fraction, section, updated_at, captured_at
-annot        id (uuid, minted by the client), book_id, kind, cfi, excerpt, note, color,
-             created_at, updated_at
+annot        id (uuid: the client mints it, the server mints one for an older shell),
+             book_id, kind, cfi, excerpt, note, color,
+             created_at (client clock, clamped to +24 h), updated_at (server clock)
 ```
 
 `progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
@@ -284,10 +285,11 @@ The state of the system, not the plan. `BACKLOG.md` decides the order these get 
 this list by number.
 
 1. Offline is per book and one-directional: positions and creates queue, but an **offline open
-   lists only the creates this device made** — the annotation list itself is not snapshotted, so
-   the highlights already on the server are absent until the network is back. Two devices reading
-   the same book offline still lose one side: the capture-time guard resolves only single-reader
-   order (ADR-0012, ADR-0023, ADR-0037). A saved PDF opens offline on its first try: pdf.js and
+   lists only the creates still waiting in the queue** — the annotation list itself is not
+   snapshotted, so everything already on the server, this device's own synced highlights
+   included, is absent until the network is back. Two devices reading the same book offline still
+   lose one side: the capture-time guard resolves only single-reader order (ADR-0012, ADR-0023,
+   ADR-0037). A saved PDF opens offline on its first try: pdf.js and
    the standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK
    tables) are not, so a CID-font PDF caches that table on its first online open (ADR-0036).
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a

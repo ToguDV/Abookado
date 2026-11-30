@@ -13,6 +13,7 @@ import type { ReaderAnnotation } from '../../shared/reader.ts'
 import { useToast } from '../../src/components/ToastProvider'
 import { ApiError, downloadBookFile, getBook, libraryErrorMessage } from './api.ts'
 import {
+  ANNOTATION_QUEUE_KEY,
   deleteOfflineBook,
   flushOfflineAnnotations,
   flushOfflineProgress,
@@ -40,13 +41,19 @@ type OfflineContextValue = {
   pending: Set<string>
   save: (book: BookSummary) => Promise<void>
   remove: (id: number) => Promise<void>
-  /** Keep a create the API would not take; it goes out on the next `online`. */
-  queueAnnotation: (annotation: ReaderAnnotation) => void
+  /**
+   * Keep a create the API would not take; it goes out on the next `online`.
+   * False means the device had no room, so nothing was kept.
+   */
+  queueAnnotation: (annotation: ReaderAnnotation) => boolean
   /** Drop a queued create: the server has it, or the reader deleted it. */
   forgetAnnotation: (id: string) => void
 }
 
 const OfflineContext = createContext<OfflineContextValue | null>(null)
+
+/** How long a queued write waits before trying again while the app is online. */
+const RETRY_MS = 30_000
 
 function saveErrorMessage(failure: unknown): string {
   if (failure instanceof ApiError) return libraryErrorMessage(failure)
@@ -73,6 +80,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   savingRef.current = saving
   const signOutRef = useRef(signOut)
   signOutRef.current = signOut
+  /* one flush at a time: the `user` effect, the `online` event and the retry
+   * timer all reach for it, and a second pass would only repeat the toasts */
+  const flushing = useRef(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -84,14 +94,28 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  /** The ids waiting for the API, re-read rather than trusted. */
+  const refreshPending = useCallback(() => {
+    setPending((current) => {
+      const next = queuedAnnotationIds()
+      /* the same ids in the same order are not a change worth a render, and a
+       * new `Set` every time would restart the retry timer below */
+      if (next.size === current.size && [...next].every((id) => current.has(id))) return current
+      return next
+    })
+  }, [])
+
   useEffect(() => {
     void refresh()
-    setPending(queuedAnnotationIds())
-  }, [refresh])
+    refreshPending()
+  }, [refresh, refreshPending])
 
   /** Queued positions and annotations go out as soon as an authenticated
    * network exists. Each queue keeps its own entries when it cannot be sent. */
   const flush = useCallback(async () => {
+    if (flushing.current) return
+    flushing.current = true
+
     try {
       const positions = await flushOfflineProgress()
       if (positions.unauthorized) {
@@ -103,7 +127,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       }
 
       const annotations = await flushOfflineAnnotations()
-      setPending(queuedAnnotationIds())
       if (annotations.unauthorized) {
         signOutRef.current()
         return
@@ -111,14 +134,46 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       if (annotations.sent > 0 && user) {
         toast({ message: 'Annotations saved to the library', tone: 'success' })
       }
+      if (annotations.dropped.length > 0) {
+        /* the server will never take them, and the queue was their only copy */
+        toast({
+          message:
+            annotations.dropped.length === 1
+              ? 'The library refused an annotation saved on this device, so it was removed.'
+              : `The library refused ${annotations.dropped.length} annotations saved on this device, so they were removed.`,
+          tone: 'danger',
+        })
+      }
     } catch {
-      /* the queue keeps its entries and the next `online` retries */
+      /* the queues keep their entries and the next attempt retries */
+    } finally {
+      refreshPending()
+      flushing.current = false
     }
-  }, [toast, user])
+  }, [refreshPending, toast, user])
 
   useEffect(() => {
     if (user) void flush()
   }, [user, flush])
+
+  /* A write queued while the app stayed online — the server was down, not the
+   * network — has no event to wait for, so it is retried on a timer. An
+   * interval, not a timeout: a failed attempt changes nothing, and a timer
+   * that is not re-armed would leave the queue waiting for the next reload. */
+  useEffect(() => {
+    if (!online || pending.size === 0) return
+    const timer = window.setInterval(() => void flush(), RETRY_MS)
+    return () => window.clearInterval(timer)
+  }, [online, pending, flush])
+
+  /* another tab shares this queue: a flush or a delete there is a badge here */
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === ANNOTATION_QUEUE_KEY) refreshPending()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [refreshPending])
 
   useEffect(() => {
     const onOnline = () => {
@@ -191,15 +246,22 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [toast],
   )
 
-  const queueAnnotation = useCallback((annotation: ReaderAnnotation) => {
-    queueOfflineAnnotation(annotation)
-    setPending(queuedAnnotationIds())
-  }, [])
+  const queueAnnotation = useCallback(
+    (annotation: ReaderAnnotation): boolean => {
+      const kept = queueOfflineAnnotation(annotation)
+      refreshPending()
+      return kept
+    },
+    [refreshPending],
+  )
 
-  const forgetAnnotation = useCallback((id: string) => {
-    forgetQueuedAnnotation(id)
-    setPending(queuedAnnotationIds())
-  }, [])
+  const forgetAnnotation = useCallback(
+    (id: string) => {
+      forgetQueuedAnnotation(id)
+      refreshPending()
+    },
+    [refreshPending],
+  )
 
   const value = useMemo<OfflineContextValue>(
     () => ({

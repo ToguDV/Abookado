@@ -88,11 +88,23 @@ async function selectPageText(page: Page) {
  * viewport; a book lays every section it has loaded side by side.
  */
 async function selectBookText(page: Page) {
-  const width = page.viewportSize()?.width ?? 1280
+  const viewport = page.viewportSize() ?? { width: 1280, height: 800 }
   let visible: Frame | null = null
+  let onScreen = 0
+
+  /* a book lays its sections side by side: the one to select in is the one
+   * with the most of itself inside the viewport, not merely the last one that
+   * overlaps a pixel of it */
   for (const frame of page.frames().filter((candidate) => candidate.url().startsWith('blob:'))) {
     const box = await (await frame.frameElement()).boundingBox()
-    if (box && box.width > 0 && box.x < width && box.x + box.width > 0) visible = frame
+    if (!box) continue
+    const width = Math.min(box.x + box.width, viewport.width) - Math.max(box.x, 0)
+    const height = Math.min(box.y + box.height, viewport.height) - Math.max(box.y, 0)
+    const area = width > 0 && height > 0 ? width * height : 0
+    if (area > onScreen) {
+      onScreen = area
+      visible = frame
+    }
   }
   if (!visible) throw new Error('no book frame is on screen')
 
@@ -502,37 +514,53 @@ test('a saved book opens with the network off, and its position syncs back', asy
   await expect(page.getByText(/not saved on this device/)).toBeVisible()
   await page.getByRole('button', { name: 'Back to the library' }).click()
 
-  await context.setOffline(false)
+  /* The queue is on the device, not in the session that made it: a cold boot
+   * with the network still gone lists the highlight from localStorage. */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+  await page.getByRole('button', { name: 'Annotations' }).click()
 
-  /* the queue leaves as soon as the API answers, and it carries the position
-     the offline reader showed — not the one the server had before */
+  const openCard = page
+    .getByRole('dialog', { name: 'Annotations' })
+    .getByRole('article')
+    .filter({ hasText: 'Highlight' })
+  await expect(openCard).toBeVisible()
+  await expect(openCard.getByText('Not synced')).toBeVisible()
+
+  /* the id the device minted, read where the flush will read it */
+  const queued = (await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('library-pending-annotations') ?? '[]'),
+  )) as Array<{ id: string; kind: string }>
+  expect(queued).toHaveLength(1)
+  expect(queued[0].kind).toBe('highlight')
+
+  /* the network comes back with the drawer open: the badge has to clear
+     without a reload, because the flush runs beside the reader */
+  await context.setOffline(false)
   await expect(page.getByText('Reading positions saved to the library')).toBeVisible()
+  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
+  await expect(openCard.getByText('Not synced')).toHaveCount(0)
+
+  /* the queue is empty, and the server holds that id — once, under the same
+     uuid, not a row the server minted for itself */
+  expect(
+    await page.evaluate(() => localStorage.getItem('library-pending-annotations')),
+  ).toBeNull()
+  await expect.poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length).toBe(1)
+  const [synced] = await storedAnnotations(page, EPUB_TITLE)
+  expect(synced.kind).toBe('highlight')
+  expect(synced.id).toBe(queued[0].id)
+
+  /* the position the offline reader showed is the one the server now holds */
   await expect
     .poll(async () => {
       const stored = await storedProgress(page, EPUB_TITLE)
       return stored === null ? null : Math.round(stored * 100)
     })
     .toBe(shown)
-
-  /* the highlight follows on the same reconnect, exactly once, under the id
-     the device minted */
-  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
-  await expect.poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length).toBe(1)
-  const [synced] = await storedAnnotations(page, EPUB_TITLE)
-  expect(synced.kind).toBe('highlight')
-  expect(synced.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-
-  /* read back online, the card is the server's and no longer says it is waiting */
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  const syncedCard = page
-    .getByRole('dialog', { name: 'Annotations' })
-    .getByRole('article')
-    .filter({ hasText: 'Highlight' })
-  await expect(syncedCard).toBeVisible()
-  await expect(syncedCard.getByText('Not synced')).toHaveCount(0)
 })
 
 const OFFLINE_PDF_TITLE = 'Offline PDF'

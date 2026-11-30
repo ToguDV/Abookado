@@ -222,6 +222,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const fixedRef = useRef(false)
   fixedRef.current = fixedLayout
   const annotationsRef = useRef<ReaderAnnotation[]>([])
+  /* ids whose create is in flight, and the ones deleted while it was: the
+   * answer must not put a deleted row back */
+  const creatingRef = useRef<Set<string>>(new Set())
+  const removedRef = useRef<Set<string>>(new Set())
   /* which note dialog a pending request belongs to; a late response must not
    * reset a draft the user has moved on to */
   const noteOwnerRef = useRef(0)
@@ -448,15 +452,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             for (const annotation of queued) {
               if (storedIds.has(annotation.id)) forgetAnnotation(annotation.id)
             }
-            const waiting = queued
-              .filter((annotation) => !storedIds.has(annotation.id))
-              /* the queue is oldest first; the list is newest first */
-              .reverse()
-            return [...waiting, ...stored]
+            const waiting = queued.filter((annotation) => !storedIds.has(annotation.id))
+            /* newest first, whatever the two clocks say: the paint order and
+             * `newestAtCfi` both read the first match as the newest */
+            return [...waiting, ...stored].sort((left, right) => right.createdAt - left.createdAt)
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 401) throw failure
-            /* offline: the creates this device made are all it can list */
-            return [...queued].reverse()
+            /* offline: the creates still waiting are all this device can list */
+            return queued.sort((left, right) => right.createdAt - left.createdAt)
           }
         }
 
@@ -985,6 +988,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const owner = input.kind === 'note' ? noteOwnerRef.current : null
 
     showAnnotation(draft)
+    creatingRef.current.add(draft.id)
     setAnnotationPending(true)
 
     try {
@@ -993,6 +997,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         id: draft.id,
         createdAt: capturedAt,
       })
+      if (removedRef.current.delete(created.id)) {
+        /* deleted before the answer arrived: take the row back out of the
+         * library, because nothing on screen mentions it any more */
+        void deleteAnnotation(bookId, created.id).catch(() => undefined)
+        return
+      }
+
       /* the server's clock replaces the guess; the id is already the same */
       const settled = annotationsRef.current.map((item) =>
         item.id === created.id ? created : item,
@@ -1008,14 +1019,30 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         setNoteText('')
       }
     } catch (failure) {
+      /* deleted while the request was out: nothing to keep, and queueing it
+       * would bring it back on the next flush */
+      if (removedRef.current.has(draft.id)) return
+
       if (retryableAnnotationFailure(failure)) {
         /* the drawer marks it as not synced until the flush lands */
-        queueAnnotation(draft)
-        viewRef.current?.deselect()
-        setSelection(null)
+        const kept = queueAnnotation(draft)
+        if (owner === null || noteOwnerRef.current === owner) {
+          viewRef.current?.deselect()
+          setSelection(null)
+        }
         if (owner !== null && noteOwnerRef.current === owner) {
           setNoteDraft(null)
           setNoteText('')
+        }
+        if (!kept) {
+          /* nowhere to put it: saying "saved on this device" would be a lie */
+          hideAnnotation(draft)
+          toast({
+            message:
+              'There is no room on this device to keep the annotation, and the library could not be reached.',
+            tone: 'danger',
+          })
+          return
         }
         toast({
           message: 'Saved on this device. It will sync when the library is reachable.',
@@ -1026,6 +1053,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       hideAnnotation(draft)
       reportAnnotationError(failure, 'The annotation could not be saved. Try again.')
     } finally {
+      creatingRef.current.delete(draft.id)
+      removedRef.current.delete(draft.id)
       setAnnotationPending(false)
     }
   }
@@ -1056,10 +1085,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   }
 
   async function removeAnnotation(annotation: ReaderAnnotation) {
-    /* a queued create has nothing on the server to delete: both copies go */
+    /* a create still in flight must not be resurrected by its own answer */
+    if (creatingRef.current.has(annotation.id)) removedRef.current.add(annotation.id)
+
     if (pending.has(annotation.id)) {
       forgetAnnotation(annotation.id)
       hideAnnotation(annotation)
+      /* the queue entry is not proof the server has no row: the create may
+       * have landed and only its answer been lost. A 404 is the ordinary
+       * answer for one that never landed, so neither outcome is an error. */
+      void deleteAnnotation(bookId, annotation.id).catch(() => undefined)
       return
     }
 
@@ -1067,6 +1102,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       await deleteAnnotation(bookId, annotation.id)
       hideAnnotation(annotation)
     } catch (failure) {
+      /* no such row: a create whose answer was lost, or one deleted elsewhere */
+      if (failure instanceof ApiError && failure.status === 404) {
+        hideAnnotation(annotation)
+        return
+      }
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
     }
   }
