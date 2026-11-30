@@ -137,6 +137,8 @@ Violating any of these is a review reject, not a style preference.
 - **Every overlay renders in a portal**, `z-overlay` for modals, `z-popover` for anchored panes,
   and uses `useFocusTrap` (Escape, focus restore, `[data-autofocus]`).
 - **No external images, no gradients.** Covers are generated from the palette.
+- **A specimen is covered by `e2e/sheet.spec.ts`.** Register it in `src/catalog/sections.ts` and the
+  suite asserts it renders with a non-empty stage; skip the registry and CI fails.
 - **Reuse the sheet before you compose.** `app/` is assembled from `src/components/`; it never
   re-implements a piece the sheet already ships. A missing prop, slot or variant is an edit to
   that component plus its specimen — not a second component beside it.
@@ -151,7 +153,8 @@ Violating any of these is a review reject, not a style preference.
 | `src/catalog/GenericSpecimens.tsx` | demos for Primitives, Inputs, Overlays |
 | `index.html` | the application entry, served at `/` (ADR-0027) |
 | `components/index.html` | the sheet entry, served at `/components` (ADR-0027) |
-| `src/App.tsx` | the sheet: `sections` array drives the index and the render tree |
+| `src/catalog/sections.ts` | the sheet's registry: sections and specimens, read by `App.tsx` and by `e2e/sheet.spec.ts` |
+| `src/App.tsx` | the sheet: renders the registry as index and specimens |
 | `src/lib/` | `theme.tsx`, `books.ts`, `palette.json`, `cn`, `useControllableState`, `useFocusTrap`, `usePersistentState` |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
@@ -169,7 +172,7 @@ Violating any of these is a review reject, not a style preference.
 | `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
-| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts` |
+| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts` |
 | `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
@@ -206,7 +209,8 @@ A component is not done until all five steps are in:
 
 1. `src/components/<Name>.tsx`
 2. a specimen in `src/catalog/GenericSpecimens.tsx` or `src/catalog/Specimens.tsx`
-3. an entry in the `sections` array in `src/App.tsx` (`[id, Name]` — the id is the anchor)
+3. an entry in `src/catalog/sections.ts` (`[id, Name]` — the id is the anchor, and the
+   registry is what the sheet renders and the smoke suite checks)
 4. the `<Specimen>` in the matching section of `App.tsx`
 5. a row in the component table in `README.md`, plus its main props
 

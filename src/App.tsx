@@ -26,6 +26,7 @@ import {
   UploadRowSpecimen,
   WordmarkSpecimen,
 } from './catalog/Specimens'
+import { countOf, sectionIds, sections, totalComponents } from './catalog/sections'
 import { Section, Specimen, SpecimenGrid } from './catalog/Specimen'
 import palette from './lib/palette.json'
 import {
@@ -59,115 +60,6 @@ import { ToastProvider } from './components/ToastProvider'
 import { Wordmark } from './components/Wordmark'
 import type { LibraryBook } from './lib/books'
 import { cn } from './lib/cn'
-
-const sections = [
-  {
-    id: 'frame',
-    title: 'Frame',
-    items: [
-      ['wordmark', 'Wordmark'],
-      ['avatar', 'AvatarButton'],
-      ['tabs', 'SegmentedTabs'],
-      ['search', 'SearchField'],
-      ['chips', 'FilterChips'],
-      ['theme-toggle', 'ThemeToggle'],
-      ['sidebar', 'SidebarNav'],
-    ],
-  },
-  {
-    id: 'books',
-    title: 'Books',
-    items: [
-      ['cover', 'BookCover'],
-      ['progress', 'Progress'],
-      ['continue', 'ContinueReadingCard'],
-      ['shelf-row', 'Shelf'],
-      ['spines', 'SpineShelf'],
-    ],
-  },
-  {
-    id: 'upload',
-    title: 'Upload',
-    items: [
-      ['file-badge', 'FileBadge'],
-      ['dropzone', 'Dropzone'],
-      ['upload-row', 'UploadRow'],
-    ],
-  },
-  {
-    id: 'reading',
-    title: 'Reading',
-    items: [
-      ['page', 'BookPage'],
-      ['toolbar', 'ReaderToolbar'],
-      ['toc', 'TableOfContents'],
-      ['reader-settings', 'ReaderSettings'],
-      ['annotations', 'AnnotationsPanel'],
-      ['preview', 'PreviewModal'],
-    ],
-  },
-  {
-    id: 'feedback',
-    title: 'Feedback',
-    items: [
-      ['button', 'Button'],
-      ['icon-button', 'IconButton'],
-      ['toast', 'Toast'],
-      ['toasts', 'ToastProvider'],
-      ['spinner', 'Spinner'],
-      ['empty', 'EmptyState'],
-    ],
-  },
-  {
-    id: 'primitives',
-    title: 'Primitives',
-    items: [
-      ['badge', 'Badge'],
-      ['kbd', 'Kbd'],
-      ['divider', 'Divider'],
-      ['card', 'Card'],
-      ['alert', 'Alert'],
-      ['tooltip', 'Tooltip'],
-      ['skeleton', 'Skeleton'],
-      ['accordion', 'Accordion'],
-    ],
-  },
-  {
-    id: 'inputs',
-    title: 'Inputs',
-    items: [
-      ['textfield', 'TextField'],
-      ['textarea', 'Textarea'],
-      ['select', 'Select'],
-      ['slider', 'Slider'],
-      ['switch', 'Switch'],
-      ['checkbox', 'Checkbox'],
-      ['radio', 'RadioGroup'],
-    ],
-  },
-  {
-    id: 'overlays',
-    title: 'Overlays',
-    items: [
-      ['dropdown', 'DropdownMenu'],
-      ['dialog', 'Dialog'],
-      ['popover', 'Popover'],
-      ['confirm', 'ConfirmDialog'],
-      ['drawer', 'Drawer'],
-    ],
-  },
-  {
-    id: 'access',
-    title: 'Access',
-    items: [['login', 'LoginScreen']],
-  },
-] as const
-
-const sectionIds = sections.map((section) => section.id)
-
-const totalComponents = sections.reduce((total, section) => total + section.items.length, 0)
-
-const countOf = (id: string) => sections.find((section) => section.id === id)?.items.length ?? 0
 
 const swatches = [
   { name: 'Axolotl', hex: palette.axolotl },

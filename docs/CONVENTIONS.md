@@ -23,8 +23,9 @@ and the palette live in `README.md` — this file does not repeat them.
    panes. Never a `z-` utility picked by hand.
 8. **No external images.** Covers are generated from `src/lib/palette.json`.
 9. **Full registration** when adding one: file in `components/`, specimen in
-   `catalog/Specimens.tsx` or `catalog/GenericSpecimens.tsx`, entry in the `sections` array in
-   `App.tsx`, the `<Specimen>` in that section, and a row in the README table with its main props.
+   `catalog/Specimens.tsx` or `catalog/GenericSpecimens.tsx`, entry in `catalog/sections.ts`
+   (which `App.tsx` and `e2e/sheet.spec.ts` both read), the `<Specimen>` in that section, and a
+   row in the README table with its main props.
 10. **Animation is declarative.** Nothing animates from JS. A new animation is a keyframe plus a
     duration token in `tailwind.config.js`, and it respects `prefers-reduced-motion`.
 11. **Reuse before you compose.** `app/` is assembled from `components/`, never rebuilt next to

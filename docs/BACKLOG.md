@@ -12,37 +12,22 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 1 | The smoke suite covers the sheet | small | the visual contract has no net |
-| 2 | `vendor/pdfjs` in the worker precache | small | a saved PDF does not open offline |
-| 3 | Annotations created offline | large | positions queue, highlights vanish |
-| 4 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
-| 5 | PDF metadata inside object streams | medium | a real title is reported as missing |
-| 6 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 7 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 8 | Two devices offline on the same book | large | needs a design, not a patch |
+| 1 | `vendor/pdfjs` in the worker precache | small | a saved PDF does not open offline |
+| 2 | Annotations created offline | large | positions queue, highlights vanish |
+| 3 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
+| 4 | PDF metadata inside object streams | medium | a real title is reported as missing |
+| 5 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
+| 6 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
+| 7 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
 ---
 
-## 1. The smoke suite covers the sheet
+## 1. `vendor/pdfjs` in the worker precache
 
-**Why first.** Cheap, and it should land before more of `src/` moves. `e2e/app.spec.ts` is seven tests
-against `/` only: one viewport, light theme, no golden images, and `/components` is not visited at
-all (ADR-0030, gap 2). Every future visual change is currently reviewed by eye alone.
-
-**Scope.** A second spec that opens `/components`, asserts every section in `App.tsx`'s `sections`
-array renders its specimens, walks one overlay with the keyboard (`Esc`, focus restore, trap), and
-toggles dark to assert the theme variables actually swap. No golden images yet — they come after the
-suite is stable, not before.
-
-**Done when** CI runs it as part of `smoke`, a specimen that stops rendering fails the run, and the
-check is required on `main`.
-
-## 2. `vendor/pdfjs` in the worker precache
-
-**Why here.** Small, and it is the tail of the offline story that already shipped. `public/sw.js`
+**Why first.** Small, and it is the tail of the offline story that already shipped. `public/sw.js`
 precaches a hard-coded list of the foliate modules; the 5.3 MB `vendor/pdfjs/` is not on it, so a
 PDF saved for offline opens only if it was read online first (ADR-0031, gap 1).
 
@@ -53,7 +38,7 @@ is a cache decision, not a bandwidth one, and the install should not block on it
 **Done when** a fresh install, with the network killed before any online open, reads a saved PDF
 from the worker cache — which is what the existing offline test already sets up.
 
-## 3. Annotations created offline
+## 2. Annotations created offline
 
 **Why later.** It needs an identity change, not a queue. `annot.id` is server-side, so a highlight
 made offline has nothing to dedupe on when the queue flushes; positions got away with it because
@@ -68,7 +53,7 @@ server yet without pretending it is.
 duplicated flush does not create a second row, and a failed flush keeps the annotation in the queue
 with a visible state.
 
-## 4. Genres: write them, edit them, filter by them
+## 3. Genres: write them, edit them, filter by them
 
 **Why later.** The column is already reserved and empty. `tag.kind` accepts `genre`, the import
 writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI edits either
@@ -81,7 +66,7 @@ writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI 
 **Done when** a genre set by hand survives reload, a book imported with a recognisable subject gets
 one, and the filter narrows the shelf.
 
-## 5. PDF metadata inside object streams
+## 4. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
 file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
@@ -93,7 +78,7 @@ import, not throw.
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
 
-## 6. The library pages, instead of one list
+## 5. The library pages, instead of one list
 
 **Why later.** One request and client-side filtering is correct at today's ten books and wrong at
 two thousand (gap 6). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
@@ -107,7 +92,7 @@ reach is enough.
 **Done when** the first request for a large library returns a bounded page, search hits the server,
 and the shelf shows the same result set the client filter used to.
 
-## 7. Sessions that slide, a throttle that survives a restart
+## 6. Sessions that slide, a throttle that survives a restart
 
 **Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
 (gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
@@ -120,7 +105,7 @@ writes on every request: the design goal was one indexed read per protected requ
 **Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
 mid-throttle keeps answering `429` with `Retry-After`.
 
-## 8. Two devices offline on the same book
+## 7. Two devices offline on the same book
 
 **Why last.** It is the one item that cannot be patched into the current model. The capture-time
 guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time
@@ -143,6 +128,8 @@ the same book converge on one position and one annotation set after both reconne
 - **Real parsing in the sheet.** Upload progress and `BookPage` are simulated on purpose (ADR-0015).
   The sheet is the visual contract; wiring a parser into `src/` is a review reject.
 - **Re-vendoring `foliate-js`.** A procedure, not a feature: `public/vendor/foliate-js/VENDORED.md`
-  owns it, including the two `pdf.js` patches and the precache list this backlog item 3 touches.
+  owns it, including the two `pdf.js` patches and the precache list this backlog item 1 touches.
+- **Golden images for the sheet.** The new spec asserts structure, the keyboard and the theme
+  swap; a pixel baseline is still a separate decision (ADR-0035).
 - **A router, a state library, a CSS-in-JS runtime.** Out of scope by `AGENTS.md`, and nothing above
   needs one.
