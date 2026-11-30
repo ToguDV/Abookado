@@ -44,6 +44,7 @@ import {
   openBookFile,
   queueOfflineProgress,
   readOfflineDetail,
+  readOfflineFile,
   recallPosition,
   rememberPosition,
 } from '../lib/offlineStore'
@@ -53,13 +54,20 @@ import {
   releaseFoliateView,
   tocLabel,
   type FoliateRelocateDetail,
+  type FoliateSource,
   type FoliateTocItem,
   type FoliateView,
 } from '../lib/reader/foliate'
+import { openPdfRange } from '../lib/reader/range'
 import { applyReaderSettings, defaultReaderSettings, readerThemeColor } from '../lib/reader/settings'
 import { useSession } from '../lib/session'
 
-type Phase = 'loading' | 'downloading' | 'preparing' | 'ready' | 'error'
+/**
+ * `opening` is a PDF read by ranges: there is nothing to download, and no
+ * honest completion fraction to show, so it is a spinner with the size until
+ * the engine has a page (ADR-0033).
+ */
+type Phase = 'loading' | 'downloading' | 'opening' | 'preparing' | 'ready' | 'error'
 
 type Position = {
   cfi: string
@@ -448,17 +456,42 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         fixedRef.current = pdf
         annotationsRef.current = savedAnnotations
         setAnnotations(savedAnnotations)
-        setPhase('downloading')
 
-        const { file, source } = await openBookFile(bookId, {
-          signal: controller.signal,
-          onProgress: (value) => {
-            if (!disposed) setProgress(value)
-          },
-        })
+        /* A PDF is fetched by ranges, because pdf.js only wants the pages it
+         * shows (ADR-0033). Everything else — an EPUB's zip directory sits at
+         * the end of the file — is still fetched whole (ADR-0014). */
+        let file: FoliateSource
+        let fromCache = false
+
+        if (pdf && navigator.onLine) {
+          setPhase('opening')
+          try {
+            file = await openPdfRange(bookId, detail.size, { signal: controller.signal })
+          } catch (failure) {
+            if (controller.signal.aborted) throw failure
+            if (failure instanceof ApiError && failure.status === 401) throw failure
+            /* the range failed before the engine saw a byte: open the saved
+             * copy, exactly as a failed download would */
+            const saved = await readOfflineFile(bookId)
+            if (!saved) throw failure
+            file = saved
+            fromCache = true
+          }
+        } else {
+          setPhase('downloading')
+          const opened = await openBookFile(bookId, {
+            signal: controller.signal,
+            onProgress: (value) => {
+              if (!disposed) setProgress(value)
+            },
+          })
+          file = opened.file
+          fromCache = opened.source === 'cache'
+        }
+
         if (disposed) return
         /* a saved copy is already here: the progress bar has nothing to report */
-        if (source === 'cache') setProgress(1)
+        if (fromCache) setProgress(1)
         setPhase('preparing')
 
         await loadFoliate()
@@ -1118,7 +1151,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                     ? 'Fetching the book details…'
                     : phase === 'downloading'
                       ? `Downloading the file${book ? ` · ${formatBytes(book.size)}` : ''}`
-                      : 'Preparing the pages…'}
+                      : phase === 'opening'
+                        ? `Opening the file${book ? ` · ${formatBytes(book.size)}` : ''}`
+                        : 'Preparing the pages…'}
                 </p>
                 {phase === 'downloading' && <ProgressBar value={progress} className="max-w-[280px]" />}
                 {phase === 'downloading' && progress > 0 && (

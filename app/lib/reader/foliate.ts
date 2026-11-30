@@ -52,11 +52,25 @@ export type FoliateRenderer = HTMLElement & {
   setStyles?: (styles: string | [string, string]) => void
 }
 
+/**
+ * What the engine can be handed: a whole file, or the range-backed file from
+ * `range.ts`, which only needs to look like one (`size` and `slice`). A string
+ * is foliate's own `fetchFile`, which downloads everything — never used here.
+ */
+export type FoliateSource =
+  | File
+  | Blob
+  | string
+  | {
+      readonly size: number
+      slice(begin: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> }
+    }
+
 export type FoliateView = HTMLElement & {
   book?: FoliateBook
   renderer?: FoliateRenderer
   lastLocation?: FoliateRelocateDetail
-  open(source: File | Blob | string): Promise<void>
+  open(source: FoliateSource): Promise<void>
   init(options?: { lastLocation?: string; showTextStart?: boolean }): Promise<void>
   close(): void
   prev(distance?: number): Promise<void>

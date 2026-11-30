@@ -71,14 +71,15 @@ confirmation, no trash).
 
 ### The reader
 
-Opening a book puts `?book=<id>` in the URL and replaces the library with the reader. The file is
-streamed from the authenticated route with byte progress, then opened by the vendored engine:
-EPUB and AZW3 are paginated and styled; PDF (and fixed-layout EPUB) is a canvas where only zoom
-applies. The toolbar turns pages, `A−`/`A+` changes text size or zoom, the drawer holds the table
-of contents, and the settings popover controls theme, margins, line height and text size (EPUB)
-or zoom (PDF). Arrow keys work both in the app chrome and inside the book iframe; `Escape` closes
-the reader unless a drawer or popover is open. `GET /api/books/:id/file?download=1` is the
-download button.
+Opening a book puts `?book=<id>` in the URL and replaces the library with the reader. A PDF is
+opened by byte ranges from the authenticated route, so the first page paints without waiting for
+the whole file; EPUB and AZW3 are streamed whole with byte progress (their zip directory sits at
+the end). The vendored engine lays both out: EPUB and AZW3 are paginated and styled; PDF (and
+fixed-layout EPUB) is a canvas where only zoom applies. The toolbar turns pages, `A−`/`A+` changes
+text size or zoom, the drawer holds the table of contents, and the settings popover controls theme,
+margins, line height and text size (EPUB) or zoom (PDF). Arrow keys work both in the app chrome and
+inside the book iframe; `Escape` closes the reader unless a drawer or popover is open.
+`GET /api/books/:id/file?download=1` is the download button.
 
 The reader remembers. On open it fetches the saved CFI and annotations, resolves the position
 against **this** book and drops it if it no longer resolves. Relocations are written back after
@@ -129,7 +130,8 @@ are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info`, XMP fal
 (EXTH); when a file carries none, the title falls back to its name and the API marks it
 `needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
 the palette. `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
-`ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment.
+`ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The
+reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 `DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
 
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
