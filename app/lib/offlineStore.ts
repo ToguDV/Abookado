@@ -350,6 +350,12 @@ export type AnnotationFlush = {
   /** Creates the library refused for good, so the caller can say so. */
   dropped: ReaderAnnotation[]
   /**
+   * Removals the library refused for good. The intent is gone and the row is
+   * still there, so the caller has to say that too: dropping it silently shows
+   * a removal the next open of the book reverses.
+   */
+  refused: QueuedDeletion[]
+  /**
    * Creates a tombstone refused: the annotation was removed on another device.
    * News, not a refusal — but the row is not in the library, so whoever painted
    * it has to take it back.
@@ -362,9 +368,10 @@ export type AnnotationFlush = {
  * position: a write the server cannot take *yet* — no network, a 5xx — keeps
  * its place in the queue, because losing it is worse than a queue that outlives
  * a restart. Only a 4xx that a retry would fail the same way drops an entry (and
- * it is reported, not silently forgotten), and a `401` stops the flush so the
- * next sign-in retries it. A failure nobody classified — a body that stopped
- * mid-parse — is treated as retryable: the queue is the only copy.
+ * a create or a removal dropped that way is reported, not silently forgotten),
+ * and a `401` stops the flush so the next sign-in retries it. A failure nobody
+ * classified — a body that stopped mid-parse — is treated as retryable: the
+ * queue is the only copy.
  *
  * Deletes go last on purpose: a create and a delete of one id both queued on
  * this device end absent, in that order, and the tombstone's capture time is
@@ -375,6 +382,7 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
   let deleted = 0
   const superseded: ReaderAnnotation[] = []
   const dropped: ReaderAnnotation[] = []
+  const refused: QueuedDeletion[] = []
 
   for (const annotation of readAnnotationQueue()) {
     let verdict: 'sent' | 'keep' | 'drop' = 'sent'
@@ -393,7 +401,7 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
       sent += 1
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        return { sent, deleted, unauthorized: true, dropped, superseded }
+        return { sent, deleted, unauthorized: true, dropped, refused, superseded }
       }
       if (failure instanceof ApiError && failure.status === 409) {
         /* a tombstone newer than this create: the annotation was removed on
@@ -408,7 +416,9 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
       else verdict = 'drop'
     }
 
-    if (verdict === 'keep') return { sent, deleted, unauthorized: false, dropped, superseded }
+    if (verdict === 'keep') {
+      return { sent, deleted, unauthorized: false, dropped, refused, superseded }
+    }
     if (verdict === 'drop') dropped.push(annotation)
     forgetQueuedAnnotation(annotation.id)
   }
@@ -419,25 +429,26 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
       deleted += 1
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        return { sent, deleted, unauthorized: true, dropped, superseded }
+        return { sent, deleted, unauthorized: true, dropped, refused, superseded }
+      }
+      /* a failure nobody classified — a body that stopped mid-parse — or a
+       * server that is not answering: the removal keeps its place */
+      const retryable =
+        !(failure instanceof ApiError) || failure.status === 0 || failure.status >= 500
+      if (retryable) {
+        return { sent, deleted, unauthorized: false, dropped, refused, superseded }
       }
       /* `404` is the ordinary answer for a create that never landed, and a row
-       * that is already gone needs nothing: the intent holds either way */
-      const settled = failure instanceof ApiError && failure.status === 404
-      const retryable =
-        !(failure instanceof ApiError) ||
-        failure.status === 0 ||
-        failure.status >= 500
-      if (!settled && retryable) {
-        return { sent, deleted, unauthorized: false, dropped, superseded }
-      }
-      /* any other 4xx: a retry would fail the same way, so stop asking */
+       * that is already gone needs nothing: the intent holds either way. Any
+       * other 4xx is the library refusing the removal, and the queue was its
+       * only copy, so it is reported rather than silently forgotten. */
+      if (failure instanceof ApiError && failure.status !== 404) refused.push(deletion)
     }
 
     forgetQueuedAnnotationDelete(deletion.id)
   }
 
-  return { sent, deleted, unauthorized: false, dropped, superseded }
+  return { sent, deleted, unauthorized: false, dropped, refused, superseded }
 }
 
 /* ---------------------------------------------------------- write queue -- */

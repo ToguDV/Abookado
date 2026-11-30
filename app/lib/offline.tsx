@@ -70,6 +70,14 @@ const OfflineContext = createContext<OfflineContextValue | null>(null)
 /** How long a queued write waits before trying again while the app is online. */
 const RETRY_MS = 30_000
 
+/**
+ * How many superseded ids the provider remembers. Only a reader that is open
+ * right now can use one — it drops the row on the render that adds the ids —
+ * so a flush needs a handful, and the bound stops the set growing stale for
+ * the life of the tab.
+ */
+const SUPERSEDED_LIMIT = 64
+
 function saveErrorMessage(failure: unknown): string {
   if (failure instanceof ApiError) return libraryErrorMessage(failure)
   return 'The book could not be stored on this device. There may not be enough space.'
@@ -159,9 +167,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         /* the id is not in the library any more, so a reader open right now has
          * to take its row back as well as hear about it */
         setSuperseded((current) => {
-          const next = new Set(current)
-          for (const annotation of annotations.superseded) next.add(annotation.id)
-          return next
+          /* insertion order is the flush order, so the tail is the newest batch */
+          const next = [...current, ...annotations.superseded.map((annotation) => annotation.id)]
+          return new Set(next.slice(-SUPERSEDED_LIMIT))
         })
         if (user) {
           /* the other device's delete is the news, not the library refusing us */
@@ -181,6 +189,17 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
             annotations.dropped.length === 1
               ? 'The library refused an annotation saved on this device, so it was removed.'
               : `The library refused ${annotations.dropped.length} annotations saved on this device, so they were removed.`,
+          tone: 'danger',
+        })
+      }
+      if (annotations.refused.length > 0) {
+        /* the removal is gone from the queue and the row is still there, which
+         * the next open of the book will show: say it now */
+        toast({
+          message:
+            annotations.refused.length === 1
+              ? 'The library refused a removal saved on this device, so that annotation is still there.'
+              : `The library refused ${annotations.refused.length} removals saved on this device, so those annotations are still there.`,
           tone: 'danger',
         })
       }
