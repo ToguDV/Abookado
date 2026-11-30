@@ -16,8 +16,8 @@ Two things share this repo, and confusing them is the most common mistake:
    today: Fastify, SQLite, scrypt, an `httpOnly` session cookie, streamed uploads with metadata
    import, content-addressed files, the library screen, the reader (EPUB, PDF, AZW3 over the
    vendored `foliate-js`) with progress and annotations, and explicit per-book offline reading
-   through the worker in `public/sw.js`. Cross-device sync is still ahead; see
-   `docs/ARCHITECTURE.md`.
+   through the worker in `public/sw.js`. Two devices on one book converge by capture time
+   (ADR-0040); what an offline open can still not show is in `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
 hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` — the reading
@@ -253,6 +253,11 @@ A component is not done until all five steps are in:
   replayed flush answers `200` with the stored row and never makes a second one. A create the
   API cannot take yet queues in `localStorage` and the drawer marks the card **Not synced**;
   deleting a queued one only drops the entry (ADR-0037).
+- **A delete is a tombstone, ordered by the same capture time.** `annot.deleted_at` keeps the row
+  and stamps when the removal was captured, so a queued create replayed afterwards answers `409`
+  instead of resurrecting it; only a create captured later revives the id. Removals queue in
+  `library-pending-annotation-deletes` beside the creates, and the list subtracts them until the
+  flush lands (ADR-0040).
 - **A cover page is a valid page.** Real EPUBs open on an image with zero text; never use
   "has text" as the success signal.
 - **A PDF opens by byte ranges; an EPUB is a full download.** `app/lib/reader/range.ts` is a

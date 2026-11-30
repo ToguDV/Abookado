@@ -1629,7 +1629,10 @@ its own and a delete has to leave a record instead of erasing the only one.
   `annot_book`, `where deleted_at is null`) keeps the list query the same shape it was.
 - **The newest capture for an id wins, whichever write it is.** `POST` inserts a new row, replays a
   live one as a `200` with the stored row (ADR-0037, unchanged), and revives a tombstone only when
-  its own `createdAt` is strictly newer than `deleted_at` — otherwise `409 deleted`. `DELETE`
+  it carries a `createdAt` that is strictly newer than `deleted_at` — otherwise `409 deleted`. A
+  create with no capture time cannot revive one: it was stamped with the server's clock, so it has
+  nothing to prove it is newer, and the only client that replays an id is the queue, which always
+  carries the capture. A revival answers `201`, like a create: the row was written, not re-sent. `DELETE`
   tombstones a live row and answers `204`; a replayed delete also answers `204`, moving
   `deleted_at` forward only, so a replay cannot weaken a veto. `PATCH` and `getAnnotation` see live
   rows only: a stale note patch can neither edit nor revive a deleted annotation.
@@ -1647,10 +1650,12 @@ its own and a delete has to leave a record instead of erasing the only one.
 - **A queued delete has no card, so nothing claims it synced.** The row is gone from the panel;
   the toast says "Removed on this device", which is all this device knows. *Not synced* stays what
   it was: a create that exists on screen and not in the library.
-- **`409 deleted` is news, not a refusal.** The flush drops that entry, counts it as `superseded`
-  and says the annotation was deleted on another device; the online create path does the same. A
-  `4xx` a retry would fail the same way keeps its old meaning: the library refused it, said out
-  loud.
+- **`409 deleted` is news, not a refusal.** The flush drops that entry, reports it as
+  `superseded` and says the annotation was removed on another device; the online create path does
+  the same. The provider keeps those ids so that a reader which is open drops the row it painted —
+  the library does not have it, and a badge clearing without the row going would be the same lie
+  in a different place. A `4xx` a retry would fail the same way keeps its old meaning: the library
+  refused it, said out loud.
 - **The annotation list is still not snapshotted.** Convergence is defined at the moment the
   network returns, and both devices then read the server's list, which is the only place the two
   sets can agree — so it does not need the snapshot, and gap 1 stays open for offline *reading*.

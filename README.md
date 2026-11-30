@@ -15,7 +15,7 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory and offline books live; cross-device sync next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory, offline books and two-device convergence live | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
