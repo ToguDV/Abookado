@@ -269,6 +269,9 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 
 ## Known gaps
 
+The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
+this list by number.
+
 1. PDF text highlights (page-level vs range-level) — not offered; page bookmarks are.
 2. Offline is per book and one-directional: positions queue, annotations do not (they need a
    server id), and two devices reading the same book offline still lose one side — the

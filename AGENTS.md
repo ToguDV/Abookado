@@ -273,6 +273,7 @@ reachable, the README table updated, and no new arbitrary values.
 | `docs/ARCHITECTURE.md` | both | product, constraints, planned stack, data flow, measured facts |
 | `docs/DECISIONS.md` | both | append-only ADRs: why, with evidence |
 | `docs/CONVENTIONS.md` | both | the component contract, accessibility, registry checklist |
+| `docs/BACKLOG.md` | both | what is left, ordered by return; cites the gaps by number |
 
 One fact, one file. If something here drifts from the code, fix the file — do not add a second
 copy elsewhere.
