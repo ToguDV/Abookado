@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type {
   AnnotationColor,
   AnnotationKind,
@@ -18,7 +19,7 @@ type ProgressRow = {
 }
 
 type AnnotationRow = {
-  id: number
+  id: string
   book_id: number
   kind: AnnotationKind
   cfi: string
@@ -68,6 +69,12 @@ export function getProgress(db: Db, bookId: number): ReadingProgress | null {
 /** How far ahead of the server clock a client capture time may claim to be. */
 const CAPTURE_SKEW_MS = 86_400_000
 
+/** A client capture time, clamped so a broken clock cannot claim the future. */
+function captureTime(value: number | undefined, now: number): number | null {
+  if (value === undefined) return null
+  return Math.max(0, Math.min(value, now + CAPTURE_SKEW_MS))
+}
+
 export type SavedProgress = {
   progress: ReadingProgress
   /** false when the write was refused because an older position arrived late. */
@@ -89,10 +96,7 @@ export function saveProgress(
   if (!bookExists(db, bookId)) return null
 
   /* clamping stops a client with a broken clock from freezing its own column */
-  const capturedAt =
-    input.updatedAt === undefined
-      ? null
-      : Math.max(0, Math.min(input.updatedAt, now + CAPTURE_SKEW_MS))
+  const capturedAt = captureTime(input.updatedAt, now)
 
   const result = db
     .prepare(
@@ -123,41 +127,62 @@ export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | nu
       `select id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
          from annot
         where book_id = ?
-        order by created_at desc, id desc`,
+        order by created_at desc, rowid desc`,
     )
     .all(bookId) as AnnotationRow[]
 
   return rows.map(toAnnotation)
 }
 
+export type CreatedAnnotation = {
+  annotation: ReaderAnnotation
+  /** false when the id was already stored: a replayed create is not a second row. */
+  created: boolean
+}
+
+/**
+ * The id arrives from the client, because the annotation may have been made
+ * with no network (ADR-0037). A replay therefore conflicts on the primary key
+ * and does nothing: the row keeps whatever a later edit wrote to it, and a
+ * flush that ran twice cannot produce two highlights. The caller has already
+ * validated the CFI and the shape of the id.
+ */
 export function createAnnotation(
   db: Db,
   bookId: number,
   input: CreateAnnotationRequest,
   now = Date.now(),
-): ReaderAnnotation | null {
+): CreatedAnnotation | null {
   if (!bookExists(db, bookId)) return null
+
+  const id = input.id ?? randomUUID()
+  /* the client's creation time, so a highlight made offline is not dated the
+   * day it synced; absent (an older shell) means now */
+  const createdAt = captureTime(input.createdAt, now) ?? now
 
   const result = db
     .prepare(
-      `insert into annot (book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into annot (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict(id) do nothing`,
     )
     .run(
+      id,
       bookId,
       input.kind,
       input.cfi,
       input.excerpt ?? null,
       input.note ?? null,
       input.color ?? 'moss',
-      now,
+      createdAt,
       now,
     )
 
-  return getAnnotation(db, bookId, Number(result.lastInsertRowid))
+  const annotation = getAnnotation(db, bookId, id)
+  return annotation ? { annotation, created: result.changes > 0 } : null
 }
 
-function getAnnotation(db: Db, bookId: number, id: number): ReaderAnnotation | null {
+function getAnnotation(db: Db, bookId: number, id: string): ReaderAnnotation | null {
   const row = db
     .prepare(
       `select id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
@@ -172,7 +197,7 @@ function getAnnotation(db: Db, bookId: number, id: number): ReaderAnnotation | n
 export function updateAnnotation(
   db: Db,
   bookId: number,
-  id: number,
+  id: string,
   patch: UpdateAnnotationRequest,
   now = Date.now(),
 ): ReaderAnnotation | null {
@@ -201,7 +226,7 @@ export function updateAnnotation(
   return getAnnotation(db, bookId, id)
 }
 
-export function deleteAnnotation(db: Db, bookId: number, id: number): boolean {
+export function deleteAnnotation(db: Db, bookId: number, id: string): boolean {
   const result = db.prepare('delete from annot where id = ? and book_id = ?').run(id, bookId)
   return result.changes > 0
 }

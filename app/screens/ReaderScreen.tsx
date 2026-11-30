@@ -39,9 +39,12 @@ import {
   updateAnnotation,
 } from '../lib/api'
 import { formatBytes } from '../lib/format'
+import { mintId } from '../lib/ids'
+import { useOffline } from '../lib/offline'
 import {
   OfflineBookError,
   openBookFile,
+  pendingAnnotations,
   queueOfflineProgress,
   readOfflineDetail,
   readOfflineFile,
@@ -140,17 +143,17 @@ function shortDate(milliseconds: number): string {
 /**
  * The engine keeps one painted overlay per raw CFI (`Overlayer.add` replaces the
  * key it is given), so annotations sharing a CFI share one slot: the newest paints.
+ * Every list this is called with is newest first — the server orders it that way
+ * and a create is prepended — so the first match is the newest. The id cannot
+ * order anything now that it is a UUID (ADR-0037).
  */
 function newestAtCfi(
   annotations: ReaderAnnotation[],
   cfi: string,
 ): ReaderAnnotation | undefined {
-  let newest: ReaderAnnotation | undefined
-  for (const annotation of annotations) {
-    if (annotation.kind === 'bookmark' || annotation.cfi !== cfi) continue
-    if (!newest || annotation.id > newest.id) newest = annotation
-  }
-  return newest
+  return annotations.find(
+    (annotation) => annotation.kind !== 'bookmark' && annotation.cfi === cfi,
+  )
 }
 
 function readerError(error: unknown): string {
@@ -184,6 +187,7 @@ type PendingProgress = {
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
   const { signOut } = useSession()
   const { toast } = useToast()
+  const { pending, queueAnnotation, forgetAnnotation } = useOffline()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<FoliateView | null>(null)
   const closeRef = useRef(onClose)
@@ -394,16 +398,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       progressNotified.current = false
 
       try {
-        /* detail is required; the annotation list falls back to empty */
-        const optional = async <T,>(promise: Promise<T>, fallback: T): Promise<T> => {
-          try {
-            return await promise
-          } catch (failure) {
-            if (failure instanceof ApiError && failure.status === 401) throw failure
-            return fallback
-          }
-        }
-
         /* A failed read is not "no saved position": opening at the text start
          * and saving it would overwrite the position that is actually stored. */
         const loadProgress = async (): Promise<ReadingProgress | null> => {
@@ -443,10 +437,33 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
+        /* The server's list is the truth, and a create the API has not taken
+         * yet is prepended with the id it will keep. A queued id the server
+         * already holds is a create whose answer was lost: the entry goes. */
+        const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
+          const queued = pendingAnnotations(bookId)
+          try {
+            const stored = await listAnnotations(bookId)
+            const storedIds = new Set(stored.map((annotation) => annotation.id))
+            for (const annotation of queued) {
+              if (storedIds.has(annotation.id)) forgetAnnotation(annotation.id)
+            }
+            const waiting = queued
+              .filter((annotation) => !storedIds.has(annotation.id))
+              /* the queue is oldest first; the list is newest first */
+              .reverse()
+            return [...waiting, ...stored]
+          } catch (failure) {
+            if (failure instanceof ApiError && failure.status === 401) throw failure
+            /* offline: the creates this device made are all it can list */
+            return [...queued].reverse()
+          }
+        }
+
         const [detail, savedProgress, savedAnnotations] = await Promise.all([
           loadDetail(),
           loadProgress(),
-          optional<ReaderAnnotation[]>(listAnnotations(bookId), []),
+          loadAnnotations(),
         ])
         if (disposed) return
 
@@ -584,10 +601,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         mounted.addEventListener('create-overlay', (event) => {
           const { index } = (event as CustomEvent<{ index: number }>).detail
           /* one paint per CFI, so replay oldest first and let the newest of two
-           * annotations on the same passage land in the slot last */
+           * annotations on the same passage land in the slot last. The list is
+           * newest first, so walking it backwards is oldest first */
           const paintable = annotationsRef.current
             .filter((annotation) => annotation.kind !== 'bookmark')
-            .sort((left, right) => left.id - right.id)
+            .reverse()
 
           for (const annotation of paintable) {
             /* the engine destructures the anchor it resolves, so a CFI that no
@@ -671,7 +689,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     return () => {
       teardown()
     }
-  }, [bookId, notifyProgressFailure, queueProgress, signOut])
+  }, [bookId, forgetAnnotation, notifyProgressFailure, queueProgress, signOut])
 
   /* flush the last page on unload and on the way out */
   useEffect(() => {
@@ -805,6 +823,37 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     toast({ message, tone: 'danger' })
   }
 
+  /**
+   * A create the server may yet take: no network, or a server that is unwell.
+   * Those are queued instead of thrown away, because a highlight is not a
+   * position — losing one silently is worse than a queue that outlives a
+   * restart (ADR-0037).
+   */
+  function retryableAnnotationFailure(failure: unknown): boolean {
+    return failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)
+  }
+
+  /** Put a row in the list and paint it; the id is the one the server stores. */
+  function showAnnotation(annotation: ReaderAnnotation) {
+    const next = [annotation, ...annotationsRef.current]
+    annotationsRef.current = next
+    setAnnotations(next)
+
+    const view = viewRef.current
+    if (view && annotation.kind !== 'bookmark' && cfiResolves(annotation.cfi)) {
+      /* replaces the slot, so this annotation is the one painted */
+      void view.addAnnotation({ value: annotation.cfi, ...annotation }).catch(() => undefined)
+    }
+  }
+
+  /** Take a row back out and let the survivor of its CFI paint again. */
+  function hideAnnotation(annotation: ReaderAnnotation) {
+    const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
+    annotationsRef.current = next
+    setAnnotations(next)
+    if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
+  }
+
   /** Does a CFI still resolve to a position? `resolveNavigation` is not an
    * oracle: `resolveHref` answers `null` for a miss and `resolveCFI` answers
    * index -1 once the spine item is gone, so `undefined` alone is not enough.
@@ -902,6 +951,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     }
   }
 
+  /**
+   * The row exists before the request does: its id is minted here, because a
+   * highlight made with no network has to have one, and the server stores that
+   * id rather than minting its own (ADR-0037).
+   */
   async function saveAnnotation(input: CreateAnnotationRequest) {
     if (annotationPending) return
     /* a new bookmark always marks the page on screen, so the page test that
@@ -914,32 +968,62 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     ) {
       return
     }
+
+    const capturedAt = Date.now()
+    const draft: ReaderAnnotation = {
+      id: mintId(),
+      bookId,
+      kind: input.kind,
+      cfi: input.cfi,
+      excerpt: input.excerpt ?? null,
+      note: input.note ?? null,
+      color: input.color ?? 'moss',
+      createdAt: capturedAt,
+      updatedAt: capturedAt,
+    }
     /* a note request belongs to the dialog that started it */
     const owner = input.kind === 'note' ? noteOwnerRef.current : null
+
+    showAnnotation(draft)
     setAnnotationPending(true)
 
     try {
-      const created = await createAnnotation(bookId, input)
-      const next = [created, ...annotationsRef.current]
-      annotationsRef.current = next
-      setAnnotations(next)
-
-      const view = viewRef.current
-      if (view && created.kind !== 'bookmark' && cfiResolves(created.cfi)) {
-        /* replaces the slot, so this annotation is the one painted */
-        void view
-          .addAnnotation({ value: created.cfi, ...created })
-          .catch(() => undefined)
-      }
+      const created = await createAnnotation(bookId, {
+        ...input,
+        id: draft.id,
+        createdAt: capturedAt,
+      })
+      /* the server's clock replaces the guess; the id is already the same */
+      const settled = annotationsRef.current.map((item) =>
+        item.id === created.id ? created : item,
+      )
+      annotationsRef.current = settled
+      setAnnotations(settled)
 
       if (owner !== null && noteOwnerRef.current !== owner) return
-      view?.deselect()
+      viewRef.current?.deselect()
       setSelection(null)
       if (owner !== null) {
         setNoteDraft(null)
         setNoteText('')
       }
     } catch (failure) {
+      if (retryableAnnotationFailure(failure)) {
+        /* the drawer marks it as not synced until the flush lands */
+        queueAnnotation(draft)
+        viewRef.current?.deselect()
+        setSelection(null)
+        if (owner !== null && noteOwnerRef.current === owner) {
+          setNoteDraft(null)
+          setNoteText('')
+        }
+        toast({
+          message: 'Saved on this device. It will sync when the library is reachable.',
+          tone: 'info',
+        })
+        return
+      }
+      hideAnnotation(draft)
       reportAnnotationError(failure, 'The annotation could not be saved. Try again.')
     } finally {
       setAnnotationPending(false)
@@ -972,13 +1056,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   }
 
   async function removeAnnotation(annotation: ReaderAnnotation) {
+    /* a queued create has nothing on the server to delete: both copies go */
+    if (pending.has(annotation.id)) {
+      forgetAnnotation(annotation.id)
+      hideAnnotation(annotation)
+      return
+    }
+
     try {
       await deleteAnnotation(bookId, annotation.id)
-      const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
-      annotationsRef.current = next
-      setAnnotations(next)
-      /* the removed one may have been the paint for a CFI another still covers */
-      if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
+      hideAnnotation(annotation)
     } catch (failure) {
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
     }
@@ -1037,7 +1124,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     }
 
     return {
-      id: String(annotation.id),
+      id: annotation.id,
       kind: annotation.kind,
       page: (index ?? 0) + 1,
       location:
@@ -1046,10 +1133,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       note: annotation.note ?? undefined,
       color: annotation.color,
       createdAt: shortDate(annotation.createdAt),
+      pending: pending.has(annotation.id),
     }
   })
 
-  const panelById = new Map(annotations.map((annotation) => [String(annotation.id), annotation]))
+  const panelById = new Map(annotations.map((annotation) => [annotation.id, annotation]))
 
   const menuWidth = 204
   const menuHeight = 92

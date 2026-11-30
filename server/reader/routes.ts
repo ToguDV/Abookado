@@ -20,6 +20,9 @@ import {
   updateAnnotation,
 } from './repository.ts'
 
+/** A v4 UUID: the client mints it, and the migration gives every old row one. */
+const ANNOTATION_ID = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+
 const bookParams = {
   type: 'object',
   properties: { id: { type: 'integer', minimum: 1 } },
@@ -31,7 +34,7 @@ const annotationParams = {
   type: 'object',
   properties: {
     id: { type: 'integer', minimum: 1 },
-    annotationId: { type: 'integer', minimum: 1 },
+    annotationId: { type: 'string', pattern: ANNOTATION_ID },
   },
   required: ['id', 'annotationId'],
   additionalProperties: false,
@@ -56,11 +59,17 @@ const createAnnotationBody = {
   additionalProperties: false,
   required: ['kind', 'cfi'],
   properties: {
+    /* the id the client minted when it made the annotation (ADR-0037); an
+     * older shell omits it and the server mints one */
+    id: { type: 'string', pattern: ANNOTATION_ID },
     kind: { type: 'string', enum: ['bookmark', 'highlight', 'note'] },
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
     excerpt: { type: 'string', maxLength: 4000 },
     note: { type: 'string', maxLength: 4000 },
     color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
+    /* the client's creation time in ms; 2100 is the ceiling, the repository
+     * clamps anything ahead of the server clock */
+    createdAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -75,7 +84,7 @@ const updateAnnotationBody = {
 } as const
 
 type BookParams = { id: number }
-type AnnotationParams = { id: number; annotationId: number }
+type AnnotationParams = { id: number; annotationId: string }
 
 export function registerReaderRoutes(
   app: FastifyInstance,
@@ -129,15 +138,20 @@ export function registerReaderRoutes(
       const cfi = cleanText(request.body.cfi, 4096)
       if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
 
-      const annotation = createAnnotation(db, request.params.id, {
+      const created = createAnnotation(db, request.params.id, {
+        id: request.body.id,
         kind: request.body.kind as AnnotationKind,
         cfi,
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
         note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,
+        createdAt: request.body.createdAt,
       })
-      if (!annotation) return reply.code(404).send({ error: 'not_found' })
-      return reply.code(201).send({ annotation })
+      if (!created) return reply.code(404).send({ error: 'not_found' })
+      /* 200 when the id was already stored: the same annotation, sent twice */
+      return reply
+        .code(created.created ? 201 : 200)
+        .send({ annotation: created.annotation })
     },
   )
 

@@ -319,7 +319,7 @@ the metadata, edit and delete. The grid of jackets (`BookCard`) is gone, not kep
 | `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
 | `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets`, `variant` (`text`/`pdf`) |
 | `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete`, `emptyDescription` |
-| `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation`, `onJump`, `onEdit`, `onDelete` |
+| `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation` (`pending` marks one made on this device and not yet in the library), `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |
 | `PreviewModal` | `components/PreviewModal.tsx` | `book`, `onClose` |
 | `Button` | `components/Button.tsx` | `variant`, `icon` |

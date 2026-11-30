@@ -11,14 +11,21 @@
  * - **Writes made offline** queue in `localStorage` and go out, oldest capture
  *   first, when the API answers again. The server already refuses a capture
  *   older than the stored one (ADR-0023), so a flush cannot move a position
- *   backwards.
+ *   backwards. A position is one row per book; an annotation is an object with
+ *   an id the client minted, so its queue is a list of creates and a replay
+ *   lands on the row it already made (ADR-0037).
  *
  * This file has no React in it: the provider is `app/lib/offline.tsx`.
  */
 import type { BookDetail, BookSummary } from '../../shared/books.ts'
-import type { ReadingProgress, SaveProgressRequest } from '../../shared/reader.ts'
+import type { ReaderAnnotation, ReadingProgress, SaveProgressRequest } from '../../shared/reader.ts'
 import type { SessionUser } from '../../shared/auth.ts'
-import { ApiError, downloadBookFile, saveProgress } from './api.ts'
+import {
+  ApiError,
+  createAnnotation as postAnnotation,
+  downloadBookFile,
+  saveProgress,
+} from './api.ts'
 
 /* ------------------------------------------------------------- indexedb -- */
 
@@ -214,6 +221,83 @@ export function rememberPosition(bookId: number, progress: ReadingProgress): voi
 
 export function recallPosition(bookId: number): ReadingProgress | null {
   return (readJson<Positions>(POSITION_KEY) ?? {})[bookId] ?? null
+}
+
+/* ------------------------------------------------- annotation queue -- */
+
+const ANNOTATION_QUEUE_KEY = 'library-pending-annotations'
+
+function readAnnotationQueue(): ReaderAnnotation[] {
+  const queue = readJson<ReaderAnnotation[]>(ANNOTATION_QUEUE_KEY)
+  return Array.isArray(queue) ? queue : []
+}
+
+function writeAnnotationQueue(queue: ReaderAnnotation[]): void {
+  if (queue.length === 0) drop(ANNOTATION_QUEUE_KEY)
+  else writeJson(ANNOTATION_QUEUE_KEY, queue)
+}
+
+/**
+ * A create the API would not take, kept until it will. Unlike a position this
+ * is not one row per book: a highlight is an object with an id, and the id is
+ * the one the client minted, so a replay lands on the same row (ADR-0037).
+ */
+export function queueOfflineAnnotation(annotation: ReaderAnnotation): void {
+  const queue = readAnnotationQueue().filter((item) => item.id !== annotation.id)
+  writeAnnotationQueue([...queue, annotation])
+}
+
+export function forgetQueuedAnnotation(id: string): void {
+  writeAnnotationQueue(readAnnotationQueue().filter((item) => item.id !== id))
+}
+
+/** The creates waiting for the API, oldest first: one book's, or every book's. */
+export function pendingAnnotations(bookId?: number): ReaderAnnotation[] {
+  const queue = readAnnotationQueue()
+  return bookId === undefined ? queue : queue.filter((item) => item.bookId === bookId)
+}
+
+/** The ids alone, which is all the drawer needs to mark a card as not synced. */
+export function queuedAnnotationIds(): Set<string> {
+  return new Set(readAnnotationQueue().map((item) => item.id))
+}
+
+/**
+ * Send the queued creates. A highlight is not a position: a write the server
+ * cannot take *yet* — no network, a 5xx — keeps its place in the queue, because
+ * losing it is worse than a queue that outlives a restart. Only a 4xx that a
+ * retry would fail the same way drops an entry, and a `401` stops the flush so
+ * the next sign-in retries it.
+ */
+export async function flushOfflineAnnotations(): Promise<{ sent: number; unauthorized: boolean }> {
+  let sent = 0
+
+  for (const annotation of readAnnotationQueue()) {
+    try {
+      await postAnnotation(annotation.bookId, {
+        id: annotation.id,
+        kind: annotation.kind,
+        cfi: annotation.cfi,
+        excerpt: annotation.excerpt ?? undefined,
+        note: annotation.note ?? undefined,
+        color: annotation.color,
+        /* the day it was made, not the day it synced */
+        createdAt: annotation.createdAt,
+      })
+      sent += 1
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        return { sent, unauthorized: true }
+      }
+      if (failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)) {
+        return { sent, unauthorized: false }
+      }
+    }
+
+    forgetQueuedAnnotation(annotation.id)
+  }
+
+  return { sent, unauthorized: false }
 }
 
 /* ---------------------------------------------------------- write queue -- */

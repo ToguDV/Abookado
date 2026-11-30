@@ -379,6 +379,16 @@ const initialAnnotations: Annotation[] = [
     createdAt: '14 Mar',
   },
   { id: 'a3', kind: 'bookmark', page: 88, color: 'moss', createdAt: '18 Mar' },
+  /* made with no network: it has an id, a place and no server row yet */
+  {
+    id: 'a4',
+    kind: 'highlight',
+    page: 103,
+    excerpt: 'A passage marked on a train, with the library out of reach.',
+    color: 'opal',
+    createdAt: 'Today',
+    pending: true,
+  },
 ]
 
 export function AnnotationsSpecimen() {

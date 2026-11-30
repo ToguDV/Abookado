@@ -293,7 +293,7 @@ export function createAnnotation(
 
 export function updateAnnotation(
   bookId: number,
-  annotationId: number,
+  annotationId: string,
   patch: UpdateAnnotationRequest,
 ): Promise<ReaderAnnotation> {
   return request<AnnotationResponse>(`/api/books/${bookId}/annotations/${annotationId}`, {
@@ -302,7 +302,7 @@ export function updateAnnotation(
   }).then((response) => response.annotation)
 }
 
-export function deleteAnnotation(bookId: number, annotationId: number): Promise<void> {
+export function deleteAnnotation(bookId: number, annotationId: string): Promise<void> {
   return request<void>(`/api/books/${bookId}/annotations/${annotationId}`, {
     method: 'DELETE',
   })

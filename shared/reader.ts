@@ -36,7 +36,12 @@ export type AnnotationKind = 'bookmark' | 'highlight' | 'note'
 export type AnnotationColor = 'moss' | 'sage' | 'sand' | 'opal'
 
 export type ReaderAnnotation = {
-  id: number
+  /**
+   * A v4 UUID minted by the client that created the annotation, because a
+   * highlight can be made with no network and needs an identity before it can
+   * be sent (ADR-0037). The server stores it verbatim.
+   */
+  id: string
   bookId: number
   kind: AnnotationKind
   /** A CFI that only means something inside this book. */
@@ -58,11 +63,22 @@ export type AnnotationResponse = {
 }
 
 export type CreateAnnotationRequest = {
+  /**
+   * Minted at creation, so a queued create can be replayed: the server stores
+   * the first one and a duplicate lands on the same row. Omitted by an older
+   * shell, in which case the server mints it.
+   */
+  id?: string
   kind: AnnotationKind
   cfi: string
   excerpt?: string
   note?: string
   color?: AnnotationColor
+  /**
+   * When the client created it, in ms. It orders the list and is what the
+   * drawer shows, so a highlight made offline is not dated the day it synced.
+   */
+  createdAt?: number
 }
 
 export type UpdateAnnotationRequest = {

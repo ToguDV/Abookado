@@ -100,6 +100,9 @@ Only relevant when the app starts consuming the engine, but they bind from now:
 - **Positions and annotations are keyed by book id.** Never by format, extension, list index or
   slug — see `DECISIONS.md` ADR-0010.
 - **A CFI means nothing outside its book.** Do not copy, validate or default one across books.
+- **An annotation's id is the client's.** Mint it with `mintId()` at creation, never from an index
+  or a counter: a highlight made with no network is queued under that id and the server stores it
+  verbatim (ADR-0037).
 - **A page with no text is still a page.** Cover pages are images; "has text" is not a success
   signal.
 - **Reading overrides go in the "after" stylesheet** passed to `renderer.setStyles([before, after])`,

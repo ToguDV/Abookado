@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Frame, type Page } from '@playwright/test'
 import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
 import { smoke } from './env'
 
@@ -73,6 +73,38 @@ async function selectPageText(page: Page) {
     range.setStart(spans[0].firstChild!, 0)
     const last = spans[Math.min(2, spans.length - 1)]
     range.setEnd(last.firstChild!, last.textContent!.length)
+
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
+}
+
+/**
+ * A selection over the first words of a paragraph, left the way a person leaves
+ * one: a DOM range plus the `mouseup` the reader listens for in the book's own
+ * document. The visible section is the one whose frame sits inside the
+ * viewport; a book lays every section it has loaded side by side.
+ */
+async function selectBookText(page: Page) {
+  const width = page.viewportSize()?.width ?? 1280
+  let visible: Frame | null = null
+  for (const frame of page.frames().filter((candidate) => candidate.url().startsWith('blob:'))) {
+    const box = await (await frame.frameElement()).boundingBox()
+    if (box && box.width > 0 && box.x < width && box.x + box.width > 0) visible = frame
+  }
+  if (!visible) throw new Error('no book frame is on screen')
+
+  await expect.poll(() => visible!.locator('p').count()).toBeGreaterThan(0)
+  await visible.evaluate(() => {
+    const paragraph = document.querySelector('p')
+    const text = paragraph?.firstChild
+    if (!text?.textContent) throw new Error('the first paragraph has no text')
+
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, Math.min(24, text.textContent.length))
 
     const selection = document.getSelection()!
     selection.removeAllRanges()
@@ -363,6 +395,20 @@ async function storedProgress(page: Page, title: string): Promise<number | null>
   return body.books.find((book) => book.title === title)?.progress ?? null
 }
 
+/** The annotations the server holds for one book, read the way the client does. */
+async function storedAnnotations(page: Page, title: string) {
+  const books = await page.request.get('/api/books')
+  expect(books.ok()).toBe(true)
+  const catalogue = (await books.json()) as { books: Array<{ id: number; title: string }> }
+  const book = catalogue.books.find((candidate) => candidate.title === title)
+  if (!book) throw new Error(`the catalogue has no book titled ${title}`)
+
+  const response = await page.request.get(`/api/books/${book.id}/annotations`)
+  expect(response.ok()).toBe(true)
+  return ((await response.json()) as { annotations: Array<{ id: string; kind: string }> })
+    .annotations
+}
+
 /**
  * The whole offline story, with the network actually gone: the drawer saves a
  * book, the worker boots the shell, IndexedDB opens the book, the page turn is
@@ -425,6 +471,28 @@ test('a saved book opens with the network off, and its position syncs back', asy
   /* a page turn with no network is kept on the device, not thrown away */
   await page.getByRole('button', { name: 'Next location' }).click()
   const shown = Number((await counter(page).innerText()).replace('%', ''))
+
+  /* A highlight made with no network has an id before the server has a row:
+   * it is listed at once, and the card says it is not in the library yet
+   * instead of pretending (ADR-0037). */
+  await selectBookText(page)
+  await page
+    .getByRole('toolbar', { name: 'Add annotation' })
+    .getByRole('button', { name: 'moss highlight' })
+    .click()
+  await expect(
+    page.getByText('Saved on this device. It will sync when the library is reachable.'),
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const offlineCard = page
+    .getByRole('dialog', { name: 'Annotations' })
+    .getByRole('article')
+    .filter({ hasText: 'Highlight' })
+  await expect(offlineCard).toBeVisible()
+  await expect(offlineCard.getByText('Not synced')).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 
@@ -445,6 +513,26 @@ test('a saved book opens with the network off, and its position syncs back', asy
       return stored === null ? null : Math.round(stored * 100)
     })
     .toBe(shown)
+
+  /* the highlight follows on the same reconnect, exactly once, under the id
+     the device minted */
+  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
+  await expect.poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length).toBe(1)
+  const [synced] = await storedAnnotations(page, EPUB_TITLE)
+  expect(synced.kind).toBe('highlight')
+  expect(synced.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+
+  /* read back online, the card is the server's and no longer says it is waiting */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const syncedCard = page
+    .getByRole('dialog', { name: 'Annotations' })
+    .getByRole('article')
+    .filter({ hasText: 'Highlight' })
+  await expect(syncedCard).toBeVisible()
+  await expect(syncedCard.getByText('Not synced')).toHaveCount(0)
 })
 
 const OFFLINE_PDF_TITLE = 'Offline PDF'

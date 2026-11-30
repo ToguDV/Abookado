@@ -8,7 +8,7 @@ export type Db = Database.Database
  * Append-only. `user_version` records how many have run, so a fresh database
  * and an existing one end up in the same shape.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   /* 1 — one owner, one credential. The check makes a second row impossible. */
   `
   create table user (
@@ -110,6 +110,37 @@ const MIGRATIONS = [
    * client), which never outranks a capture time. */
   `
   alter table progress add column captured_at integer;
+  `,
+  /* 6 — an annotation's id is minted where the annotation is created, because
+   * a highlight can be made with no network and needs an identity before it
+   * can be sent (ADR-0037). Existing rows get one in the rebuild; the shape of
+   * a v4 UUID is what the route validates, so they get a real one. */
+  `
+  create table annot_next (
+    id         text    primary key,
+    book_id    integer not null references book(id) on delete cascade,
+    kind       text    not null check (kind in ('bookmark', 'highlight', 'note')),
+    cfi        text    not null,
+    excerpt    text,
+    note       text,
+    color      text    not null default 'moss' check (color in ('moss', 'sage', 'sand', 'opal')),
+    created_at integer not null,
+    updated_at integer not null
+  );
+
+  insert into annot_next (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+  select lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' ||
+         substr(lower(hex(randomblob(2))), 2) || '-' ||
+         substr('89ab', (random() & 3) + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
+         lower(hex(randomblob(6))),
+         book_id, kind, cfi, excerpt, note, color, created_at, updated_at
+    from annot
+   order by id;
+
+  drop table annot;
+  alter table annot_next rename to annot;
+
+  create index annot_book on annot(book_id, created_at desc);
   `,
 ]
 
