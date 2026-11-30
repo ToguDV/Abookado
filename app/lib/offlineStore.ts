@@ -326,8 +326,9 @@ export async function openBookFile(
 
 /* -------------------------------------------------------------- worker -- */
 
-/** Same string the worker listens for (`public/sw.js`). */
+/** Same strings the worker listens for (`public/sw.js`). */
 const WARM_MESSAGE = 'library-warm-shell'
+const WARM_PDF_MESSAGE = 'library-warm-pdf'
 
 /**
  * Tell the worker which URLs this page already fetched. The assets of the visit
@@ -346,6 +347,25 @@ function warmShell(): void {
     .filter((name) => !new URL(name).pathname.startsWith('/api/'))
 
   if (urls.length > 0) controller.postMessage({ type: WARM_MESSAGE, urls })
+}
+
+/**
+ * Ask the worker for the pdf.js renderer and its standard fonts, so the first
+ * offline open of a saved PDF is not the first open. Called when a PDF is
+ * saved and never at install: a reader who never opens one pays nothing, and
+ * the install does not wait on 3.7 MB (ADR-0036).
+ *
+ * `ready` waits for the install a first visit started; posting to the active
+ * worker does not require it to control this page yet.
+ */
+export function warmPdfEngine(): void {
+  if (!('serviceWorker' in navigator)) return
+
+  void navigator.serviceWorker.ready
+    .then((registration) => registration.active?.postMessage({ type: WARM_PDF_MESSAGE }))
+    .catch(() => {
+      /* no worker means no offline mode, which the drawer already reports */
+    })
 }
 
 /**

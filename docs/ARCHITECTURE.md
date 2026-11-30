@@ -281,8 +281,9 @@ this list by number.
 1. Offline is per book and one-directional: positions queue, annotations do not (they need a
    server id), and two devices reading the same book offline still lose one side — the
    capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
-   offline only once `vendor/pdfjs/` has been cached by an online open; the worker precaches the
-   foliate modules, not those 5.3 MB.
+   offline on its first try: pdf.js and the standard fonts are warmed when the book is saved. Its
+   CMaps (169 files, 1.7 MB of CJK tables) are not, so a CID-font PDF caches that table on its
+   first online open (ADR-0036).
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
