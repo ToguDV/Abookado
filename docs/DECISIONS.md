@@ -365,7 +365,7 @@ no server at all, and the client needed to stop being only a component sheet.
 
 ## ADR-0018 — Imports are parsed locally, stored by hash, and never trusted
 
-**Status** Accepted · 2026-11-29
+**Status** Accepted · 2026-11-29 · narrowed by ADR-0042
 
 **Context.** The catalogue needs one thing above all: when a file is dropped in, it appears with
 the title and author the file claims, and it is obvious when the file claimed nothing. Real files
@@ -1590,7 +1590,7 @@ the reader may want to see.
 
 ---
 
-## ADR-0039 — A compressed PDF cross-reference is decoded with `node:zlib`, not with a parser
+## ADR-0042 — A compressed PDF cross-reference is decoded with `node:zlib`, not with a parser
 
 **Status** Accepted · 2026-12-08 · narrows the consequence recorded in ADR-0018, closes the
 backlog's *PDF metadata inside object streams* item
@@ -1653,10 +1653,17 @@ what the gap actually needed was two decompressions, not a dependency.
   the Info values and `needsReview === false`; the uncompressed fixture's assertions are unchanged
   and still pass, which is what pins the precedence rule in both directions.
 - The fixture (`buildCompressedPdf` in `server/test/fixtures.ts`) is real bytes: xref stream,
-  `/W [1 2 1]`, `/Index`, PNG Up predictor, `/Type /ObjStm` with `/N` and `/First`. Poppler's
-  `pdfinfo` reads its title out of the object stream, so the suite is not testing the reader
-  against its own idea of the format.
+  `/W [1 2 1]`, `/Index`, PNG Up predictor, `/Type /ObjStm` with `/N` and `/First` packing three
+  objects — a decoy outline entry with its own `/Title`, the Info dict second, and a third entry —
+  because a one-object stream cannot tell a number lookup from "take the only object". Poppler's
+  `pdfinfo` reads its title out of that stream, so the suite is not testing the reader against its
+  own idea of the format.
 - The gap narrows rather than closes: an encrypted PDF, an unusual filter chain, and a file over
   the 6 MB whole-file window still fall back to the file name (recorded in `ARCHITECTURE.md`,
   gap 4). A future fix for large files would have to read the xref stream by range, which is the
-  same shape as the client's PDF range loader (ADR-0033) and not this branch.
+  same shape as the client's PDF range loader (ADR-0033) and not this branch. That refusal is now
+  a test, not a comment: a third case pads the same fixture past the window with a PDF comment and
+  asserts the file name and `needsReview: true`.
+- `docs/BACKLOG.md` was renumbered on this branch: closing this item moved *Two devices offline on
+  the same book* from 4 to 3, so ADR-0037's "backlog item 4" now points at nothing. That file is
+  append-only, so the stale number stays where it was written; read it as *Two devices offline*.

@@ -313,7 +313,7 @@ this list by number.
 3. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
 4. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now
-   (`server/import/pdf.ts`, ADR-0039), but a dict behind an unusual filter chain or in an encrypted
+   (`server/import/pdf.ts`, ADR-0042), but a dict behind an unusual filter chain or in an encrypted
    file is still reported as missing, and a file over the 6 MB whole-file window is read from its
    two ends only, so a compressed cross-reference is not walked at all. Both cases import, with the
    file name as the title and `needsReview` set. Only EPUB covers are extracted from the file; PDF
