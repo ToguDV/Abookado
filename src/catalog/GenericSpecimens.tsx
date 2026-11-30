@@ -41,6 +41,9 @@ export function BadgeSpecimen() {
         <Badge tone="danger">Failed</Badge>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <Badge tone="neutral">Waiting for the server</Badge>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
         <Badge size="sm" tone="warning">
           Draft
         </Badge>

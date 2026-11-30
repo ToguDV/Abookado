@@ -196,7 +196,24 @@ test('a saved book opens with the network off, and its position syncs back', asy
   /* explicit per book (ADR-0012): saving is a decision, not a side effect */
   await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
   await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('Saved on this device')).toBeVisible()
+  await expect(page.getByText('On device')).toBeVisible()
+
+  /* the drawer is read on a phone, and offline is its reason to exist: the
+   * badge must stay one line inside its block, not paint over the metadata
+   * above it (that is what a wrapped, fixed-height pill does) */
+  await page.setViewportSize({ width: 390, height: 780 })
+  const badge = page.getByText('On device')
+  /* the pill's height is fixed, so a wrapped label does not grow it — it
+     overflows and paints over the row above. Content height is the measure. */
+  const overflow = await badge.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  )
+  expect(overflow).toBeLessThanOrEqual(1)
+  const badgeBox = await badge.boundingBox()
+  const added = await page.getByText('Added', { exact: true }).boundingBox()
+  expect(badgeBox!.y).toBeGreaterThan(added!.y + added!.height)
+  await page.setViewportSize({ width: 1280, height: 800 })
+
   await page.getByRole('button', { name: 'Close panel' }).click()
   await expect(page.getByText('1 saved offline')).toBeVisible()
 

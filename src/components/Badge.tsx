@@ -11,6 +11,11 @@ const tones: Record<Tone, string> = {
   danger: 'bg-danger/10 text-danger ring-danger/25 dark:bg-danger/[0.12]',
 }
 
+/**
+ * A badge is one line, always: its height is fixed, so a label that wraps would
+ * paint outside its own pill. A long label is the caller's cue to shorten the
+ * text or move it to a wider surface, not to grow the badge.
+ */
 export function Badge({
   tone = 'neutral',
   size = 'md',
@@ -29,7 +34,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-center gap-1.5 rounded-full font-mono uppercase ring-1 ring-inset',
+        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full font-mono uppercase ring-1 ring-inset',
         size === 'sm'
           ? 'h-5 px-1.5 text-eyebrow tracking-widest'
           : 'h-[22px] px-2 text-caption tracking-caps',

@@ -92,15 +92,6 @@ export function BookDrawer({
               </Row>
               <Row label="Size">{formatBytes(book.size)}</Row>
               <Row label="Added">{formatDate(book.addedAt)}</Row>
-              <Row label="Offline">
-                {saved.has(book.id) ? (
-                  <Badge tone="accent" dot>
-                    Saved on this device
-                  </Badge>
-                ) : (
-                  <span className="text-meta text-ink-muted">Not saved</span>
-                )}
-              </Row>
             </dl>
           </div>
 
@@ -129,19 +120,25 @@ export function BookDrawer({
           </div>
 
           {/* Explicit per book, never automatic: the library is far larger than
-              any device's quota (ADR-0012, ADR-0031). */}
+              any device's quota (ADR-0012, ADR-0031). The drawer is at most
+              `max-w-drawer`, so this block stacks: a pill and a sentence side
+              by side squeeze each other at that width. */}
           <div className="rounded-xl bg-shell p-3.5 ring-1 ring-inset ring-line">
             <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
               Offline reading
             </p>
             {saved.has(book.id) ? (
-              <div className="mt-2 flex items-center justify-between gap-3">
+              <div className="mt-2 space-y-2.5">
+                <Badge tone="accent" dot>
+                  On device
+                </Badge>
                 <p className="text-meta text-ink-soft">
                   The file is on this device ({formatBytes(book.size)}). It opens with the network
                   off.
                 </p>
                 <Button
                   variant="quiet"
+                  className="-ml-1"
                   icon={<Trash2 size={14} strokeWidth={1.8} aria-hidden />}
                   onClick={() => void remove(book.id)}
                 >
@@ -149,7 +146,7 @@ export function BookDrawer({
                 </Button>
               </div>
             ) : (
-              <div className="mt-2 flex items-center justify-between gap-3">
+              <div className="mt-2 space-y-2.5">
                 <p className="text-meta text-ink-soft">
                   {available
                     ? 'Download it to this device to read it without a connection.'
