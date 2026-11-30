@@ -1,6 +1,6 @@
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
-import { smoke } from './env'
+import { smoke, webOrigin } from './env'
 
 /**
  * The smoke suite: the real client, the real API, the real engine, files built
@@ -761,4 +761,204 @@ test('a genre picked by hand survives a reload and narrows the shelf', async ({ 
   await expect(books.getByRole('button', { name: `Open ${EPUB_TITLE}` })).toBeVisible()
   await expect(books.getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` })).toHaveCount(0)
   await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
+})
+
+const MERGE_TITLE = 'Smoke Merge'
+
+/** The position the device would resume from with no network at all. */
+async function rememberedPosition(device: Page): Promise<number | null> {
+  return device.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem('library-positions') ?? '{}') as Record<
+      string,
+      { fraction: number }
+    >
+    const first = Object.values(all)[0]
+    return first ? Math.round(first.fraction * 100) : null
+  })
+}
+
+const MERGE_QUEUE_KEY = 'library-pending-annotations'
+
+/** The creates this device is still waiting to send, as the flush reads them. */
+async function queuedCreates(device: Page) {
+  return device.evaluate((key) => {
+    const queue = JSON.parse(localStorage.getItem(key) ?? '[]') as Array<{
+      id: string
+      excerpt?: string
+    }>
+    return queue.map((item) => ({ id: item.id, excerpt: item.excerpt ?? '' }))
+  }, MERGE_QUEUE_KEY)
+}
+
+/**
+ * The client half of ADR-0040, which the server suite cannot see. Two browsers
+ * on one saved book, both with the network gone: each makes a highlight and
+ * turns a page, then both reconnect. The device whose capture lost must adopt
+ * the stored position — the server refuses its write, and the refused row has
+ * to reach the device snapshot, or an offline open of that book resumes on a
+ * page the library does not hold — and both drawers must list the same ids.
+ */
+test('two offline devices converge on one position and one set', async ({
+  page,
+  context,
+  browser,
+}) => {
+  /* two devices, two contexts: own cookie, own IndexedDB, own worker */
+  test.setTimeout(240_000)
+  const otherContext = await browser.newContext({
+    baseURL: webOrigin,
+    viewport: { width: 1280, height: 800 },
+  })
+  const other = await otherContext.newPage()
+
+  /* a book of this test's own, so the merge has a set that starts empty */
+  await signIn(page)
+  await importBook(page, 'smoke-merge.epub', buildReadableEpub({ title: MERGE_TITLE }))
+
+  /** The book is on this device and the worker holds the shell for it. */
+  async function prepare(device: Page) {
+    await shelf(device, 'All books').getByRole('button', { name: `Open ${MERGE_TITLE}` }).click()
+    await device.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(device.getByText('On device')).toBeVisible()
+    await device.getByRole('button', { name: 'Close panel' }).click()
+    await expect
+      .poll(() => device.evaluate(() => navigator.serviceWorker.controller !== null))
+      .toBe(true)
+    await expect
+      .poll(() => device.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
+      .toBe(true)
+  }
+
+  await prepare(page)
+  await signIn(other)
+  await prepare(other)
+
+  /* the network goes, and a reload proves the shell, the session and the
+     catalogue are all on each device */
+  await context.setOffline(true)
+  await otherContext.setOffline(true)
+  await page.reload()
+  await other.reload()
+
+  /** The saved book, opened from the device with no server anywhere. */
+  async function openSaved(device: Page) {
+    await expect(device.getByText('Showing the catalogue saved on this device')).toBeVisible()
+    await shelf(device, 'All books').getByRole('button', { name: `Open ${MERGE_TITLE}` }).click()
+    await device.getByRole('button', { name: 'Read' }).click()
+    await waitForReader(device)
+    await expect.poll(() => readerText(device)).toContain('Chapter 1')
+  }
+
+  async function turnPage(device: Page) {
+    const before = await counter(device).innerText()
+    /* The keyboard, not the pointer: an offline page turn raises the "stays on
+     * this device" toast, which sits over the footer and swallows clicks on
+     * the pagination (the button itself is fine — nothing else can reach it).
+     * The readout is the confirmation the turn landed: the paginator drops a
+     * command that arrives while it is still locked for the previous one. */
+    await expect
+      .poll(
+        async () => {
+          if ((await counter(device).innerText()) !== before) return 'turned'
+          await device.getByRole('button', { name: 'Next location' }).press('Enter')
+          return 'waiting'
+        },
+        { timeout: 20_000, intervals: [500] },
+      )
+      .toBe('turned')
+    /* the page is laid out, the slide is not: select text on the page that
+       arrived, not on the one leaving */
+    await device.waitForTimeout(400)
+  }
+
+  async function highlight(device: Page) {
+    await selectBookText(device)
+    await device
+      .getByRole('toolbar', { name: 'Add annotation' })
+      .getByRole('button', { name: 'moss highlight' })
+      .click()
+    await expect(
+      device.getByText('Saved on this device. It will sync when the library is reachable.'),
+    ).toBeVisible()
+  }
+
+  await openSaved(page)
+  await turnPage(page)
+  await highlight(page)
+  const shownA = Number((await counter(page).innerText()).replace('%', ''))
+
+  /* B captures later and further in, so it is B's position the guard keeps */
+  await openSaved(other)
+  await turnPage(other)
+  /* and in another chapter, so the two highlights are told apart by their text:
+     a selection takes the section's first paragraph, and both devices' page
+     turns happen inside chapter 1 */
+  await other.getByRole('button', { name: 'Table of contents' }).click()
+  await other.getByRole('button', { name: 'Chapter 3' }).click()
+  await expect(other.getByRole('button', { name: 'Chapter 3' })).toHaveCount(0)
+  await expect.poll(() => readerText(other)).toContain('Chapter 3')
+  await highlight(other)
+  const shownB = Number((await counter(other).innerText()).replace('%', ''))
+  expect(shownB).not.toBe(shownA)
+
+  const queuedA = await queuedCreates(page)
+  const queuedB = await queuedCreates(other)
+  expect(queuedA).toHaveLength(1)
+  expect(queuedB).toHaveLength(1)
+  /* two highlights on two chapters: "the same ids" has to mean two distinct ones */
+  expect(queuedB[0].excerpt).not.toBe(queuedA[0].excerpt)
+
+  /* Closing offline goes through the queue, not the network, and leaves both
+   * devices on the shelf: no reader is open to capture a newer stamp when the
+   * flush lands. */
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await other.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  /* B first, so its newer position is what the library stores ... */
+  await otherContext.setOffline(false)
+  await expect(other.getByText('Reading positions saved to the library')).toBeVisible()
+  await expect(other.getByText('Annotations saved to the library')).toBeVisible()
+  expect(await rememberedPosition(other)).toBe(shownB)
+
+  /* ... then A, whose older capture the guard refuses. The client half of
+     ADR-0040 is this adoption: without it A keeps its own position, and the
+     next offline open of the book resumes where the library is not. */
+  await context.setOffline(false)
+  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
+  await expect.poll(() => rememberedPosition(page)).toBe(shownB)
+
+  /* the library holds both ids, once each, and nothing this device invented */
+  await expect.poll(async () => (await storedAnnotations(page, MERGE_TITLE)).length).toBe(2)
+  expect((await storedAnnotations(page, MERGE_TITLE)).map((entry) => entry.id).sort()).toEqual(
+    [queuedA[0].id, queuedB[0].id].sort(),
+  )
+
+  /* Both online, cold: the reader reads the library's list and position, which
+   * is the only place the two sets can agree. */
+  for (const device of [page, other]) {
+    await device.reload()
+    await expect(device.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+    await openReader(device, MERGE_TITLE)
+  }
+
+  const readout = async (device: Page) =>
+    Number((await counter(device).innerText()).replace('%', ''))
+  await expect.poll(async () => [await readout(page), await readout(other)]).toEqual([
+    shownB,
+    shownB,
+  ])
+
+  for (const device of [page, other]) {
+    await device.getByRole('button', { name: 'Annotations' }).click()
+    const panel = device.getByRole('dialog', { name: 'Annotations' })
+    await expect(panel.getByRole('article')).toHaveCount(2)
+    for (const queued of [queuedA[0], queuedB[0]]) {
+      await expect(
+        panel.getByRole('article').filter({ hasText: queued.excerpt }),
+      ).toHaveCount(1)
+    }
+    await device.getByRole('button', { name: 'Close panel' }).click()
+  }
 })
