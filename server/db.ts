@@ -135,6 +135,9 @@ export const MIGRATIONS = [
          lower(hex(randomblob(6))),
          book_id, kind, cfi, excerpt, note, color, created_at, updated_at
     from annot
+   /* a row whose book is gone cannot satisfy the new foreign key, and one
+      orphan would abort the migration and the boot with it */
+   where exists (select 1 from book where book.id = annot.book_id)
    order by id;
 
   drop table annot;

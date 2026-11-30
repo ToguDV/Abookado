@@ -102,7 +102,9 @@ Only relevant when the app starts consuming the engine, but they bind from now:
 - **A CFI means nothing outside its book.** Do not copy, validate or default one across books.
 - **An annotation's id is the client's.** Mint it with `mintId()` at creation, never from an index
   or a counter: a highlight made with no network is queued under that id and the server stores it
-  verbatim (ADR-0037).
+  verbatim (ADR-0037). It is a lowercase v4 UUID —
+  `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` — and the route rejects
+  anything else with `400`.
 - **A page with no text is still a page.** Cover pages are images; "has text" is not a success
   signal.
 - **Reading overrides go in the "after" stylesheet** passed to `renderer.setStyles([before, after])`,

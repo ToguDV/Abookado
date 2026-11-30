@@ -68,8 +68,10 @@ const createAnnotationBody = {
     note: { type: 'string', maxLength: 4000 },
     color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
     /* the client's creation time in ms; 2100 is the ceiling, the repository
-     * clamps anything ahead of the server clock */
-    createdAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
+     * clamps anything ahead of the server clock. `null` is in the union on
+     * purpose: without it Ajv's coercion turns an explicit null into 0, which
+     * would date the annotation 1970 */
+    createdAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -145,7 +147,9 @@ export function registerReaderRoutes(
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
         note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,
-        createdAt: request.body.createdAt,
+        /* the schema admits `null` on purpose (Ajv would otherwise coerce it
+         * to 0, the epoch); an absent capture time has to stay absent */
+        createdAt: typeof request.body.createdAt === 'number' ? request.body.createdAt : undefined,
       })
       if (!created) return reply.code(404).send({ error: 'not_found' })
       /* 200 when the id was already stored: the same annotation, sent twice */

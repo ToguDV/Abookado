@@ -1079,6 +1079,8 @@ the **shell** is one small document plus assets, the **catalogue** is JSON, a **
   itself was not worth it — recorded in `ARCHITECTURE.md` as a gap, not a bug.
 - **Annotations do not queue.** A highlight or note created offline fails with its toast; the
   queue covers positions only, because an annotation needs a server id the client cannot invent.
+  **Amended by ADR-0037.** The id is minted by the client, so annotations queue too, in
+  `library-pending-annotations`, and the drawer marks the card until the flush lands.
 - Covers accumulate in `library-covers` and are not pruned when a book is deleted; they are a few
   KB each and bounded by the number of books ever opened.
 - The shell cache is versioned by a literal in `sw.js` (`VERSION`). Forgetting to bump it on a
@@ -1274,7 +1276,8 @@ was drawn — a highlight that drifts, not one that breaks.
 - A fixed-layout EPUB gets the same painter for free. Its pages are not re-rendered by a handler,
   so one overlay lives as long as the page and CSS scaling moves it with the text.
 - Annotations are still created online only; a highlight made offline is still a backlog item
-  ("Annotations created offline").
+  ("Annotations created offline"). **Amended by ADR-0037.** That item shipped: a highlight or a
+  note made with no network is queued and synced on reconnect.
 
 ---
 
@@ -1405,7 +1408,8 @@ sheets 14 KB and `standard_fonts/` 804 KB — 3.7 MB to render any PDF at all. `
 
 ## ADR-0037 — An annotation's id is minted where the annotation is created
 
-**Status** Accepted · 2026-12-06 · closes backlog item 1, narrows gap 1
+**Status** Accepted · 2026-12-06 · closes the backlog's *Annotations created offline*, narrows
+gap 1, amends ADR-0031 and ADR-0034
 
 **Context.** ADR-0012 and ADR-0031 made offline explicit and per book: a book is on the device
 because the owner saved it, and a write made with no network queues. Positions got away with it
@@ -1440,17 +1444,20 @@ The id is the whole problem. Everything else the queue needs already exists — 
   annotation and the drawer marks the card **Not synced**; a `4xx` a retry would fail the same way
   removes it and says so; a `401` signs out. The flush runs on `online` and after sign-in, next to
   the position queue.
-- **A queued create can be deleted but not edited.** Deleting it drops the queue entry — there is
-  nothing on the server to delete. Editing waits for the sync, because a note patch needs a row to
-  patch; the card offers no Edit until then.
+- **A queued create can be deleted but not edited.** Deleting it drops the queue entry, and sends
+  the `DELETE` anyway because the create may have landed with only its answer lost — a `404` is
+  the ordinary answer for one that never did. Editing waits for the sync, because a note patch
+  needs a row to patch; the card offers no Edit until then.
 - **The paint slot stops comparing ids.** `newestAtCfi` used `id > id` to pick which annotation
   paints a shared CFI. A UUID orders nothing, so the list order decides: it is newest-first
   everywhere it is built (the server orders it, a create is prepended), the survivor is the first
   match, and `create-overlay` replays the list backwards so the newest lands last.
 - **The migration rebuilds the table.** Version 6 creates `annot_next`, copies every row with a
   generated v4 UUID, drops the old table and renames. The table is small, nothing references it,
-  and the cascade from `book` is re-established by the copy. `MIGRATIONS` is exported so
-  `server/db.test.ts` can build a version-5 library and migrate it for real.
+  and the cascade from `book` comes from the `references book(id) on delete cascade` in the
+  rebuilt table. A row whose book is already gone is skipped: one orphan would abort the
+  migration, and the boot with it. `MIGRATIONS` is exported so `server/db.test.ts` can build a
+  version-5 library and migrate it for real.
 
 **Rejected.**
 
@@ -1480,6 +1487,12 @@ The id is the whole problem. Everything else the queue needs already exists — 
   route requires a session" test uses a well-formed one.
 - An offline open still lists only the creates this device made: the annotation list is not
   snapshotted in `localStorage`. Recorded in gap 1, not hidden.
+- The queue is retried on a 30 s interval while the app is online — a `5xx` leaves no event to
+  wait for — and another tab's flush refreshes the badge through the `storage` event, so *Not
+  synced* is never a state that needs a reload to clear.
+- A queue entry can be lost to a full `localStorage` or refused for good by the library. Both are
+  now said out loud: the reader does not toast "saved on this device" for something it could not
+  keep, and a flush reports what it dropped instead of letting the badge vanish as if it synced.
 - The regression is a test, not a claim: `e2e/app.spec.ts` highlights a passage with the network
   off, asserts the card says **Not synced**, reconnects, asserts exactly one row on the server
   under a UUID, and reopens the book to find the card synced. `server/reader.test.ts` proves a

@@ -158,11 +158,17 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-function writeJson(key: string, value: unknown): void {
+/**
+ * True when the value reached the store. A full or blocked store is not a
+ * reason to break the screen, but a caller that promised the user "saved on
+ * this device" needs to know the promise failed.
+ */
+function writeJson(key: string, value: unknown): boolean {
   try {
     window.localStorage.setItem(key, JSON.stringify(value))
+    return true
   } catch {
-    /* a full or blocked store is not a reason to break the screen */
+    return false
   }
 }
 
@@ -225,26 +231,33 @@ export function recallPosition(bookId: number): ReadingProgress | null {
 
 /* ------------------------------------------------- annotation queue -- */
 
-const ANNOTATION_QUEUE_KEY = 'library-pending-annotations'
+/** Exported so the provider can watch the same key change in another tab. */
+export const ANNOTATION_QUEUE_KEY = 'library-pending-annotations'
 
 function readAnnotationQueue(): ReaderAnnotation[] {
   const queue = readJson<ReaderAnnotation[]>(ANNOTATION_QUEUE_KEY)
   return Array.isArray(queue) ? queue : []
 }
 
-function writeAnnotationQueue(queue: ReaderAnnotation[]): void {
-  if (queue.length === 0) drop(ANNOTATION_QUEUE_KEY)
-  else writeJson(ANNOTATION_QUEUE_KEY, queue)
+function writeAnnotationQueue(queue: ReaderAnnotation[]): boolean {
+  if (queue.length === 0) {
+    drop(ANNOTATION_QUEUE_KEY)
+    return true
+  }
+  return writeJson(ANNOTATION_QUEUE_KEY, queue)
 }
 
 /**
  * A create the API would not take, kept until it will. Unlike a position this
  * is not one row per book: a highlight is an object with an id, and the id is
  * the one the client minted, so a replay lands on the same row (ADR-0037).
+ *
+ * False means the device had no room to keep it: the caller must not tell the
+ * reader it was saved.
  */
-export function queueOfflineAnnotation(annotation: ReaderAnnotation): void {
+export function queueOfflineAnnotation(annotation: ReaderAnnotation): boolean {
   const queue = readAnnotationQueue().filter((item) => item.id !== annotation.id)
-  writeAnnotationQueue([...queue, annotation])
+  return writeAnnotationQueue([...queue, annotation])
 }
 
 export function forgetQueuedAnnotation(id: string): void {
@@ -262,17 +275,29 @@ export function queuedAnnotationIds(): Set<string> {
   return new Set(readAnnotationQueue().map((item) => item.id))
 }
 
+export type AnnotationFlush = {
+  sent: number
+  unauthorized: boolean
+  /** Creates the library refused for good, so the caller can say so. */
+  dropped: ReaderAnnotation[]
+}
+
 /**
  * Send the queued creates. A highlight is not a position: a write the server
  * cannot take *yet* — no network, a 5xx — keeps its place in the queue, because
  * losing it is worse than a queue that outlives a restart. Only a 4xx that a
- * retry would fail the same way drops an entry, and a `401` stops the flush so
- * the next sign-in retries it.
+ * retry would fail the same way drops an entry (and it is reported, not
+ * silently forgotten), and a `401` stops the flush so the next sign-in retries
+ * it. A failure nobody classified — a body that stopped mid-parse — is treated
+ * as retryable: the queue is the only copy of that highlight.
  */
-export async function flushOfflineAnnotations(): Promise<{ sent: number; unauthorized: boolean }> {
+export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
   let sent = 0
+  const dropped: ReaderAnnotation[] = []
 
   for (const annotation of readAnnotationQueue()) {
+    let verdict: 'sent' | 'keep' | 'drop' = 'sent'
+
     try {
       await postAnnotation(annotation.bookId, {
         id: annotation.id,
@@ -287,17 +312,19 @@ export async function flushOfflineAnnotations(): Promise<{ sent: number; unautho
       sent += 1
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        return { sent, unauthorized: true }
+        return { sent, unauthorized: true, dropped }
       }
-      if (failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)) {
-        return { sent, unauthorized: false }
-      }
+      if (!(failure instanceof ApiError)) verdict = 'keep'
+      else if (failure.status === 0 || failure.status >= 500) verdict = 'keep'
+      else verdict = 'drop'
     }
 
+    if (verdict === 'keep') return { sent, unauthorized: false, dropped }
+    if (verdict === 'drop') dropped.push(annotation)
     forgetQueuedAnnotation(annotation.id)
   }
 
-  return { sent, unauthorized: false }
+  return { sent, unauthorized: false, dropped }
 }
 
 /* ---------------------------------------------------------- write queue -- */

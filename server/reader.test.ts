@@ -417,6 +417,22 @@ test('an annotation keeps the id the client minted, so a replay is not a second 
     'the first book keeps its row, untouched',
   )
 
+  /* a replay is older than an edit: it must not undo one */
+  const edited = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${id}`,
+    headers: { cookie },
+    payload: { note: 'Written after the flush' },
+  })
+  assert.equal(edited.statusCode, 200)
+  const replayedLate = await post(book.id, payload)
+  assert.equal(replayedLate.statusCode, 200)
+  assert.equal(
+    (replayedLate.json() as AnnotationResponse).annotation.note,
+    'Written after the flush',
+    'a replayed create lands on the row but does not overwrite the edit',
+  )
+
   /* an older shell sends no id; the server mints one rather than refusing */
   const minted = await post(book.id, { kind: 'bookmark', cfi: 'epubcfi(/6/2!/4/2)' })
   assert.equal(minted.statusCode, 201)
@@ -471,7 +487,16 @@ test('a capture time dates an annotation and orders the list, clamped by the ser
     Math.abs(ahead.annotation.createdAt - (now + 86_400_000)) < 5_000,
     'a capture a year ahead is clamped to the skew the server allows',
   )
-  assert.ok(ahead.annotation.updatedAt >= now, 'updatedAt stays the server clock')
+  assert.ok(
+    ahead.annotation.updatedAt >= now && ahead.annotation.updatedAt < now + 60_000,
+    'updatedAt stays the server clock, not the client capture',
+  )
+
+  /* Ajv coerces a `null` to 0: an absent capture time must stay absent */
+  const nullish = (
+    await post({ kind: 'bookmark', cfi: 'epubcfi(/6/8!/4/2)', createdAt: null })
+  ).json() as AnnotationResponse
+  assert.ok(nullish.annotation.createdAt >= now, 'null is not the epoch')
 
   await app.close()
 })

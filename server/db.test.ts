@@ -27,6 +27,8 @@ type AnnotRow = {
   excerpt: string | null
   note: string | null
   color: string
+  created_at: number
+  updated_at: number
 }
 
 test('the annotation rebuild gives every stored row a uuid and keeps its data', () => {
@@ -59,11 +61,21 @@ test('the annotation rebuild gives every stored row a uuid and keeps its data', 
   assert.equal(db.pragma('user_version', { simple: true }), MIGRATIONS.length)
 
   const rows = db
-    .prepare('select id, kind, cfi, excerpt, note, color from annot order by created_at')
+    .prepare(
+      'select id, kind, cfi, excerpt, note, color, created_at, updated_at from annot order by created_at',
+    )
     .all() as AnnotRow[]
 
   assert.equal(rows.length, 2)
   for (const row of rows) assert.match(row.id, UUID)
+  assert.deepEqual(
+    rows.map((row) => [row.created_at, row.updated_at]),
+    [
+      [now, now],
+      [now + 1, now + 1],
+    ],
+    'the rebuild keeps the clocks it found',
+  )
   assert.equal(new Set(rows.map((row) => row.id)).size, 2, 'every row gets its own id')
   assert.deepEqual(
     rows.map(({ kind, cfi, excerpt, note, color }) => ({ kind, cfi, excerpt, note, color })),

@@ -71,7 +71,8 @@ const CAPTURE_SKEW_MS = 86_400_000
 
 /** A client capture time, clamped so a broken clock cannot claim the future. */
 function captureTime(value: number | undefined, now: number): number | null {
-  if (value === undefined) return null
+  /* NaN would bind as NULL and break the `not null` column it feeds */
+  if (value === undefined || !Number.isFinite(value)) return null
   return Math.max(0, Math.min(value, now + CAPTURE_SKEW_MS))
 }
 
