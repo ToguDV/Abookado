@@ -44,7 +44,7 @@ npm run auth:create   # the single credential (typed blind, twice)
 
 npm run dev           # app at http://localhost:5173 · sheet at /components
 npm test              # server suite: node:test against fastify.inject
-npm run test:smoke    # browser suite: Playwright drives the real app and API
+npm run test:smoke    # browser suite: the real app and API, plus the sheet at /components
 npm run build         # check:tokens && typecheck (client + server + e2e) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 npm run icons         # redraws public/icons/*.png from src/lib/palette.json
@@ -370,6 +370,7 @@ src/
   App.tsx                 component sheet (sticky index + sections + theme toggle)
   components/             48 reusable components
   catalog/                Specimen, Section, SpecimenGrid and stateful demos
+    sections.ts           the registry: sections and specimens, read by App and by e2e
     Specimens.tsx         demos for the book components
     GenericSpecimens.tsx  demos for Primitives, Inputs and Overlays
   lib/
@@ -409,6 +410,7 @@ e2e/
   env.ts                  the smoke suite's ports, credential and throwaway directory
   seed.ts                 wipes .tmp/smoke and writes the owner credential
   app.spec.ts             sign in, import, read EPUB and PDF, remember the position, read offline
+  sheet.spec.ts           the sheet from its registry: every specimen, one overlay's keyboard, dark
 playwright.config.ts      two real servers, one Chromium project, trace on failure
 public/
   manifest.webmanifest    install surface: name, icons, theme colours
@@ -420,7 +422,7 @@ scripts/
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            31 append-only ADRs, each with its evidence
+  DECISIONS.md            35 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
@@ -436,7 +438,7 @@ against its base and decides; `build`, `smoke` and `docs` are guarded by that de
 | Job | Runs when | Does |
 | --- | --- | --- |
 | `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
-| `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF. Traces are uploaded when it fails |
+| `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report

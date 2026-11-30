@@ -31,7 +31,8 @@ src/            component sheet, served at /components — design system, simula
 app/            the application client, served at / — session gate, library, imports, reader
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
 shared/         wire types both runtimes import
-e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030)
+e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
+                the sheet is checked from its own registry (ADR-0035)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
 public/sw.js    the worker: shell cache, no API responses, engine precached (ADR-0031)
 ```
@@ -282,12 +283,16 @@ this list by number.
    capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
    offline only once `vendor/pdfjs/` has been cached by an online open; the worker precaches the
    foliate modules, not those 5.3 MB.
-2. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
+2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
    back, proves a padded PDF opens by ranges and that a closed open stops asking, and then saves a
-   book, kills the network, boots the shell from the worker and reads the saved copy. One viewport,
-   light theme, no golden images, and the sheet at `/components` is not covered at all (ADR-0030).
+   book, kills the network, boots the shell from the worker and reads the saved copy.
+   `e2e/sheet.spec.ts` opens `/components` and holds the visual contract: every section and every
+   specimen the registry (`src/catalog/sections.ts`) lists renders with a non-empty stage, one
+   overlay is walked with the keyboard (trap, `Esc`, focus restore), and the dark theme really
+   swaps the variables. Still one viewport and no golden images, so a token that changes both
+   themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
 3. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
