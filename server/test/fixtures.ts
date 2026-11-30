@@ -281,3 +281,200 @@ export function buildAzw3(options: {
 
   return Buffer.concat([header, table, record0, text])
 }
+
+/* ------------------------------------------------ reader-shaped files ---- */
+
+/**
+ * The builders above carry metadata and nothing to read on purpose: they test
+ * the importers, which never look inside a spine. The engine does, so the
+ * browser suite needs files with chapters and pages, built to the same specs.
+ */
+
+const PROSE = [
+  'A library is a slow machine: it remembers where you stopped and waits there.',
+  'The page turns under a thumb, which is the only progress bar that ever mattered.',
+  'Every shelf has a gap in it, and the gap is the interesting part.',
+  'Chapter breaks are promises that the next thing will be shorter than the last.',
+]
+
+/** Unique prose: the same four sentences, rotated, numbered so a page has text of its own. */
+function paragraphs(count: number, offset = 0): string {
+  return Array.from(
+    { length: count },
+    (_, index) => `<p>${index + 1 + offset}. ${PROSE[(index + offset) % PROSE.length]}</p>`,
+  ).join('')
+}
+
+function chapterDocument(title: string, paragraphsInChapter: number, offset: number): string {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+  <head><title>${escapeXml(title)}</title></head>
+  <body>
+    <h1>${escapeXml(title)}</h1>
+    ${paragraphs(paragraphsInChapter, offset)}
+  </body>
+</html>`
+}
+
+/**
+ * An EPUB the engine can open: a nav document, a cover image and a spine of
+ * chapters with real prose (several pages each at the default text size).
+ */
+export function buildReadableEpub(
+  options: {
+    title?: string
+    authors?: string[]
+    subjects?: string[]
+    chapters?: number
+    paragraphsPerChapter?: number
+  } = {},
+): Buffer {
+  const {
+    title = 'A Readable Book',
+    authors = ['Ada Lovelace'],
+    subjects = ['Fiction'],
+    chapters = 3,
+    /* long enough that a chapter is several pages, so a position inside it is not "finished" */
+    paragraphsPerChapter = 40,
+  } = options
+
+  const chapterIds = Array.from({ length: chapters }, (_, index) => `ch${index + 1}`)
+
+  const nav =
+    `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        ${chapterIds.map((id, index) => `<li><a href="text/${id}.xhtml">Chapter ${index + 1}</a></li>`).join('\n        ')}
+      </ol>
+    </nav>
+  </body>
+</html>`
+
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:00000000-0000-4000-8000-00000000read</dc:identifier>
+    <dc:title>${escapeXml(title)}</dc:title>
+    ${authors.map((author) => `<dc:creator>${escapeXml(author)}</dc:creator>`).join('\n    ')}
+    ${subjects.map((subject) => `<dc:subject>${escapeXml(subject)}</dc:subject>`).join('\n    ')}
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover-image" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    ${chapterIds.map((id) => `<item id="${id}" href="text/${id}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
+  </manifest>
+  <spine>
+    ${chapterIds.map((id) => `<itemref idref="${id}"/>`).join('\n    ')}
+  </spine>
+</package>`
+
+  const container = `<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+
+  const entries: ZipInput[] = [
+    { name: 'mimetype', data: 'application/epub+zip' },
+    { name: 'META-INF/container.xml', data: container, deflate: true },
+    { name: 'OEBPS/content.opf', data: opf, deflate: true },
+    { name: 'OEBPS/nav.xhtml', data: nav, deflate: true },
+    { name: 'OEBPS/images/cover.png', data: TINY_PNG },
+    ...chapterIds.map((id, index) => ({
+      name: `OEBPS/text/${id}.xhtml`,
+      data: chapterDocument(
+        `Chapter ${index + 1}`,
+        paragraphsPerChapter,
+        index * paragraphsPerChapter,
+      ),
+      deflate: true,
+    })),
+  ]
+
+  return writeZip(entries)
+}
+
+/**
+ * A PDF with real pages: pdf.js needs a cross-reference table and a page with a
+ * content stream, not the trailer-only file the metadata tests use.
+ */
+export function buildReadablePdf(
+  options: { title?: string; author?: string; pages?: number } = {},
+): Buffer {
+  const { title = 'A Readable Document', author = 'Grace Hopper', pages = 3 } = options
+
+  /* offsets are byte positions, so the whole file is assembled as latin1 text */
+  const chunks: string[] = []
+  const offsets = new Map<number, number>()
+  let cursor = 0
+
+  const write = (chunk: string) => {
+    chunks.push(chunk)
+    cursor += Buffer.byteLength(chunk, 'latin1')
+  }
+
+  const object = (id: number, body: string) => {
+    offsets.set(id, cursor)
+    write(`${id} 0 obj\n${body}\nendobj\n`)
+  }
+
+  const escape = (value: string) =>
+    value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+
+  /* 1 catalog, 2 page tree, 3 font, then a page and a content stream per page */
+  const pageIds = Array.from({ length: pages }, (_, index) => 4 + index * 2)
+  const infoId = 4 + pages * 2
+
+  write('%PDF-1.4\n')
+  object(1, '<< /Type /Catalog /Pages 2 0 R >>')
+  object(
+    2,
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages} >>`,
+  )
+  object(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+
+  for (const [index, pageId] of pageIds.entries()) {
+    const contentId = pageId + 1
+    const lines = Array.from(
+      { length: 8 },
+      (_, line) => `${44 + (index + line) % 4}. ${PROSE[line % PROSE.length]}`,
+    )
+
+    const stream = [
+      'BT /F1 22 Tf 72 720 Td (Page ' + (index + 1) + ') Tj ET',
+      ...lines.map(
+        (line, lineIndex) =>
+          `BT /F1 12 Tf 72 ${680 - lineIndex * 20} Td (${escape(line)}) Tj ET`,
+      ),
+    ].join('\n')
+
+    object(
+      pageId,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ` +
+        `/Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`,
+    )
+    object(contentId, `<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`)
+  }
+
+  object(infoId, `<< /Title (${escape(title)}) /Author (${escape(author)}) /Producer (fixture) >>`)
+
+  const xrefOffset = cursor
+  const size = infoId + 1
+  const entries = Array.from({ length: size }, (_, id) =>
+    id === 0 ? '0000000000 65535 f \n' : `${String(offsets.get(id) ?? 0).padStart(10, '0')} 00000 n \n`,
+  ).join('')
+
+  write(`xref\n0 ${size}\n${entries}`)
+  write(`trailer\n<< /Size ${size} /Root 1 0 R /Info ${infoId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`)
+
+  return Buffer.from(chunks.join(''), 'latin1')
+}

@@ -32,7 +32,7 @@ The sheet is React 19 + TypeScript + Vite + Tailwind 3, with light and dark them
 | --- | --- |
 | [`AGENTS.md`](./AGENTS.md) | coding agents: invariants, branch workflow, definition of done |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | product, VPS constraints, stack, data model, gaps |
-| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 27 ADRs — why, with the evidence |
+| [`docs/DECISIONS.md`](./docs/DECISIONS.md) | 30 ADRs — why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 
 ## Getting started
@@ -43,8 +43,9 @@ cp .env.example .env  # port, database path, session lifetime
 npm run auth:create   # the single credential (typed blind, twice)
 
 npm run dev           # app at http://localhost:5173 · sheet at /components
-npm test              # auth suite: node:test against fastify.inject
-npm run build         # check:tokens && typecheck (client + server) && vite build
+npm test              # server suite: node:test against fastify.inject
+npm run test:smoke    # browser suite: Playwright drives the real app and API
+npm run build         # check:tokens && typecheck (client + server + e2e) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 ```
 
@@ -377,12 +378,17 @@ server/
   create-user.test.ts     CLI prompts, short passwords, rotation and --reset
 shared/
   auth.ts                 wire types imported by app/ and server/
+e2e/
+  env.ts                  the smoke suite's ports, credential and throwaway directory
+  seed.ts                 wipes .tmp/smoke and writes the owner credential
+  app.spec.ts             sign in, import, read EPUB and PDF, remember the position
+playwright.config.ts      two real servers, one Chromium project, trace on failure
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   check-links.mjs         guard against relative links in Markdown pointing at nothing
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
-  DECISIONS.md            27 append-only ADRs, each with its evidence
+  DECISIONS.md            30 append-only ADRs, each with its evidence
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
@@ -392,12 +398,13 @@ AGENTS.md                 the entry point for coding agents
 
 ## Continuous integration
 
-Two jobs, and each one only runs when it has something to say. `changes` diffs the branch against
-its base and decides; `build` and `docs` are guarded by that decision.
+Three jobs, and each one only runs when it has something to say. `changes` diffs the branch
+against its base and decides; `build`, `smoke` and `docs` are guarded by that decision.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `app/`, `server/`, `shared/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → auth tests → `vite build`, one step per invariant |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
+| `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
@@ -407,7 +414,8 @@ filtering happens inside the jobs instead. Rationale in `docs/DECISIONS.md` (ADR
 Run it locally before pushing:
 
 ```bash
-npm run build                # the same three guards as the build job
+npm run build                # the same guards as the build job
+npm run test:smoke           # the smoke job (npx playwright install chromium once)
 node scripts/check-links.mjs # the docs job
 ```
 

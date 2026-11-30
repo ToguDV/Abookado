@@ -32,6 +32,9 @@ function componentsRoute(): Plugin {
 export default defineConfig({
   plugins: [react(), componentsRoute()],
   server: {
+    /* the smoke suite writes traces and screenshots under .tmp/smoke while Vite
+       is watching: an artifact landing there must not reload the page mid-test */
+    watch: { ignored: ['**/.tmp/**'] },
     proxy: {
       '/api': { target: apiTarget },
     },

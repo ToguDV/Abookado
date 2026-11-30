@@ -31,6 +31,7 @@ src/            component sheet, served at /components — design system, simula
 app/            the application client, served at / — session gate, library, imports, reader
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
 shared/         wire types both runtimes import
+e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
 ```
 
@@ -266,9 +267,10 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
    and resolve progress conflicts (the capture-time guard is single-reader only).
 3. Opening a book is a full download. The file route answers single ranges, but the reader
    fetches the whole file before opening it (ADR-0014, ADR-0020).
-4. Tests cover auth and the catalogue (`server/*.test.ts`), not the browser. The prototype had
-   real browser checks (fixture, annotations, a 10-book sweep) and they died with it; they should
-   come back as the app's smoke suite.
+4. The browser coverage is a **smoke** suite, not a matrix: `e2e/app.spec.ts` signs in, imports a
+   generated EPUB and PDF, turns pages, follows the TOC, bookmarks and checks that the position
+   comes back. One viewport, light theme, no golden images, and the sheet at `/components` is not
+   covered at all (ADR-0030). Server-side security is covered without a browser, by `auth` tests.
 5. The login throttle is per process and in memory, and sessions do not slide: a device left open
    for more than seven days signs in again.
 6. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather

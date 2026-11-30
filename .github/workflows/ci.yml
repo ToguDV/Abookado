@@ -92,6 +92,47 @@ jobs:
       - name: Bundle
         run: npx vite build
 
+  # The server suite never opens a browser and the browser suite never mocks
+  # the server. This job is the only one that proves the app starts, imports a
+  # book, opens it in the engine and remembers where you stopped (ADR-0030).
+  smoke:
+    name: smoke
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # Keyed on the lockfile: a Playwright bump needs its own browser build,
+      # and a cache hit means no 130 MB download.
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser smoke suite
+        run: npm run test:smoke
+
+      - name: Keep the traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results
+          path: .tmp/smoke/results
+          retention-days: 7
+
   docs:
     name: docs
     needs: changes

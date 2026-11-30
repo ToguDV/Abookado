@@ -80,8 +80,8 @@ the patch), **how to verify**. "It builds" is not verification.
 
 ### 4. Merge
 
-Wait for CI. Both jobs must be green — `build` when code changed, `docs` when Markdown changed.
-Then:
+Wait for CI. Every job that ran must be green — `build` and `smoke` when code changed, `docs` when
+Markdown changed. Then:
 
 ```bash
 gh pr merge --squash --delete-branch
@@ -106,8 +106,9 @@ npm run dev            # app + sheet :5173 and API :8787 together, /api proxied
 npm run dev:web        # only the Vite server
 npm run dev:server     # only the API, watch mode
 npm run start          # API only (NODE_ENV=production on the VPS)
-npm run test           # auth suite, node:test + fastify.inject
-npm run typecheck      # tsc for src/ + app/ and for server/ + shared/
+npm run test           # server suite, node:test + fastify.inject
+npm run test:smoke     # browser suite, Playwright against the real app and API
+npm run typecheck      # tsc for src/ + app/, server/ + shared/, and e2e/
 npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
 ```
@@ -161,7 +162,9 @@ Violating any of these is a review reject, not a style preference.
 | `server/reader/` | progress and annotation repository + HTTP routes |
 | `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection |
-| `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real |
+| `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
+| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts` |
+| `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
 
@@ -245,9 +248,10 @@ Do not, unless explicitly asked:
 
 ## Definition of done
 
-`npm run build` green (which means `check:tokens` and both typechecks are green), `npm test`
-green when `server/` changed, the component appears as a specimen with its states, light and dark both correct, keyboard reachable, the
-README table updated, and no new arbitrary values.
+`npm run build` green (which means `check:tokens` and all three typechecks are green), `npm test`
+green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` or the reader
+changed, the component appears as a specimen with its states, light and dark both correct, keyboard
+reachable, the README table updated, and no new arbitrary values.
 
 ## Doc map
 
