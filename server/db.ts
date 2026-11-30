@@ -145,6 +145,18 @@ export const MIGRATIONS = [
 
   create index annot_book on annot(book_id, created_at desc);
   `,
+  /* 7 — a delete is a tombstone, not a disappearance: two devices converge on
+   * one annotation set by id, and a create replayed after the delete has to
+   * find the record that says the id is gone (ADR-0040). NULL means live, so
+   * every row written before this migration stays visible. `updated_at` keeps
+   * describing the content; the tombstone's own clock is `deleted_at`. */
+  `
+  alter table annot add column deleted_at integer;
+
+  /* the list query filters tombstones out, so it gets an index that already
+   * has only the rows it returns */
+  create index annot_live on annot(book_id, created_at desc) where deleted_at is null;
+  `,
 ]
 
 export function openDatabase(path: string): Db {

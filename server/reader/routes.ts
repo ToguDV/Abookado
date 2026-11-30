@@ -3,6 +3,7 @@ import type {
   AnnotationColor,
   AnnotationKind,
   CreateAnnotationRequest,
+  DeleteAnnotationQuery,
   SaveProgressRequest,
   UpdateAnnotationRequest,
 } from '../../shared/reader.ts'
@@ -38,6 +39,16 @@ const annotationParams = {
   },
   required: ['id', 'annotationId'],
   additionalProperties: false,
+} as const
+
+/* the client's capture of the delete, so a tombstone can be ordered against a
+ * create replayed later (ADR-0040); absent means now, as it does everywhere */
+const deleteAnnotationQuery = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    deletedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
+  },
 } as const
 
 const progressBody = {
@@ -152,9 +163,13 @@ export function registerReaderRoutes(
         createdAt: typeof request.body.createdAt === 'number' ? request.body.createdAt : undefined,
       })
       if (!created) return reply.code(404).send({ error: 'not_found' })
+      /* A tombstone newer than this create keeps the id deleted: the queued
+       * create lost to a delete made on another device, and the client has to
+       * be told rather than shown a row that is not there (ADR-0040). */
+      if (created.outcome === 'deleted') return reply.code(409).send({ error: 'deleted' })
       /* 200 when the id was already stored: the same annotation, sent twice */
       return reply
-        .code(created.created ? 201 : 200)
+        .code(created.outcome === 'created' ? 201 : 200)
         .send({ annotation: created.annotation })
     },
   )
@@ -180,12 +195,19 @@ export function registerReaderRoutes(
     },
   )
 
-  app.delete<{ Params: AnnotationParams }>(
+  app.delete<{ Params: AnnotationParams; Querystring: DeleteAnnotationQuery }>(
     '/api/books/:id/annotations/:annotationId',
-    { preHandler: guard, schema: { params: annotationParams } },
+    { preHandler: guard, schema: { params: annotationParams, querystring: deleteAnnotationQuery } },
     async (request, reply) => {
-      const removed = deleteAnnotation(db, request.params.id, request.params.annotationId)
-      if (!removed) return reply.code(404).send({ error: 'not_found' })
+      const deleted = deleteAnnotation(
+        db,
+        request.params.id,
+        request.params.annotationId,
+        request.query.deletedAt,
+      )
+      if (!deleted) return reply.code(404).send({ error: 'not_found' })
+      /* 204 whether the row was live or already a tombstone: a replayed
+       * delete is the same outcome, not a second event */
       return reply.code(204).send()
     },
   )

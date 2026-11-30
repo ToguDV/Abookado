@@ -77,6 +77,9 @@ export type CreateAnnotationRequest = {
   /**
    * When the client created it, in ms. It orders the list and is what the
    * drawer shows, so a highlight made offline is not dated the day it synced.
+   * It is also what a tombstone is compared against: a create captured before
+   * the delete already recorded for this id is refused with `409` and the id
+   * stays deleted, so a replayed queue entry cannot resurrect it (ADR-0040).
    */
   createdAt?: number
 }
@@ -85,4 +88,15 @@ export type UpdateAnnotationRequest = {
   /** `null` or an empty string clears the note. */
   note?: string | null
   color?: AnnotationColor
+}
+
+/**
+ * `DELETE /api/books/:id/annotations/:annotationId` takes the moment the client
+ * removed the annotation, because a delete is a tombstone ordered against a
+ * create another device may replay later (ADR-0040). Absent means now, which is
+ * what an older shell means. The route answers `204` whether the row was live or
+ * already a tombstone, so a replayed delete is not an error.
+ */
+export type DeleteAnnotationQuery = {
+  deletedAt?: number
 }
