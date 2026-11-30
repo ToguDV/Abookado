@@ -10,6 +10,7 @@ import { openDatabase, type Db } from './db.ts'
 import { upsertOwner } from './auth/service.ts'
 import { hashToken } from './auth/session-store.ts'
 import { LoginThrottle } from './auth/throttle.ts'
+import { buildEpub } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
@@ -76,6 +77,23 @@ function loginFrom(app: FastifyInstance, remoteAddress: string, password = PASSW
     url: '/api/auth/login',
     payload: { username: USERNAME, password },
     remoteAddress,
+  })
+}
+
+/** An EPUB through the real import, so a book exists to stream. */
+function upload(app: FastifyInstance, cookie: string, data: Buffer) {
+  const boundary = '----library-auth-boundary'
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="book.epub"\r\n` +
+      `Content-Type: application/epub+zip\r\n\r\n`,
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+
+  return app.inject({
+    method: 'POST',
+    url: '/api/books',
+    headers: { cookie, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([head, data, tail]),
   })
 }
 
@@ -269,6 +287,17 @@ function sliding(clock: { now: number }) {
   return setup({ sessionTtlMs: 7 * DAY, sessionRenewMs: DAY }, clock)
 }
 
+/**
+ * The whole renewed `Set-Cookie`, not two of its flags: a renewal that dropped
+ * `Path` or `SameSite` would silently widen or narrow the cookie login set.
+ */
+function assertRenewedCookie(response: { headers: Record<string, unknown> }, cookie: string) {
+  assert.equal(
+    response.headers['set-cookie'],
+    `${cookie}; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax`,
+  )
+}
+
 function sessionRow(db: Db, cookie: string) {
   return db
     .prepare('select expires_at, renewed_at from session where token_hash = ?')
@@ -290,8 +319,7 @@ test('a session used inside the renewal budget outlives its seven days', async (
   const renewed = await me(app, activeCookie)
   assert.equal(renewed.statusCode, 200)
   assert.equal(cookieOf(renewed), activeCookie, 'the renewal re-sends the same token')
-  assert.match(renewed.headers['set-cookie'] as string, /Max-Age=604800/)
-  assert.match(renewed.headers['set-cookie'] as string, /HttpOnly/)
+  assertRenewedCookie(renewed, activeCookie)
   assert.equal(sessionRow(db, activeCookie)?.expires_at, clock.now + 7 * DAY)
   assert.equal(sessionRow(db, activeCookie)?.renewed_at, clock.now)
 
@@ -340,6 +368,32 @@ test('a renewal happens at most once a day, on any protected route', async () =>
   assert.equal(fourth.statusCode, 200)
   assert.match(fourth.headers['set-cookie'] as string, /Max-Age=604800/)
   assert.equal(sessionRow(db, cookie)?.renewed_at, clock.now)
+
+  await app.close()
+})
+
+test('a renewal rides a streamed range response, cookie and all', async () => {
+  const clock = { now: Date.UTC(2026, 5, 1) }
+  const { app, db } = sliding(clock)
+  const cookie = cookieOf(await login(app))
+
+  const epub = buildEpub({ title: 'Streamed Book' })
+  const uploaded = await upload(app, cookie, epub)
+  assert.equal(uploaded.statusCode, 201)
+  const id = uploaded.json().book.id
+
+  /* past the budget, and the first protected call of the day is a 206 */
+  clock.now += 2 * DAY
+  const file = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/file`,
+    headers: { cookie, range: 'bytes=0-9' },
+  })
+
+  assert.equal(file.statusCode, 206)
+  assert.equal(file.headers['content-range'], `bytes 0-9/${epub.length}`)
+  assertRenewedCookie(file, cookie)
+  assert.equal(sessionRow(db, cookie)?.renewed_at, clock.now, 'the row moved, not only the header')
 
   await app.close()
 })
