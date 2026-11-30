@@ -7,6 +7,7 @@ import type {
 import type {
   BookDetail,
   BookErrorCode,
+  BookListQuery,
   BookListResponse,
   BookResponse,
   UpdateBookRequest,
@@ -101,8 +102,20 @@ export function logout(): Promise<void> {
 
 /* ------------------------------------------------------------ catalogue -- */
 
-export function listBooks(): Promise<BookListResponse> {
-  return request<BookListResponse>('/api/books')
+export function listBooks(query: BookListQuery = {}): Promise<BookListResponse> {
+  const params = new URLSearchParams()
+
+  if (query.q) params.set('q', query.q)
+  if (query.format) params.set('format', query.format)
+  if (query.genre) params.set('genre', query.genre)
+  if (query.needsReview) params.set('needsReview', 'true')
+  if (query.sort) params.set('sort', query.sort)
+  if (query.limit) params.set('limit', String(query.limit))
+  /* the cursor is opaque: it is put back exactly as the server minted it */
+  if (query.cursor) params.set('cursor', query.cursor)
+
+  const search = params.toString()
+  return request<BookListResponse>(`/api/books${search ? `?${search}` : ''}`)
 }
 
 export function getBook(id: number): Promise<BookDetail> {

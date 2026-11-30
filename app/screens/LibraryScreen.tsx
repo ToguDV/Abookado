@@ -3,10 +3,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   GENRES,
   genreLabel,
+  type BookFormat,
   type BookSummary,
   type Genre,
   type UploadBookResponse,
 } from '../../shared/books.ts'
+import { foldForSearch } from '../../shared/search.ts'
 import { Alert } from '../../src/components/Alert'
 import { Button, IconButton } from '../../src/components/Button'
 import { ConfirmDialog } from '../../src/components/ConfirmDialog'
@@ -20,11 +22,11 @@ import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
 import { ApiError, coverUrl, deleteBook, libraryErrorMessage } from '../lib/api'
 import { shelfBook } from '../lib/covers'
-import { formatBytes, formatDate, normalizeForSearch } from '../lib/format'
+import { formatBytes, formatDate } from '../lib/format'
 import { useOffline } from '../lib/offline'
 import type { SnapshotBook } from '../lib/offlineStore'
 import { useSession } from '../lib/session'
-import { useLibrary } from '../lib/useLibrary'
+import { useLibrary, type LibraryQuery } from '../lib/useLibrary'
 import { BookDrawer } from '../components/BookDrawer'
 import { EditBookDialog } from '../components/EditBookDialog'
 import { UploadDialog } from '../components/UploadDialog'
@@ -37,10 +39,6 @@ const FILTERS = [
   { value: 'offline', label: 'Offline' },
   { value: 'review', label: 'Unclassified' },
 ]
-
-/** A book at 99.5% is finished often enough: the rail is for what is still open. */
-const FINISHED_AT = 0.995
-const RAIL_SIZE = 6
 
 /** The shelf's shape while the first list arrives: two rows of unborn covers. */
 function SkeletonShelf() {
@@ -71,11 +69,6 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   const { user, signOut } = useSession()
   const { toast } = useToast()
   const { online, saved, remove: removeOffline } = useOffline()
-  const { books, loading, error, stale, reload, add, replace, remove } = useLibrary({
-    onUnauthorized: () => {
-      void signOut()
-    },
-  })
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
@@ -88,18 +81,58 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   const [deleting, setDeleting] = useState<SnapshotBook | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
-  const totalBytes = useMemo(
-    () => (books ?? []).reduce((sum, book) => sum + book.size, 0),
-    [books],
+  /*
+   * The server decides which books a page holds. The search box, the format,
+   * the genre and the Unclassified chip are part of the request, so the shelf
+   * still shows the set the client filter produced over the whole library — and
+   * the count above it is the filtered total, not the loaded page (ADR-0039).
+   * The Offline chip cannot travel: what is on this device is not a server fact.
+   */
+  const libraryQuery = useMemo<LibraryQuery>(
+    () => ({
+      q: query,
+      format:
+        filter === 'epub' || filter === 'pdf' || filter === 'azw3'
+          ? (filter as BookFormat)
+          : undefined,
+      genre: genre === 'all' ? undefined : (genre as Genre),
+      needsReview: filter === 'review' || undefined,
+    }),
+    [filter, genre, query],
   )
 
+  const {
+    books,
+    rail,
+    total,
+    totalBytes,
+    facets,
+    cursor,
+    loading,
+    loadingMore,
+    error,
+    moreError,
+    stale,
+    reload,
+    loadMore,
+    add,
+    replace,
+    remove,
+  } = useLibrary({
+    query: libraryQuery,
+    onUnauthorized: () => {
+      void signOut()
+    },
+  })
+
   /*
-   * The genre row is built from the shelf, not from `GENRES`: an empty chip that
-   * matches nothing is a dead end. The order is still the canonical one, so the
-   * row moves only when a book arrives or leaves.
+   * The genre row is built from the library's genres (the response's facet) and
+   * from the loaded books, so an edit that gives a book a new genre earns its
+   * chip immediately. A genre no book carries any more cannot stay active: the
+   * chip would vanish and leave an empty shelf with nothing pressed.
    */
   const genreItems = useMemo(() => {
-    const carried = new Set<Genre>()
+    const carried = new Set<Genre>(facets)
     for (const book of books ?? []) {
       for (const name of book.genres ?? []) carried.add(name)
     }
@@ -110,18 +143,16 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     }))
 
     return chips.length > 0 ? [{ value: 'all', label: 'All genres' }, ...chips] : []
-  }, [books])
+  }, [books, facets])
 
-  /*
-   * The selection is reconciled with the shelf before it is applied: a genre no
-   * book carries any more cannot stay active, or the filter outlives the chip
-   * that named it and an edit or a delete leaves the shelf empty with nothing
-   * pressed. Editing the genre back brings the chip, and the filter, back.
-   */
-  const activeGenre = genreItems.some((item) => item.value === genre) ? genre : 'all'
+  useEffect(() => {
+    if (genre !== 'all' && !loading && !facets.includes(genre as Genre)) setGenre('all')
+  }, [facets, genre, loading])
+
+  const activeGenre = genre
 
   const visible = useMemo(() => {
-    const needle = normalizeForSearch(query)
+    const needle = foldForSearch(query)
 
     return (books ?? []).filter((book) => {
       if (filter === 'review' && !book.needsReview) return false
@@ -134,7 +165,9 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       }
       if (!needle) return true
 
-      return normalizeForSearch(
+      /* the same folding and the same fields as the server's `q`, so the shelf
+         a snapshot shows is the shelf the request would have answered */
+      return foldForSearch(
         [
           book.title,
           ...book.authors,
@@ -145,20 +178,11 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     })
   }, [activeGenre, books, filter, query, saved])
 
-  /*
-   * The rail is the shelf: the books that are still open, most recently read
-   * first. It comes from the same list request — `progress` and `lastReadAt`
-   * are part of `BookSummary` — and steps aside while a search is running, since
-   * searching is about the grid, not about resuming.
-   */
-  const rail = useMemo(() => {
-    if (query) return []
+  /* searching is about the grid, not about resuming: the rail steps aside */
+  const railBooks = query ? [] : rail
 
-    return (books ?? [])
-      .filter((book) => book.progress !== null && book.progress < FINISHED_AT)
-      .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
-      .slice(0, RAIL_SIZE)
-  }, [books, query])
+  /* the shelf's own count, which is the saved set while Offline is pressed */
+  const shown = filter === 'offline' ? visible.length : (books?.length ?? 0)
 
   /* coming back online is the moment the snapshot stops being the truth */
   const wasOffline = useRef(false)
@@ -237,7 +261,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         {error}
       </Alert>
     )
-  } else if (books && books.length === 0) {
+  } else if (books && books.length === 0 && filter === 'all' && !query && activeGenre === 'all') {
     content = (
       <div className="rounded-2xl bg-paper p-8 ring-1 ring-inset ring-line/80">
         <EmptyState
@@ -257,9 +281,11 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         description={
           query
             ? `Nothing matches “${query}” with this filter.`
-            : activeGenre !== 'all'
-              ? 'No book in the library carries this genre with the other filters.'
-              : 'No book in the library has this format or needs review.'
+            : filter === 'offline'
+              ? 'No book saved on this device is among the loaded pages. Load more, or save one from its panel.'
+              : activeGenre !== 'all'
+                ? 'No book in the library carries this genre with the other filters.'
+                : 'No book in the library has this format or needs review.'
         }
         action={
           <Button variant="secondary" onClick={clearFilters}>
@@ -320,7 +346,9 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             <h1 className="mt-1.5 font-display text-display tracking-tight text-ink">Shelf</h1>
             <p className="mt-1 text-meta text-ink-soft">
               {books
-                ? `${books.length} ${books.length === 1 ? 'book' : 'books'} · ${formatBytes(totalBytes)} on the server`
+                ? `${
+                    shown === total ? `${total} ${total === 1 ? 'book' : 'books'}` : `${shown} of ${total} books`
+                  } · ${formatBytes(totalBytes)} on the server`
                 : 'Opening your shelf…'}
               {saved.size > 0 && ` · ${saved.size} saved offline`}
               {user && ` · signed in as ${user.username}`}
@@ -360,10 +388,10 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
           </Alert>
         )}
 
-        {rail.length > 0 && (
+        {railBooks.length > 0 && (
           <Shelf
             title="Continue reading"
-            books={rail.map((book) => ({
+            books={railBooks.map((book) => ({
               ...shelfBook(book),
               coverSrc: book.hasCover ? coverUrl(book.id) : undefined,
             }))}
@@ -374,6 +402,38 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         )}
 
         {content}
+
+        {/* A page is not the library: the shelf appends when the owner asks, and
+            the button is a real control, so the keyboard reaches it (ADR-0039). */}
+        {cursor !== null && (
+          <div className="mt-8 flex flex-col items-center gap-2.5">
+            <Button
+              variant="secondary"
+              onClick={() => void loadMore()}
+              disabled={loadingMore || loading}
+            >
+              {loadingMore ? 'Loading more…' : 'Load more'}
+            </Button>
+            <p role="status" className="text-meta text-ink-soft">
+              Showing {shown} of {total}
+            </p>
+          </div>
+        )}
+
+        {moreError && (
+          <Alert
+            tone="danger"
+            title="The next page could not load"
+            className="mt-6"
+            action={
+              <Button variant="secondary" onClick={() => void loadMore()}>
+                Try again
+              </Button>
+            }
+          >
+            {moreError}
+          </Alert>
+        )}
       </main>
 
       <UploadDialog

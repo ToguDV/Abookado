@@ -1,4 +1,6 @@
 import { expect, test, type Frame, type Page } from '@playwright/test'
+import Database from 'better-sqlite3'
+import { resolve } from 'node:path'
 import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
 import { smoke } from './env'
 
@@ -332,8 +334,12 @@ test('editing a book whose genres the client never saw keeps the server set', as
   await signIn(page)
   expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
 
-  /* an older shell answered without genres: open the shelf the way it did */
-  await page.route('**/api/books', async (route) => {
+  /* an older shell answered without genres: open the shelf the way it did.
+     The shelf's request is the one this test rewrites; the rail is a separate
+     query and carries no genres (ADR-0039). */
+  const shelfRequest = (url: URL) =>
+    url.pathname === '/api/books' && url.searchParams.get('sort') !== 'reading'
+  await page.route(shelfRequest, async (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     const body = (await response.json()) as { books: Array<Record<string, unknown>> }
@@ -357,7 +363,7 @@ test('editing a book whose genres the client never saw keeps the server set', as
   expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
 
   /* the screen is the live catalogue again for the specs that follow */
-  await page.unroute('**/api/books')
+  await page.unroute(shelfRequest)
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
@@ -761,4 +767,84 @@ test('a genre picked by hand survives a reload and narrows the shelf', async ({ 
   await expect(books.getByRole('button', { name: `Open ${EPUB_TITLE}` })).toBeVisible()
   await expect(books.getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` })).toHaveCount(0)
   await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
+})
+
+/**
+ * Rows straight into the smoke library: importing seventy files would test the
+ * importer, which `books.test.ts` already does, not the page (ADR-0039).
+ * Returns the library's total, so the assertions do not depend on how many
+ * books the tests above imported.
+ */
+function seedFiller(count: number): number {
+  const db = new Database(resolve(smoke.databasePath))
+  db.pragma('busy_timeout = 5000')
+
+  const insert = db.prepare(
+    `insert into book (title, format, path, size, hash, original_name, title_source, added_at, updated_at)
+     values (?, 'epub', ?, 1024, ?, ?, 'file', ?, ?)`,
+  )
+  const now = Date.now()
+
+  try {
+    db.transaction(() => {
+      for (let index = 0; index < count; index += 1) {
+        const name = `smoke-filler-${now}-${index}`
+        insert.run(
+          `Shelf filler ${index}`,
+          `books/${name}.epub`,
+          name,
+          `${name}.epub`,
+          now + index,
+          now + index,
+        )
+      }
+    })()
+
+    const row = db.prepare('select count(*) as total from book').get() as { total: number }
+    return row.total
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * The library is bigger than one page: the first request is bounded, the rest
+ * arrives from a control the keyboard can reach, and a search finds a book
+ * that was never loaded — because the search is the server's, not a filter
+ * over the page (ADR-0039).
+ */
+test('a shelf larger than one page shows sixty, then loads the rest on request', async ({
+  page,
+}) => {
+  const total = seedFiller(70)
+  expect(total).toBeGreaterThan(60)
+
+  await signIn(page)
+
+  const books = shelf(page, 'All books')
+  const open = books.getByRole('button', { name: /^Open / })
+
+  /* page one is sixty covers, and the header says so without lying about the library */
+  await expect(open).toHaveCount(60)
+  await expect(page.getByText(`60 of ${total} books`)).toBeVisible()
+
+  /* "Shelf filler 0" is the oldest filler: it is not among the sixty loaded */
+  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
+  await search.fill('filler 0')
+  await expect(open).toHaveCount(1)
+  await expect(books.getByRole('button', { name: 'Open Shelf filler 0' })).toBeVisible()
+
+  await search.fill('')
+  await expect(open).toHaveCount(60)
+
+  const more = page.getByRole('button', { name: 'Load more' })
+  await expect(more).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText(`Showing 60 of ${total}`)
+
+  /* the button is a real control, not a scroll listener: focus it and press Enter */
+  await more.focus()
+  await page.keyboard.press('Enter')
+
+  await expect(open).toHaveCount(total)
+  await expect(more).toHaveCount(0)
 })

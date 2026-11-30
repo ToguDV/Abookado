@@ -159,7 +159,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | Route | Does |
 | --- | --- |
 | `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
-| `GET /api/books` | summaries, newest first, with authors, subjects and genres |
+| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60, capped at 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
@@ -205,11 +205,14 @@ Rules that are not optional:
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth.
 
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
-  real fraction and the file's own cover), then every book on the same `Shelf` with `rows`: jackets
-  packed into as many rows as the width holds, one plank per row, each book's position where it has
-  one. Search (title/authors/subjects/genres), format, genre and `needsReview` filters, import
-  dialog, detail drawer, edit dialog, delete confirmation. One request: `BookSummary` carries
-  `progress` / `lastReadAt` (ADR-0026).
+  real fraction and the file's own cover), then every loaded book on the same `Shelf` with `rows`:
+  jackets packed into as many rows as the width holds, one plank per row, each book's position
+  where it has one. The server answers one page of 60; `Load more` appends the next one and the
+  header counts the filtered total, not the page. Search (title/authors/subjects/genres), format,
+  genre and `needsReview` are query parameters, so a chip narrows the library rather than the
+  loaded page; `Offline` stays client-side because the saved set is a device fact. The rail is a
+  second, tiny query sorted by the progress clock. `BookSummary` carries `progress` /
+  `lastReadAt` (ADR-0026, ADR-0039).
 - **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
   (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
   (ADR-0019, narrowed by ADR-0026).
@@ -314,5 +317,9 @@ this list by number.
    for more than seven days signs in again.
 4. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
-5. The library screen filters client-side over one list request; pagination is unbuilt and would
-   be the first thing to change for a much larger library.
+5. The library pages, and the rest is the price of the page: the count and the genre facet scan
+   the library on every request, and search folds each row in JavaScript because no index answers
+   a substring. At 3000 books that is ~3 ms for a warm page and ~60 ms for a search on one core
+   (measured in `server/pages.test.ts`, ADR-0039); a stored folded column is the next lever. The
+   `localStorage` catalogue snapshot holds only the pages this device loaded, so a cold offline
+   boot shows a smaller shelf than the library.

@@ -5,7 +5,12 @@ import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance } from 'fastify'
-import { GENRES, type UploadBookResponse, type UpdateBookRequest } from '../../shared/books.ts'
+import {
+  GENRES,
+  type BookListQuery,
+  type UploadBookResponse,
+  type UpdateBookRequest,
+} from '../../shared/books.ts'
 import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
 import type { Db } from '../db.ts'
@@ -13,6 +18,7 @@ import { detectFormat, extractMetadata } from '../import/index.ts'
 import { titleFromFilename } from '../import/text.ts'
 import { cleanAuthors, cleanRequired, cleanSubjects, originalNameOf } from './input.ts'
 import {
+  decodeCursor,
   deleteBook,
   findBookByHash,
   getBook,
@@ -69,6 +75,26 @@ const updateBody = {
 
 type IdParams = { id: number }
 
+/**
+ * `GET /api/books` is a page, not the library (ADR-0039). Every parameter
+ * narrows the same query the server already owns, so the shelf and the count
+ * above it can never disagree; `limit` is clamped by the repository and the
+ * schema only refuses values no client should send.
+ */
+const listQuery = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    q: { type: 'string', maxLength: 200 },
+    format: { type: 'string', enum: ['epub', 'pdf', 'azw3'] },
+    genre: { type: 'string', enum: [...GENRES] },
+    needsReview: { type: 'boolean' },
+    sort: { type: 'string', enum: ['added', 'reading'] },
+    cursor: { type: 'string', maxLength: 200 },
+    limit: { type: 'integer', minimum: 1, maximum: 1000 },
+  },
+} as const
+
 /** Node types a repeated header as `string[]`; the range helpers only take one line. */
 function header(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value.join(', ') : value
@@ -95,7 +121,21 @@ export function registerBookRoutes(
 ) {
   const guard = requireSession(db, config)
 
-  app.get('/api/books', { preHandler: guard }, async () => ({ books: listBooks(db) }))
+  app.get<{ Querystring: BookListQuery }>(
+    '/api/books',
+    { preHandler: guard, schema: { querystring: listQuery } },
+    async (request, reply) => {
+      const { q, format, genre, needsReview, sort, limit } = request.query
+      const after = request.query.cursor ? decodeCursor(request.query.cursor) : null
+
+      /* a cursor the server did not mint points into an order that does not exist */
+      if (request.query.cursor && !after) {
+        return reply.code(400).send({ error: 'invalid_request' })
+      }
+
+      return listBooks(db, { q, format, genre, needsReview, sort, limit, after })
+    },
+  )
 
   app.get<{ Params: IdParams }>(
     '/api/books/:id',
