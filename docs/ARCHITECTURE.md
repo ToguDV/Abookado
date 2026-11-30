@@ -113,6 +113,9 @@ surface, not the publisher's details.
   `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023).
 - Annotations: `view.addAnnotation()` emits `draw-annotation`; the app draws a highlight from the
   returned rects. The engine re-adds annotations for each section on `create-overlay`.
+- An annotation's **id is minted by the client**, a v4 UUID, because a highlight can be made with
+  no network and needs an identity before it can be sent. The server stores it verbatim and a
+  replayed `POST` lands on the row it already made (ADR-0037).
 - A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
   opens at the text start.
 
@@ -219,17 +222,18 @@ Rules that are not optional:
   against this book, and drops it if it no longer resolves. Relocations are written back after
   900 ms and flushed on close/pagehide. Text selections create highlights or notes on both formats:
   a flowable EPUB inside reflowed text, a PDF inside the page's text layer (ADR-0034). A scanned
-  page has no text to select, so it gets page bookmarks and nothing else.
+  page has no text to select, so it gets page bookmarks and nothing else. A create the API cannot
+  take yet is queued with the id it was minted with, and the drawer marks the card as not synced
+  until the flush lands.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
 - **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
   is downloaded only when the drawer says so (`app/lib/offline.tsx`). Bytes live in IndexedDB, the
-  catalogue/name/position snapshots in `localStorage`; a position captured without a network
-  queues and flushes on `online`; the shelf filter `Offline` lists what is on the device
-  (ADR-0031).
+  catalogue/name/position snapshots in `localStorage`; a position or an annotation captured
+  without a network queues and flushes on `online`; the shelf filter `Offline` lists what is on
+  the device (ADR-0031, ADR-0037).
 
-Not implemented yet, on purpose: sync conflicts between two offline readers and annotations created
-offline.
+Not implemented yet, on purpose: sync conflicts between two offline readers.
 
 ## Data model
 
@@ -246,7 +250,8 @@ book_author  book_id, person_id, position
 tag          id, name, kind (genre|subject)
 book_tag     book_id, tag_id
 progress     book_id (pk), cfi, fraction, section, updated_at, captured_at
-annot        id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
+annot        id (uuid, minted by the client), book_id, kind, cfi, excerpt, note, color,
+             created_at, updated_at
 ```
 
 `progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
@@ -278,17 +283,19 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is per book and one-directional: positions queue, annotations do not (they need a
-   server id), and two devices reading the same book offline still lose one side — the
-   capture-time guard resolves only single-reader order (ADR-0012, ADR-0023). A saved PDF opens
-   offline on its first try: pdf.js and the standard fonts are warmed when the book is saved. Its
-   CMaps (169 files, 1.7 MB of CJK tables) are not, so a CID-font PDF caches that table on its
-   first online open (ADR-0036).
+1. Offline is per book and one-directional: positions and creates queue, but an **offline open
+   lists only the creates this device made** — the annotation list itself is not snapshotted, so
+   the highlights already on the server are absent until the network is back. Two devices reading
+   the same book offline still lose one side: the capture-time guard resolves only single-reader
+   order (ADR-0012, ADR-0023, ADR-0037). A saved PDF opens offline on its first try: pdf.js and
+   the standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK
+   tables) are not, so a CID-font PDF caches that table on its first online open (ADR-0036).
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
    back, proves a padded PDF opens by ranges and that a closed open stops asking, and then saves a
-   book, kills the network, boots the shell from the worker and reads the saved copy.
+   book, kills the network, boots the shell from the worker, reads the saved copy and makes a
+   highlight that only syncs on reconnect.
    `e2e/sheet.spec.ts` opens `/components` and holds the visual contract: every section and every
    specimen the registry (`src/catalog/sections.ts`) lists renders with a non-empty stage, one
    overlay is walked with the keyboard (trap, `Esc`, focus restore), and the dark theme really

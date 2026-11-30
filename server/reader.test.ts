@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,6 +69,7 @@ async function addBook(app: ReturnType<typeof buildApp>, cookie: string, title: 
 }
 
 const cfi = 'epubcfi(/6/4!/4/2,/1:0,/1:16)'
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 test('progress round-trips, is last-write-wins and is scoped by book', async () => {
   const { app, cookie } = setup()
@@ -370,6 +372,110 @@ test('annotations are created, listed, edited and deleted per book', async () =>
   await app.close()
 })
 
+/* The point of ADR-0037: a highlight made with no network is created on the
+ * device, so it carries its own id and the flush that carries it is replayable. */
+test('an annotation keeps the id the client minted, so a replay is not a second row', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Offline Book')
+  const other = await addBook(app, cookie, 'Other Shelf')
+
+  const id = randomUUID()
+  const payload = {
+    id,
+    kind: 'highlight' as const,
+    cfi,
+    excerpt: 'Marked with the network down',
+    color: 'sage' as const,
+  }
+  const post = (target: number, body: object) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/books/${target}/annotations`,
+      headers: { cookie },
+      payload: body,
+    })
+
+  const first = await post(book.id, payload)
+  assert.equal(first.statusCode, 201)
+  const stored = (first.json() as AnnotationResponse).annotation
+  assert.equal(stored.id, id)
+
+  /* the queue flushed twice: the same row comes back, and nothing is added */
+  const replay = await post(book.id, payload)
+  assert.equal(replay.statusCode, 200, 'a replayed create answers with the stored row')
+  assert.deepEqual((replay.json() as AnnotationResponse).annotation, stored)
+
+  const listed = await listAnnotationsOf(app, cookie, book.id)
+  assert.equal((listed.json() as AnnotationListResponse).annotations.length, 1)
+
+  /* an id is scoped by its book: the same uuid cannot move a row to another shelf */
+  const elsewhere = await post(other.id, payload)
+  assert.equal(elsewhere.statusCode, 404)
+  assert.deepEqual(
+    (await listAnnotationsOf(app, cookie, book.id)).json(),
+    { annotations: [stored] },
+    'the first book keeps its row, untouched',
+  )
+
+  /* an older shell sends no id; the server mints one rather than refusing */
+  const minted = await post(book.id, { kind: 'bookmark', cfi: 'epubcfi(/6/2!/4/2)' })
+  assert.equal(minted.statusCode, 201)
+  assert.match((minted.json() as AnnotationResponse).annotation.id, UUID)
+
+  /* anything that is not a uuid is a client error, not a row with a nonsense key */
+  const malformed = await post(book.id, { ...payload, id: 'offline-1' })
+  assert.equal(malformed.statusCode, 400)
+
+  await app.close()
+})
+
+test('a capture time dates an annotation and orders the list, clamped by the server', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Dated Book')
+  const now = Date.now()
+
+  const post = (body: object) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/books/${book.id}/annotations`,
+      headers: { cookie },
+      payload: body,
+    })
+
+  const older = (
+    await post({ kind: 'highlight', cfi, color: 'sage', createdAt: now - 3_000 })
+  ).json() as AnnotationResponse
+  const newer = (
+    await post({
+      kind: 'highlight',
+      cfi: 'epubcfi(/6/4!/4/6)',
+      color: 'moss',
+      createdAt: now - 1_000,
+    })
+  ).json() as AnnotationResponse
+  /* a broken clock cannot put a highlight in the future: it is clamped */
+  const ahead = (
+    await post({ kind: 'note', cfi: 'epubcfi(/6/6!/4/2)', createdAt: now + 365 * 86_400_000 })
+  ).json() as AnnotationResponse
+
+  const listed = await listAnnotationsOf(app, cookie, book.id)
+  const annotations = (listed.json() as AnnotationListResponse).annotations
+  assert.deepEqual(
+    annotations.map((annotation) => annotation.id),
+    [ahead.annotation.id, newer.annotation.id, older.annotation.id],
+    'the day it was made decides the order, not the day it synced',
+  )
+  assert.equal(older.annotation.createdAt, now - 3_000)
+  assert.equal(newer.annotation.createdAt, now - 1_000)
+  assert.ok(
+    Math.abs(ahead.annotation.createdAt - (now + 86_400_000)) < 5_000,
+    'a capture a year ahead is clamped to the skew the server allows',
+  )
+  assert.ok(ahead.annotation.updatedAt >= now, 'updatedAt stays the server clock')
+
+  await app.close()
+})
+
 test('deleting a book removes its progress and annotations', async () => {
   const { app, db, cookie } = setup()
   const book = await addBook(app, cookie, 'Temporary Book')
@@ -418,8 +524,14 @@ test('every reader route requires a session', async () => {
       url: '/api/books/1/annotations',
       payload: { kind: 'bookmark' as const, cfi },
     },
-    { method: 'PATCH' as const, url: '/api/books/1/annotations/1', payload: { color: 'opal' } },
-    { method: 'DELETE' as const, url: '/api/books/1/annotations/1' },
+    /* a well-formed id, so the route is the one answering: validation runs
+     * before the guard, and a malformed param would answer 400 instead */
+    {
+      method: 'PATCH' as const,
+      url: `/api/books/1/annotations/${randomUUID()}`,
+      payload: { color: 'opal' },
+    },
+    { method: 'DELETE' as const, url: `/api/books/1/annotations/${randomUUID()}` },
   ]
 
   for (const request of requests) {
@@ -664,37 +776,32 @@ test('the annotation list payload carries every field, newest first', async () =
     },
   ])
 
-  /* `created_at desc, id desc`: two rows sharing a millisecond keep the
-   * higher id first, and both sit above the older annotations. */
+  /* `created_at desc, rowid desc`: two rows sharing a millisecond keep the
+   * later one first, and both sit above the older annotations. The id is a
+   * uuid now, so it orders nothing (ADR-0037). */
   const tieAt = bookmark.createdAt + 1_000
   const insert = db.prepare(
-    `insert into annot (book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `insert into annot (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-  const lowerId = Number(
-    insert.run(book.id, 'bookmark', 'epubcfi(/6/10!/4/2)', null, null, 'opal', tieAt, tieAt)
-      .lastInsertRowid,
-  )
-  const higherId = Number(
-    insert.run(book.id, 'bookmark', 'epubcfi(/6/12!/4/2)', null, null, 'opal', tieAt, tieAt)
-      .lastInsertRowid,
-  )
+  const firstTie = randomUUID()
+  const secondTie = randomUUID()
+  insert.run(firstTie, book.id, 'bookmark', 'epubcfi(/6/10!/4/2)', null, null, 'opal', tieAt, tieAt)
+  insert.run(secondTie, book.id, 'bookmark', 'epubcfi(/6/12!/4/2)', null, null, 'opal', tieAt, tieAt)
 
-  /* The newest id inserted, with the oldest timestamp: `created_at` decides the
-   * order and `id` only breaks ties, so it has to sort last. */
+  /* The row inserted last, with the oldest timestamp: `created_at` decides the
+   * order and the row only breaks ties, so it has to sort last. */
   const staleAt = highlight.createdAt - 5_000
   const staleCfi = 'epubcfi(/6/2!/4/2)'
-  const staleId = Number(
-    insert.run(book.id, 'note', staleCfi, 'Earlier words', 'Older note', 'moss', staleAt, staleAt)
-      .lastInsertRowid,
-  )
+  const staleId = randomUUID()
+  insert.run(staleId, book.id, 'note', staleCfi, 'Earlier words', 'Older note', 'moss', staleAt, staleAt)
 
   const tied = await listAnnotationsOf(app, cookie, book.id)
   const tiedAnnotations = (tied.json() as AnnotationListResponse).annotations
   assert.deepEqual(
     tiedAnnotations.map((item) => item.id),
-    [higherId, lowerId, bookmark.id, note.id, highlight.id, staleId],
-    'created_at desc decides the order; id desc only breaks ties',
+    [secondTie, firstTie, bookmark.id, note.id, highlight.id, staleId],
+    'created_at desc decides the order; the row only breaks ties',
   )
   assert.deepEqual(tiedAnnotations[5], {
     id: staleId,

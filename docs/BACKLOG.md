@@ -12,34 +12,18 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 1 | Annotations created offline | large | positions queue, highlights vanish |
-| 2 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
-| 3 | PDF metadata inside object streams | medium | a real title is reported as missing |
-| 4 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 5 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 6 | Two devices offline on the same book | large | needs a design, not a patch |
+| 1 | Genres: write them, edit them, filter by them | small | `tag.kind` reserves a column nothing fills |
+| 2 | PDF metadata inside object streams | medium | a real title is reported as missing |
+| 3 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
+| 4 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
+| 5 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
 ---
 
-## 1. Annotations created offline
-
-**Why later.** It needs an identity change, not a queue. `annot.id` is server-side, so a highlight
-made offline has nothing to dedupe on when the queue flushes; positions got away with it because
-`progress` is one row per book (ADR-0012, ADR-0023).
-
-**Scope.** A client-generated id (UUID) minted at creation, accepted by `POST`, with an upsert that
-makes a replayed flush harmless. Then the same queue as progress: `localStorage` snapshot, flush on
-`online`, permanent-vs-retryable error split. The drawer has to show a highlight that is not on the
-server yet without pretending it is.
-
-**Done when** a highlight made with the network down appears after reconnect exactly once, a
-duplicated flush does not create a second row, and a failed flush keeps the annotation in the queue
-with a visible state.
-
-## 2. Genres: write them, edit them, filter by them
+## 1. Genres: write them, edit them, filter by them
 
 **Why later.** The column is already reserved and empty. `tag.kind` accepts `genre`, the import
 writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI edits either
@@ -52,7 +36,7 @@ writes only `subject` (`server/catalogue/repository.ts`), and nothing in the UI 
 **Done when** a genre set by hand survives reload, a book imported with a recognisable subject gets
 one, and the filter narrows the shelf.
 
-## 3. PDF metadata inside object streams
+## 2. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
 file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
@@ -64,7 +48,7 @@ import, not throw.
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
 
-## 4. The library pages, instead of one list
+## 3. The library pages, instead of one list
 
 **Why later.** One request and client-side filtering is correct at today's ten books and wrong at
 two thousand (gap 6). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
@@ -78,7 +62,7 @@ reach is enough.
 **Done when** the first request for a large library returns a bounded page, search hits the server,
 and the shelf shows the same result set the client filter used to.
 
-## 5. Sessions that slide, a throttle that survives a restart
+## 4. Sessions that slide, a throttle that survives a restart
 
 **Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
 (gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
@@ -91,7 +75,7 @@ writes on every request: the design goal was one indexed read per protected requ
 **Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
 mid-throttle keeps answering `429` with `Retry-After`.
 
-## 6. Two devices offline on the same book
+## 5. Two devices offline on the same book
 
 **Why last.** It is the one item that cannot be patched into the current model. The capture-time
 guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time

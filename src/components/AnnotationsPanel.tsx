@@ -1,6 +1,7 @@
 import { ArrowRight, Bookmark, Highlighter, Pencil, StickyNote, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from '../lib/cn'
+import { Badge } from './Badge'
 import { IconButton } from './Button'
 import { ConfirmDialog } from './ConfirmDialog'
 import { EmptyState } from './EmptyState'
@@ -19,6 +20,11 @@ export type Annotation = {
   note?: string
   color?: AnnotationColor
   createdAt: string
+  /**
+   * Made on this device and not in the library yet. The card says so instead
+   * of pretending; editing waits for the sync, deleting only drops the queue.
+   */
+  pending?: boolean
 }
 
 const kinds: Record<AnnotationKind, { label: string; icon: typeof Bookmark }> = {
@@ -65,12 +71,17 @@ export function AnnotationCard({
       <span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', colorTabs[color])} />
 
       <header className="flex items-start justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Icon size={13} aria-hidden className="shrink-0 text-ink-muted" />
           <span className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">{label}</span>
           <span className="font-mono text-eyebrow tabular-nums text-ink-muted">
             {annotation.location ?? `p. ${annotation.page}`}
           </span>
+          {annotation.pending && (
+            <Badge tone="warning" size="sm">
+              Not synced
+            </Badge>
+          )}
         </span>
         <span className="shrink-0 font-mono text-eyebrow text-ink-muted">{annotation.createdAt}</span>
       </header>
@@ -98,7 +109,7 @@ export function AnnotationCard({
         </button>
 
         <span className="flex items-center gap-0.5">
-          {onEdit && annotation.kind !== 'bookmark' && (
+          {onEdit && !annotation.pending && annotation.kind !== 'bookmark' && (
             <IconButton label="Edit annotation" size="sm" onClick={() => onEdit(annotation)}>
               <Pencil size={13} aria-hidden />
             </IconButton>

@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import Database from 'better-sqlite3'
+import { MIGRATIONS, openDatabase } from './db.ts'
+
+/**
+ * The migrations are append-only and run on a real library, so the shape a
+ * shipped version left behind is what has to be tested — not a fresh database,
+ * which is all the rest of the suite ever sees (ADR-0037 rebuilt `annot`).
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+const dirs: string[] = []
+
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
+type AnnotRow = {
+  id: string
+  kind: string
+  cfi: string
+  excerpt: string | null
+  note: string | null
+  color: string
+}
+
+test('the annotation rebuild gives every stored row a uuid and keeps its data', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  /* a library exactly as version 5 left it: integer ids and real rows */
+  const before = new Database(path)
+  for (const migration of MIGRATIONS.slice(0, 5)) before.exec(migration)
+  before.pragma('user_version = 5')
+
+  const now = Date.UTC(2026, 0, 2)
+  before
+    .prepare(
+      `insert into book (id, title, format, path, size, hash, original_name, added_at, updated_at)
+       values (1, 'Old Book', 'epub', '/books/old.epub', 10, 'hash', 'old.epub', ?, ?)`,
+    )
+    .run(now, now)
+
+  const insert = before.prepare(
+    `insert into annot (book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+     values (1, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  insert.run('highlight', 'epubcfi(/6/4!/4/2)', 'A passage', 'A thought', 'sage', now, now)
+  insert.run('bookmark', 'epubcfi(/6/6!/4/2)', null, null, 'opal', now + 1, now + 1)
+  before.close()
+
+  const db = openDatabase(path)
+  assert.equal(db.pragma('user_version', { simple: true }), MIGRATIONS.length)
+
+  const rows = db
+    .prepare('select id, kind, cfi, excerpt, note, color from annot order by created_at')
+    .all() as AnnotRow[]
+
+  assert.equal(rows.length, 2)
+  for (const row of rows) assert.match(row.id, UUID)
+  assert.equal(new Set(rows.map((row) => row.id)).size, 2, 'every row gets its own id')
+  assert.deepEqual(
+    rows.map(({ kind, cfi, excerpt, note, color }) => ({ kind, cfi, excerpt, note, color })),
+    [
+      {
+        kind: 'highlight',
+        cfi: 'epubcfi(/6/4!/4/2)',
+        excerpt: 'A passage',
+        note: 'A thought',
+        color: 'sage',
+      },
+      {
+        kind: 'bookmark',
+        cfi: 'epubcfi(/6/6!/4/2)',
+        excerpt: null,
+        note: null,
+        color: 'opal',
+      },
+    ],
+  )
+
+  /* the rebuilt table is the one the routes write: the index is back and the
+   * cascade still takes the annotations with the book */
+  const index = db
+    .prepare("select 1 from sqlite_master where type = 'index' and name = 'annot_book'")
+    .get()
+  assert.ok(index, 'annot_book is rebuilt on the new table')
+
+  db.prepare('delete from book where id = 1').run()
+  const left = db.prepare('select count(*) as count from annot').get() as { count: number }
+  assert.equal(left.count, 0, 'deleting the book still removes its annotations')
+
+  db.close()
+})
