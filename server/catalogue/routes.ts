@@ -15,18 +15,22 @@ import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
 import type { Db } from '../db.ts'
 import { detectFormat, extractMetadata } from '../import/index.ts'
+import { imageType } from '../import/image.ts'
 import { titleFromFilename } from '../import/text.ts'
 import { cleanAuthors, cleanRequired, cleanSubjects, originalNameOf } from './input.ts'
 import {
   PAGE_SIZE_MAX,
+  clearOwnerCover,
   decodeCursor,
   deleteBook,
   findBookByHash,
   getBook,
+  getBookHash,
   getCover,
   getFile,
   insertBook,
   listBooks,
+  setOwnerCover,
   updateBook,
   type BookPatch,
 } from './repository.ts'
@@ -35,6 +39,7 @@ import {
   absolutePath,
   bookRelativePath,
   coverRelativePath,
+  customCoverRelativePath,
   moveIntoPlace,
   removeFiles,
   writeBytes,
@@ -277,8 +282,66 @@ export function registerBookRoutes(
       const removed = deleteBook(db, request.params.id)
       if (!removed) return reply.code(404).send({ error: 'not_found' })
 
-      await removeFiles(storage, [removed.path, removed.coverPath])
+      await removeFiles(storage, [removed.path, removed.coverPath, removed.customCoverPath])
       return reply.code(204).send()
+    },
+  )
+
+  /**
+   * The owner's own jacket (ADR-0044). A picture is small enough to buffer, and
+   * its bytes are sniffed: the declared type and the file name are never
+   * trusted. The imported cover is left on disk so `DELETE` can restore it.
+   */
+  app.put<{ Params: IdParams }>(
+    '/api/books/:id/cover',
+    { preHandler: guard, schema: { params: idParams } },
+    async (request, reply) => {
+      const id = request.params.id
+      const bookHash = getBookHash(db, id)
+      if (!bookHash) return reply.code(404).send({ error: 'not_found' })
+      if (!request.isMultipart()) return reply.code(400).send({ error: 'invalid_request' })
+
+      /* the book ceiling is for books; a cover gets its own, per request */
+      const part = await request.file({ limits: { fileSize: config.maxCoverBytes } })
+      if (!part) return reply.code(400).send({ error: 'missing_file' })
+
+      const data = await part.toBuffer()
+      if (part.file.truncated) return reply.code(413).send({ error: 'file_too_large' })
+      if (data.length === 0) return reply.code(400).send({ error: 'missing_file' })
+
+      const image = imageType(data)
+      if (!image) return reply.code(415).send({ error: 'unsupported_image' })
+
+      const digest = createHash('sha256').update(data).digest('hex')
+      const path = customCoverRelativePath(bookHash, digest, image.extension)
+      await writeBytes(storage, path, data)
+
+      const result = setOwnerCover(db, id, { path, mime: image.mime })
+      if (!result) {
+        await removeFiles(storage, [path])
+        return reply.code(404).send({ error: 'not_found' })
+      }
+
+      /* the image this one replaced: the new file is on disk and the row points
+         at it, so the old one is unreferenced. Same bytes rewrite one path. */
+      if (result.previous && result.previous !== path) {
+        await removeFiles(storage, [result.previous])
+      }
+
+      return { book: result.book }
+    },
+  )
+
+  /** Removing the owner's image never removes the book's: the file's cover returns. */
+  app.delete<{ Params: IdParams }>(
+    '/api/books/:id/cover',
+    { preHandler: guard, schema: { params: idParams } },
+    async (request, reply) => {
+      const result = clearOwnerCover(db, request.params.id)
+      if (!result) return reply.code(404).send({ error: 'not_found' })
+
+      await removeFiles(storage, [result.removed])
+      return { book: result.book }
     },
   )
 

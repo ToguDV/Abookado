@@ -319,7 +319,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         progress
         books={visible.map((book) => ({
           ...shelfBook(book),
-          coverSrc: book.hasCover ? coverUrl(book.id) : undefined,
+          coverSrc: book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined,
         }))}
         onOpen={(book) => {
           const summary = visible.find((item) => String(item.id) === book.id)
@@ -411,7 +411,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             title="Continue reading"
             books={railBooks.map((book) => ({
               ...shelfBook(book),
-              coverSrc: book.hasCover ? coverUrl(book.id) : undefined,
+              coverSrc: book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined,
             }))}
             progress
             className="mb-9"
@@ -478,6 +478,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         book={editing}
         onClose={() => setEditing(null)}
         onSaved={handleSaved}
+        onCoverSaved={handleSaved}
         onUnauthorized={() => void signOut()}
       />
 

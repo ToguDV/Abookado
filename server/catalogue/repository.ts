@@ -23,6 +23,9 @@ type BookRow = {
   language: string | null
   cover_path: string | null
   cover_mime: string | null
+  custom_cover_path: string | null
+  custom_cover_mime: string | null
+  cover_version: number
   title_source: 'file' | 'filename'
   added_at: number
   updated_at: number
@@ -58,7 +61,8 @@ export type BookPatch = {
 
 const BOOK_SELECT = `
   select b.id, b.title, b.format, b.path, b.size, b.hash, b.original_name, b.language,
-         b.cover_path, b.cover_mime, b.title_source, b.added_at, b.updated_at,
+         b.cover_path, b.cover_mime, b.custom_cover_path, b.custom_cover_mime, b.cover_version,
+         b.title_source, b.added_at, b.updated_at,
          p.fraction, p.updated_at as read_at
     from book b
     left join progress p on p.book_id = b.id
@@ -154,6 +158,9 @@ function tagsByBook(db: Db, bookIds: number[]): Map<number, BookTags> {
 }
 
 function toSummary(row: BookRow, authors: string[], tags: BookTags): BookSummary {
+  /* a path without its type is not a jacket the route can answer with */
+  const custom = Boolean(row.custom_cover_path && row.custom_cover_mime)
+
   return {
     id: row.id,
     title: row.title,
@@ -161,7 +168,10 @@ function toSummary(row: BookRow, authors: string[], tags: BookTags): BookSummary
     format: row.format,
     size: row.size,
     addedAt: row.added_at,
-    hasCover: Boolean(row.cover_path),
+    /* the owner's image wins, and the file's cover is still there underneath */
+    hasCover: custom || Boolean(row.cover_path),
+    coverVersion: row.cover_version,
+    coverCustom: custom,
     needsReview: row.title_source === 'filename' || authors.length === 0,
     subjects: tags.subjects,
     genres: tags.genres,
@@ -494,16 +504,79 @@ export function updateBook(
   })()
 }
 
+export type OwnerCover = { path: string; mime: string }
+
+/**
+ * Points the book at the owner's image and bumps the version the URL carries.
+ * `previous` is the image this one replaces, so the route can delete it once the
+ * new file is on disk. The imported cover is never touched (ADR-0044).
+ */
+export function setOwnerCover(
+  db: Db,
+  id: number,
+  cover: OwnerCover,
+  now = Date.now(),
+): { book: BookDetail; previous: string | null } | null {
+  return db.transaction(() => {
+    const row = db
+      .prepare('select custom_cover_path from book where id = ?')
+      .get(id) as { custom_cover_path: string | null } | undefined
+    if (!row) return null
+
+    db.prepare(
+      `update book
+          set custom_cover_path = ?, custom_cover_mime = ?, cover_version = cover_version + 1,
+              updated_at = ?
+        where id = ?`,
+    ).run(cover.path, cover.mime, now, id)
+
+    return { book: getBook(db, id) as BookDetail, previous: row.custom_cover_path }
+  })()
+}
+
+/**
+ * Drops the owner's image; the file's own cover, if any, is what the cover
+ * route answers with again. The version still moves: a cached rendering of the
+ * image must not outlive its removal.
+ */
+export function clearOwnerCover(
+  db: Db,
+  id: number,
+  now = Date.now(),
+): { book: BookDetail; removed: string | null } | null {
+  return db.transaction(() => {
+    const row = db
+      .prepare('select custom_cover_path from book where id = ?')
+      .get(id) as { custom_cover_path: string | null } | undefined
+    if (!row) return null
+
+    /* nothing to remove is the state the caller asked for: no version, no write */
+    if (!row.custom_cover_path) return { book: getBook(db, id) as BookDetail, removed: null }
+
+    db.prepare(
+      `update book
+          set custom_cover_path = null, custom_cover_mime = null, cover_version = cover_version + 1,
+              updated_at = ?
+        where id = ?`,
+    ).run(now, id)
+
+    return { book: getBook(db, id) as BookDetail, removed: row.custom_cover_path }
+  })()
+}
+
 export type DeletedBook = {
   path: string
   coverPath: string | null
+  customCoverPath: string | null
 }
 
 export function deleteBook(db: Db, id: number): DeletedBook | null {
   return db.transaction(() => {
     const row = db
-      .prepare('select path, cover_path from book where id = ?')
-      .get(id) as { path: string; cover_path: string | null } | undefined
+      .prepare('select path, cover_path, custom_cover_path from book where id = ?')
+      .get(id) as
+      | { path: string; cover_path: string | null; custom_cover_path: string | null }
+      | undefined
     if (!row) return null
 
     db.prepare('delete from book where id = ?').run(id)
@@ -515,7 +588,7 @@ export function deleteBook(db: Db, id: number): DeletedBook | null {
       'delete from person where id not in (select person_id from book_author)',
     ).run()
 
-    return { path: row.path, coverPath: row.cover_path }
+    return { path: row.path, coverPath: row.cover_path, customCoverPath: row.custom_cover_path }
   })()
 }
 
@@ -527,7 +600,17 @@ export type BookFile = {
   originalName: string
 }
 
-/** The file route needs the bytes' metadata only, never the authors or subjects. */
+/** The content hash names a book's files: the cover route needs it before it writes. */
+export function getBookHash(db: Db, id: number): string | null {
+  const row = db.prepare('select hash from book where id = ?').get(id) as
+    | { hash: string }
+    | undefined
+  return row?.hash ?? null
+}
+
+/**
+ * The file route needs the bytes' metadata only, never the authors or subjects.
+ */
 export function getFile(db: Db, id: number): BookFile | null {
   const row = db
     .prepare('select path, size, hash, format, original_name from book where id = ?')
@@ -550,9 +633,29 @@ export function getCover(
   id: number,
 ): { path: string; mime: string; etag: string } | null {
   const row = db
-    .prepare('select cover_path, cover_mime, hash from book where id = ?')
-    .get(id) as { cover_path: string | null; cover_mime: string | null; hash: string } | undefined
+    .prepare(
+      `select cover_path, cover_mime, custom_cover_path, custom_cover_mime, cover_version, hash
+         from book where id = ?`,
+    )
+    .get(id) as
+    | {
+        cover_path: string | null
+        cover_mime: string | null
+        custom_cover_path: string | null
+        custom_cover_mime: string | null
+        cover_version: number
+        hash: string
+      }
+    | undefined
 
-  if (!row?.cover_path || !row.cover_mime) return null
-  return { path: row.cover_path, mime: row.cover_mime, etag: `"${row.hash}-cover"` }
+  if (!row) return null
+
+  const custom = Boolean(row.custom_cover_path && row.custom_cover_mime)
+  const path = custom ? row.custom_cover_path : row.cover_path
+  const mime = custom ? row.custom_cover_mime : row.cover_mime
+  if (!path || !mime) return null
+
+  /* the version is in the tag as well as the URL: a conditional request must
+     never be answered `304` for a jacket that changed (ADR-0044) */
+  return { path, mime, etag: `"${row.hash}-cover-${row.cover_version}"` }
 }

@@ -1,16 +1,32 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { GENRES, genreLabel } from '../../shared/books.ts'
-import type { BookSummary, Genre, UpdateBookRequest } from '../../shared/books.ts'
+import type { BookDetail, BookSummary, Genre, UpdateBookRequest } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
+import { BookCover } from '../../src/components/BookCover'
 import { Button } from '../../src/components/Button'
 import { Checkbox } from '../../src/components/Checkbox'
 import { Dialog } from '../../src/components/Dialog'
 import { TextField } from '../../src/components/TextField'
-import { ApiError, libraryErrorMessage, updateBook } from '../lib/api'
+import {
+  ApiError,
+  coverUrl,
+  libraryErrorMessage,
+  removeCover,
+  updateBook,
+  uploadCover,
+} from '../lib/api'
+import { shelfBook } from '../lib/covers'
 import type { SnapshotBook } from '../lib/offlineStore'
 
 /** The API refuses a longer list; the control stops at it before the request. */
 const MAX_GENRES = 5
+
+const DESCRIPTION =
+  'The cover is applied as soon as you choose it. The fields below are saved together, ' +
+  'and genres replace the set rather than adding to it.'
+
+/** What the preview draws: the jacket as the server knows it, or the one just picked. */
+type CoverState = { hasCover: boolean; version: number; custom: boolean }
 
 function splitList(value: string): string[] {
   const seen = new Set<string>()
@@ -31,11 +47,14 @@ export function EditBookDialog({
   book,
   onClose,
   onSaved,
+  onCoverSaved,
   onUnauthorized,
 }: {
   book: SnapshotBook | null
   onClose: () => void
   onSaved: (book: BookSummary) => void
+  /** A cover is its own resource: it lands as soon as it is chosen, not on Save. */
+  onCoverSaved: (book: BookDetail) => void
   onUnauthorized: () => void
 }) {
   const [title, setTitle] = useState('')
@@ -48,6 +67,11 @@ export function EditBookDialog({
    * back would delete every genre the server holds (the list is a replacement).
    */
   const [genresTouched, setGenresTouched] = useState(false)
+  const [cover, setCover] = useState<CoverState>({ hasCover: false, version: 0, custom: false })
+  const [coverPending, setCoverPending] = useState(false)
+  /** The picked file, before the answer arrives: the preview must not lag behind. */
+  const [preview, setPreview] = useState<string | null>(null)
+  const coverInput = useRef<HTMLInputElement>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -55,6 +79,9 @@ export function EditBookDialog({
     if (!book) {
       setGenres([])
       setGenresTouched(false)
+      setCover({ hasCover: false, version: 0, custom: false })
+      setPreview(null)
+      setCoverPending(false)
       return
     }
     setTitle(book.title)
@@ -62,9 +89,76 @@ export function EditBookDialog({
     setSubjects(book.subjects.join(', '))
     setGenres(book.genres ?? [])
     setGenresTouched(false)
+    setCover({
+      hasCover: book.hasCover,
+      version: book.coverVersion ?? 0,
+      custom: book.coverCustom ?? false,
+    })
+    setPreview(null)
+    setCoverPending(false)
     setError(null)
     setPending(false)
   }, [book])
+
+  /* a blob URL is a handle on memory: it lives exactly as long as this preview */
+  useEffect(() => {
+    if (!preview) return
+    return () => URL.revokeObjectURL(preview)
+  }, [preview])
+
+  async function chooseCover(file: File | undefined) {
+    if (!book || !file || coverPending) return
+
+    const objectUrl = URL.createObjectURL(file)
+    setPreview(objectUrl)
+    setCoverPending(true)
+    setError(null)
+
+    try {
+      const updated = await uploadCover(book.id, file)
+      setCover({
+        hasCover: updated.hasCover,
+        version: updated.coverVersion,
+        custom: updated.coverCustom,
+      })
+      onCoverSaved(updated)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        onUnauthorized()
+        return
+      }
+      setError(libraryErrorMessage(failure))
+      setPreview(null)
+    } finally {
+      setCoverPending(false)
+    }
+  }
+
+  async function clearCover() {
+    if (!book || coverPending) return
+
+    setCoverPending(true)
+    setError(null)
+
+    try {
+      const updated = await removeCover(book.id)
+      setPreview(null)
+      setCover({
+        hasCover: updated.hasCover,
+        version: updated.coverVersion,
+        custom: updated.coverCustom,
+      })
+      onCoverSaved(updated)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        onUnauthorized()
+        return
+      }
+      setError(libraryErrorMessage(failure))
+    } finally {
+      setCoverPending(false)
+    }
+  }
 
   function toggleGenre(genre: Genre, checked: boolean) {
     setGenresTouched(true)
@@ -114,12 +208,67 @@ export function EditBookDialog({
     <Dialog
       open={Boolean(book)}
       title="Edit details"
-      description="These are the only fields the library stores. Genres are a closed set and subjects are free text; both lists are replaced, not merged."
+      description={DESCRIPTION}
       onClose={onClose}
       className="max-h-full overflow-y-auto"
     >
       <form onSubmit={submit} className="space-y-3.5">
         {error && <Alert tone="danger">{error}</Alert>}
+
+        {book && (
+          <fieldset>
+            <legend className="mb-1.5 block font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
+              Cover
+            </legend>
+            <div className="flex items-start gap-3.5">
+              <div className="w-20 shrink-0">
+                <BookCover
+                  book={shelfBook(book)}
+                  coverSrc={
+                    preview ?? (cover.hasCover ? coverUrl(book.id, cover.version) : undefined)
+                  }
+                />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant="secondary"
+                    onClick={() => coverInput.current?.click()}
+                    disabled={coverPending}
+                    className="h-9 px-3"
+                  >
+                    {coverPending ? 'Saving…' : cover.custom ? 'Replace image' : 'Choose image'}
+                  </Button>
+                  {cover.custom && (
+                    <Button
+                      variant="quiet"
+                      onClick={() => void clearCover()}
+                      disabled={coverPending}
+                      className="h-9 px-3"
+                    >
+                      Remove image
+                    </Button>
+                  )}
+                </div>
+                <p className="text-meta leading-snug text-ink-muted">
+                  PNG, JPEG, WebP or GIF. The image is cropped to the jacket shape; removing it
+                  brings the file's own cover back.
+                </p>
+              </div>
+            </div>
+            <input
+              ref={coverInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              aria-label="Choose a cover image"
+              className="hidden"
+              onChange={(event) => {
+                void chooseCover(event.target.files?.[0])
+                event.target.value = ''
+              }}
+            />
+          </fieldset>
+        )}
 
         <TextField
           label="Title"

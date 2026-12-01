@@ -27,7 +27,8 @@ specimen or two, **large** is an ADR before a line of code.
 
 - **Extracted covers for PDF and AZW3.** Generating the jacket client-side is the decision, not the
   compromise (ADR-0019, narrowed by ADR-0026). A PDF cover is a rendered page, which means shipping
-  a renderer to the import path for a picture the client already draws.
+  a renderer to the import path for a picture the client already draws — and since ADR-0044 the
+  owner can put their own image on either format in one action.
 - **Real parsing in the sheet.** Upload progress and `BookPage` are simulated on purpose (ADR-0015).
   The sheet is the visual contract; wiring a parser into `src/` is a review reject.
 - **Re-vendoring `foliate-js`.** A procedure, not a feature: `public/vendor/foliate-js/VENDORED.md`

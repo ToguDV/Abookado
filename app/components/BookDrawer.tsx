@@ -84,7 +84,7 @@ export function BookDrawer({
             <div className="w-28 shrink-0">
               <BookCover
                 book={shelfBook(book)}
-                coverSrc={book.hasCover ? coverUrl(book.id) : undefined}
+                coverSrc={book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined}
               />
             </div>
             <dl className="min-w-0 flex-1 space-y-2.5">

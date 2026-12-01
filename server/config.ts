@@ -14,6 +14,8 @@ export type Config = {
   /** Root for uploaded files: `books/` and `covers/` live under it. */
   dataDir: string
   maxUploadBytes: number
+  /** A cover is a picture, not a book: its own ceiling, enforced per request. */
+  maxCoverBytes: number
   /**
    * Session lifetime, counted from the last renewal. A session slides, but on a
    * budget: `sessionRenewMs` is how long it must go untouched before a request
@@ -57,6 +59,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     databasePath: resolve(projectRoot, process.env.DATABASE_PATH ?? 'data/library.db'),
     dataDir: resolve(projectRoot, process.env.DATA_DIR ?? 'data'),
     maxUploadBytes: positiveInt('MAX_UPLOAD_MB', 200) * 1024 * 1024,
+    maxCoverBytes: positiveInt('MAX_COVER_MB', 8) * 1024 * 1024,
     sessionTtlMs: positiveInt('SESSION_TTL_HOURS', 24 * 7) * 60 * 60 * 1000,
     sessionRenewMs: positiveInt('SESSION_RENEW_HOURS', 24) * 60 * 60 * 1000,
     cookieName: 'library_session',
