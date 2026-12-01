@@ -20,6 +20,7 @@ empty list is a state worth being able to read.
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
+
 ---
 
 ## Not on the list, on purpose

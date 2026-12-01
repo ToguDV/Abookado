@@ -329,12 +329,14 @@ this list by number.
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
+
 3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now
    (`server/import/pdf.ts`, ADR-0042), but a dict behind an unusual filter chain or in an encrypted
    file is still reported as missing, and a file over the 6 MB whole-file window is read from its
    two ends only, so a compressed cross-reference is not walked at all. Both cases import, with the
    file name as the title and `needsReview` set. Only EPUB covers are extracted from the file; PDF
    and AZW3 covers are generated client-side.
+
 4. The library pages, and the rest is the price of the page: the count and the genre facet scan
    the library on every request, and search folds each row in JavaScript because no index answers
    a substring. At 3000 books that is ~3 ms for a warm page and ~60 ms for a search on one core
