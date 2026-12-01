@@ -150,8 +150,10 @@ Uploads are streamed to `data/tmp/`, hashed, then stored as
 are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info` — literal or inside a
 compressed object stream — with XMP as the fallback) and AZW3
 (EXTH); when a file carries none, the title falls back to its name and the API marks it
-`needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
-the palette until the owner puts an image on the book. `PUT /api/books/:id/cover` takes that image
+`needsReview`. EPUB covers are extracted to `data/covers/`; a PDF has no cover object, so page one
+is painted by the vendored pdf.js in the browser and kept as the owner's image (ADR-0045); an AZW3
+stays generated from the palette until the owner puts an image on the book.
+`PUT /api/books/:id/cover` takes that image
 (JPEG, PNG, WebP or GIF, sniffed by magic bytes, at most `MAX_COVER_MB`), keeps it beside the
 file's own cover, and `DELETE` drops it again (ADR-0044). `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The

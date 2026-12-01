@@ -182,14 +182,15 @@ Storage, all under `DATA_DIR`:
 ```
 data/books/<xx>/<sha256>.<ext>            never the client file name
 data/covers/<sha256>.<ext>                the cover the file carried (EPUB only)
-data/covers/<sha256>-<image>.<ext>         the owner's own image, beside it (ADR-0044)
+data/covers/<sha256>-<image>.<ext>         the owner's own image, beside it (ADR-0044),
+                                          or page one of a PDF, painted in the client (ADR-0045)
 data/tmp/                                 upload staging, same filesystem as books/
 ```
 
 | Format | Metadata source | Cover |
 | --- | --- | --- |
 | EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |
-| PDF | `/Info` object (literal, or inside a compressed object stream behind an xref stream), XMP fallback | none — generated on the client, or the owner's image (ADR-0044) |
+| PDF | `/Info` object (literal, or inside a compressed object stream behind an xref stream), XMP fallback | page one, rendered in the client and kept as the owner's image (ADR-0045); the drawn jacket until it lands |
 | AZW3 | MOBI full name, EXTH 100 / 105 / 503 / 524 | none — generated on the client, or the owner's image (ADR-0044) |
 
 Rules that are not optional:
@@ -224,7 +225,10 @@ Rules that are not optional:
   (`BookCover`'s `coverSrc`): the owner's own image, else the one the file carried, else the
   generated art, never an empty box. An image is applied from the edit dialog the moment it is
   chosen, and the URL carries the jacket's version so a replaced cover is not a cache hit
-  (ADR-0019, ADR-0026, ADR-0044).
+  (ADR-0019, ADR-0026, ADR-0044). A **PDF has no cover object**, so page one is painted by the
+  vendored pdf.js over the range source (`app/lib/pdfCover.ts`) and uploaded through the same
+  route: at import in the background, and on demand from the edit dialog's `Use page 1`
+  (ADR-0045).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
 - **Reader** — `?book=<id>` replaces the library; a PDF is opened by byte ranges
   (`app/lib/reader/range.ts`), EPUB and AZW3 are downloaded with byte progress, and both are
@@ -344,8 +348,9 @@ this list by number.
    (`server/import/pdf.ts`, ADR-0042), but a dict behind an unusual filter chain or in an encrypted
    file is still reported as missing, and a file over the 6 MB whole-file window is read from its
    two ends only, so a compressed cross-reference is not walked at all. Both cases import, with the
-   file name as the title and `needsReview` set. Only EPUB covers are extracted from the file; PDF
-   and AZW3 covers are generated client-side.
+   file name as the title and `needsReview` set. Only an EPUB's cover is extracted from the file;
+   a PDF's is page one painted in the client (ADR-0045) and an AZW3's is drawn, because a MOBI
+   cover is an image index inside an EXTH record rather than a file to read.
 
 4. The library pages, and the rest is the price of the page: the count and the genre facet scan
    the library on every request, and search folds each row in JavaScript because no index answers

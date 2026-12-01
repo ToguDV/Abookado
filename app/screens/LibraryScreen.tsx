@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   GENRES,
   genreLabel,
+  type BookDetail,
   type BookFormat,
   type BookSummary,
   type Genre,
@@ -19,8 +20,9 @@ import { Skeleton } from '../../src/components/Skeleton'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
-import { ApiError, coverUrl, deleteBook, libraryErrorMessage } from '../lib/api'
+import { ApiError, coverUrl, deleteBook, libraryErrorMessage, uploadCover } from '../lib/api'
 import { shelfBook } from '../lib/covers'
+import { renderPdfCover } from '../lib/pdfCover'
 import { formatBytes, formatDate } from '../lib/format'
 import { useOffline } from '../lib/offline'
 import type { SnapshotBook } from '../lib/offlineStore'
@@ -212,6 +214,27 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         : `Imported "${result.book.title}"`,
       tone: result.duplicate ? 'info' : 'success',
     })
+
+    /* a PDF carries no jacket, so page one is painted and kept (ADR-0045) */
+    if (result.book.format === 'pdf' && !result.book.hasCover) {
+      void attachPdfCover(result.book)
+    }
+  }
+
+  /**
+   * The picture is a cover the server now owns, not a preview: it travels the
+   * route the edit dialog uses (ADR-0044), which is why the shelf, the drawer
+   * and Remove image need to know nothing about PDFs. A failure is silent on
+   * purpose — the generated jacket is already on screen and it is not worse.
+   */
+  async function attachPdfCover(book: BookDetail) {
+    try {
+      const cover = await renderPdfCover(book)
+      if (!cover) return
+      replace(await uploadCover(book.id, cover))
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) void signOut()
+    }
   }
 
   function handleSaved(book: BookSummary) {

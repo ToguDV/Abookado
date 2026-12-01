@@ -384,6 +384,14 @@ test('a PDF is opened by ranges, not by downloading it whole', async ({ page }) 
   })
   await importBook(page, 'padded-doc.pdf', bytes)
 
+  /* the import paints page one before any reader touches it (ADR-0045), so the
+     windows counted below are the reader's and not the cover's */
+  await expect(
+    shelf(page, 'All books')
+      .getByRole('button', { name: `Open ${PADDED_PDF_TITLE}` })
+      .locator('img'),
+  ).toHaveAttribute('src', /\/cover\?v=1$/)
+
   type Answer = { status: number; range: string | null; length: number }
   const answers: Answer[] = []
   page.on('response', (response) => {
@@ -808,6 +816,17 @@ test('a saved PDF opens with the network off, before it was ever read', async ({
     buildReadablePdf({ title: OFFLINE_PDF_TITLE, pages: 3 }),
   )
 
+  /* the cover render may already have pulled the renderer into the cache; drop
+     it, so what follows proves the save and not the import (ADR-0036) */
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name)
+      for (const key of await cache.keys()) {
+        if (key.url.includes('/vendor/foliate-js/vendor/pdfjs/')) await cache.delete(key)
+      }
+    }
+  })
+
   /* the message needs a worker to land on: the save does the warming */
   await expect
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
@@ -976,6 +995,45 @@ test('the owner can replace a cover and put the imported jacket back', async ({ 
   await expect(
     shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).locator('img'),
   ).toHaveAttribute('src', /\/cover\?v=2$/)
+})
+
+/**
+ * A PDF carries no jacket: page one *is* the cover, and until now it could only
+ * be seen by opening the book. The renderer is the vendored pdf.js, the picture
+ * travels the route ADR-0044 already ships, and the shelf ends up drawing a
+ * JPEG where the generated jacket used to be (ADR-0045).
+ */
+test('a PDF gets its cover from page one', async ({ page }) => {
+  const title = 'Painted PDF'
+  await signIn(page)
+  await importBook(page, 'painted.pdf', buildReadablePdf({ title }))
+
+  const card = shelf(page, 'All books').getByRole('button', { name: `Open ${title}` })
+
+  /* nothing was in the file to fall back to, so the first image this book ever
+     has is the painted page */
+  await expect(card.locator('img')).toHaveAttribute('src', /\/cover\?v=1$/)
+
+  /* and it is a real picture the server sniffed, not an empty box */
+  const painted = await card.locator('img').getAttribute('src')
+  const answer = await page.request.get(painted ?? '')
+  expect(answer.status()).toBe(200)
+  expect(answer.headers()['content-type']).toBe('image/jpeg')
+  expect((await answer.body()).length).toBeGreaterThan(2048)
+
+  /* the dialog paints it on demand too: a PDF shelved before this existed has
+     no other way back to its own picture */
+  await card.click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit details' })
+  await dialog.getByRole('button', { name: 'Remove image' }).click()
+
+  /* there is no file cover underneath a PDF, so the drawn jacket is what is left */
+  await expect(card.locator('img')).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'Use page 1' }).click()
+  await expect(dialog.locator('img')).toHaveAttribute('src', /^blob:/)
+  await expect(card.locator('img')).toHaveAttribute('src', /\/cover\?v=3$/)
 })
 
 /** The stem of this test's book title: every attempt brings its own suffix. */
