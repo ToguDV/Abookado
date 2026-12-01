@@ -9,7 +9,7 @@ import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
 import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
-import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, TINY_PNG } from './test/fixtures.ts'
+import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, TINY_GIF, TINY_PNG } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
@@ -76,6 +76,38 @@ function bookRow(db: Db, id: number) {
   }
 }
 
+/** The owner's image goes in as one multipart file part, the way the app sends it. */
+function coverRequest(
+  app: ReturnType<typeof buildApp>,
+  cookie: string,
+  id: number,
+  data: Buffer,
+  filename = 'cover.gif',
+  contentType = 'image/gif',
+) {
+  const boundary = '----library-cover-boundary'
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="${filename}"\r\n` +
+      `Content-Type: ${contentType}\r\n\r\n`,
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+
+  return app.inject({
+    method: 'PUT',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([head, data, tail]),
+  })
+}
+
+function coverRow(db: Db, id: number) {
+  return db
+    .prepare(
+      `select cover_path, custom_cover_path, cover_version from book where id = ?`,
+    )
+    .get(id) as { cover_path: string | null; custom_cover_path: string | null; cover_version: number }
+}
+
 test('imports an EPUB: metadata, subjects, cover and the file itself', async () => {
   const { app, db, dir, cookie } = setup()
   const epub = buildEpub({
@@ -138,6 +170,166 @@ test('finds an EPUB 2 cover declared by file name in another directory', async (
   const response = await upload(app, cookie, 'declared.epub', epub)
   assert.equal(response.statusCode, 201)
   assert.equal((response.json() as UploadBookResponse).book.hasCover, true)
+  await app.close()
+})
+
+test('the owner may put their own image on a book, and take it back off', async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'jacket.epub', buildEpub({ title: 'Jacket', authors: ['A'] }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+  assert.equal(uploaded.book.hasCover, true)
+  assert.equal(uploaded.book.coverVersion, 0)
+  assert.equal(uploaded.book.coverCustom, false)
+
+  const imported = coverRow(db, id)
+  assert.ok(imported.cover_path)
+
+  const original = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+
+  const own = await coverRequest(app, cookie, id, TINY_GIF)
+  assert.equal(own.statusCode, 200)
+
+  const covered = (own.json() as { book: BookDetail }).book
+  assert.equal(covered.hasCover, true)
+  assert.equal(covered.coverCustom, true)
+  assert.equal(covered.coverVersion, 1)
+
+  const row = coverRow(db, id)
+  assert.ok(row.custom_cover_path)
+  assert.ok(existsSync(join(dir, row.custom_cover_path)))
+  /* the imported jacket is still on disk: removing the image restores it */
+  assert.ok(existsSync(join(dir, imported.cover_path)))
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.statusCode, 200)
+  assert.equal(served.headers['content-type'], 'image/gif')
+  assert.ok(served.rawPayload.equals(TINY_GIF))
+  assert.match(String(served.headers.etag), /-cover-1"$/)
+
+  /* the imported jacket's tag is not a hit: the image under this id changed */
+  const stale = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie, 'if-none-match': original.headers.etag as string },
+  })
+  assert.equal(stale.statusCode, 200)
+
+  /* replacing it bumps the version and takes the image it replaced with it */
+  const replaced = await coverRequest(app, cookie, id, TINY_PNG, 'cover.png', 'image/png')
+  assert.equal(replaced.statusCode, 200)
+  assert.equal((replaced.json() as { book: BookDetail }).book.coverVersion, 2)
+  assert.equal(existsSync(join(dir, row.custom_cover_path)), false)
+
+  const second = coverRow(db, id)
+  assert.ok(second.custom_cover_path)
+  assert.notEqual(second.custom_cover_path, row.custom_cover_path)
+  assert.ok(existsSync(join(dir, second.custom_cover_path)))
+
+  const removed = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(removed.statusCode, 200)
+
+  const restored = (removed.json() as { book: BookDetail }).book
+  assert.equal(restored.hasCover, true)
+  assert.equal(restored.coverCustom, false)
+  assert.equal(restored.coverVersion, 3)
+  assert.equal(existsSync(join(dir, second.custom_cover_path)), false)
+
+  const file = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(file.statusCode, 200)
+  assert.ok(file.rawPayload.equals(TINY_PNG))
+
+  /* removing what is not there is the state asked for, not another version */
+  const again = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(again.statusCode, 200)
+  assert.equal((again.json() as { book: BookDetail }).book.coverVersion, 3)
+  await app.close()
+})
+
+test('a book the file left bare gets a jacket from the owner', async () => {
+  const { app, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'bare.epub', buildEpub({ title: 'Bare', authors: ['A'], cover: false }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+  assert.equal(uploaded.book.hasCover, false)
+
+  const own = await coverRequest(app, cookie, id, TINY_GIF)
+  assert.equal(own.statusCode, 200)
+  assert.equal((own.json() as { book: BookDetail }).book.hasCover, true)
+
+  const removed = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(removed.statusCode, 200)
+
+  const bare = (removed.json() as { book: BookDetail }).book
+  assert.equal(bare.hasCover, false)
+  assert.equal(bare.coverCustom, false)
+
+  const none = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(none.statusCode, 404)
+  await app.close()
+})
+
+test('a cover must be an image, and under its own ceiling', async () => {
+  const { app, cookie } = setup({ maxCoverBytes: 1024 })
+  const uploaded = (
+    await upload(app, cookie, 'ceiling.epub', buildEpub({ title: 'Ceiling', authors: ['A'] }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+
+  /* the declared type and the name say nothing: the bytes decide */
+  const text = await coverRequest(
+    app,
+    cookie,
+    id,
+    Buffer.from('not an image at all, honest'),
+    'cover.png',
+    'image/png',
+  )
+  assert.equal(text.statusCode, 415)
+  assert.equal((text.json() as { error: string }).error, 'unsupported_image')
+
+  const big = Buffer.concat([TINY_GIF.subarray(0, 6), Buffer.alloc(2048, 0x20)])
+  const huge = await coverRequest(app, cookie, id, big)
+  assert.equal(huge.statusCode, 413)
+
+  /* neither attempt left the imported jacket behind: the book is untouched */
+  const cover = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(cover.statusCode, 200)
+  assert.ok(cover.rawPayload.equals(TINY_PNG))
   await app.close()
 })
 
@@ -449,6 +641,12 @@ test('deleting a book removes its bytes, cover, subjects and rows', async () => 
   const row = bookRow(db, uploaded.book.id)
   assert.ok(row.cover_path)
 
+  /* the owner's image is a file of this book too, and goes with it */
+  assert.equal((await coverRequest(app, cookie, uploaded.book.id, TINY_GIF)).statusCode, 200)
+  const custom = coverRow(db, uploaded.book.id).custom_cover_path
+  assert.ok(custom)
+  assert.ok(existsSync(join(dir, custom)))
+
   const response = await app.inject({
     method: 'DELETE',
     url: `/api/books/${uploaded.book.id}`,
@@ -457,6 +655,7 @@ test('deleting a book removes its bytes, cover, subjects and rows', async () => 
   assert.equal(response.statusCode, 204)
   assert.equal(existsSync(join(dir, row.path)), false)
   assert.equal(existsSync(join(dir, row.cover_path)), false)
+  assert.equal(existsSync(join(dir, custom)), false)
 
   const tags = db.prepare('select count(*) as count from tag').get() as { count: number }
   assert.equal(tags.count, 0)
@@ -519,6 +718,8 @@ test('every catalogue route requires a session', async () => {
     { method: 'POST' as const, url: '/api/books' },
     { method: 'PATCH' as const, url: '/api/books/1', payload: { title: 'x' } },
     { method: 'DELETE' as const, url: '/api/books/1' },
+    { method: 'PUT' as const, url: '/api/books/1/cover' },
+    { method: 'DELETE' as const, url: '/api/books/1/cover' },
   ]
 
   for (const request of requests) {

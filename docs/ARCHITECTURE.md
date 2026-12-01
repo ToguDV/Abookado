@@ -165,9 +165,11 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60 by default, at most 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
-| `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
+| `DELETE /api/books/:id` | row, bytes and both covers, then prunes shared rows |
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
-| `GET /api/books/:id/cover` | EPUB cover with `ETag`, `private` cache |
+| `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one (ADR-0044) |
+| `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
+| `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache |
 | `GET /api/books/:id/progress` | the saved position or `null` |
 | `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
 | `GET /api/books/:id/annotations` | bookmarks, highlights and notes for this book |
@@ -178,16 +180,17 @@ Upload, import, browse, edit and delete — all behind the session.
 Storage, all under `DATA_DIR`:
 
 ```
-data/books/<xx>/<sha256>.<ext>   never the client file name
-data/covers/<sha256>.<ext>       EPUB covers only
-data/tmp/                        upload staging, same filesystem as books/
+data/books/<xx>/<sha256>.<ext>            never the client file name
+data/covers/<sha256>.<ext>                the cover the file carried (EPUB only)
+data/covers/<sha256>-<image>.<ext>         the owner's own image, beside it (ADR-0044)
+data/tmp/                                 upload staging, same filesystem as books/
 ```
 
 | Format | Metadata source | Cover |
 | --- | --- | --- |
 | EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |
-| PDF | `/Info` object (literal, or inside a compressed object stream behind an xref stream), XMP fallback | none — generated on the client |
-| AZW3 | MOBI full name, EXTH 100 / 105 / 503 / 524 | none — generated on the client |
+| PDF | `/Info` object (literal, or inside a compressed object stream behind an xref stream), XMP fallback | none — generated on the client, or the owner's image (ADR-0044) |
+| AZW3 | MOBI full name, EXTH 100 / 105 / 503 / 524 | none — generated on the client, or the owner's image (ADR-0044) |
 
 Rules that are not optional:
 
@@ -197,7 +200,8 @@ Rules that are not optional:
 - **Dedup by SHA-256**; a re-upload answers the existing book with `duplicate: true`.
 - **Authors are ordered many-to-many**; `person` is canonical with a `sort_name`.
 - **Delete is hard** and prunes unreferenced `person` / `tag` rows.
-- **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming.
+- **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming; a cover has its
+  own, `MAX_COVER_MB` (8), applied per request (ADR-0044).
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
   (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).
@@ -216,9 +220,11 @@ Rules that are not optional:
   loaded page; `Offline` stays client-side because the saved set is a device fact. The rail is a
   second, tiny query sorted by the progress clock. `BookSummary` carries `progress` /
   `lastReadAt` (ADR-0026, ADR-0039).
-- **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
-  (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
-  (ADR-0019, narrowed by ADR-0026).
+- **Covers** — `CoverArt` from a derived tone/motif, with the jacket in force on top
+  (`BookCover`'s `coverSrc`): the owner's own image, else the one the file carried, else the
+  generated art, never an empty box. An image is applied from the edit dialog the moment it is
+  chosen, and the URL carries the jacket's version so a replaced cover is not a cache hit
+  (ADR-0019, ADR-0026, ADR-0044).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
 - **Reader** — `?book=<id>` replaces the library; a PDF is opened by byte ranges
   (`app/lib/reader/range.ts`), EPUB and AZW3 are downloaded with byte progress, and both are
@@ -258,7 +264,8 @@ session       token_hash (pk), user_id, created_at, expires_at, renewed_at, user
 login_failure key (pk: the client address), count, reset_at
 person        id, name (unique, nocase), sort_name, created_at
 book          id, title, format, path, size, hash, original_name, language,
-              cover_path, cover_mime, title_source, added_at, updated_at
+              cover_path, cover_mime, custom_cover_path, custom_cover_mime, cover_version,
+              title_source, added_at, updated_at
 book_author   book_id, person_id, position
 tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id

@@ -83,6 +83,12 @@ export const TINY_PNG = Buffer.from(
   'base64',
 )
 
+/* A different real 1×1 image — the owner's own jacket, as opposed to the file's. */
+export const TINY_GIF = Buffer.from(
+  'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==',
+  'base64',
+)
+
 /* --------------------------------------------------------------- EPUB ---- */
 
 function escapeXml(value: string): string {

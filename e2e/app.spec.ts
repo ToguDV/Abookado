@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import Database from 'better-sqlite3'
 import { resolve } from 'node:path'
-import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
+import { buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
 
 /**
@@ -926,6 +926,56 @@ test('a genre picked by hand survives a reload and narrows the shelf', async ({ 
   await expect(books.getByRole('button', { name: `Open ${EPUB_TITLE}` })).toBeVisible()
   await expect(books.getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` })).toHaveCount(0)
   await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
+})
+
+/**
+ * The owner's own jacket. Choosing an image applies it at once (the dialog's
+ * Save is for metadata), the shelf and the drawer take the rendering the answer
+ * carried, and removing it puts the file's cover back. The version in the URL is
+ * what makes a replacement visible instead of a cache hit (ADR-0044).
+ */
+test('the owner can replace a cover and put the imported jacket back', async ({ page }) => {
+  const title = 'Jacketed Book'
+  await signIn(page)
+  await importBook(page, 'jacketed.epub', buildReadableEpub({ title }))
+
+  const card = shelf(page, 'All books').getByRole('button', { name: `Open ${title}` })
+  await expect(card.locator('img')).toHaveAttribute('src', /\/cover\?v=0$/)
+
+  await card.click()
+  const drawer = page.getByRole('dialog', { name: title })
+  await expect(drawer.locator('img')).toHaveAttribute('src', /\/cover\?v=0$/)
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit details' })
+  await dialog.getByLabel('Choose a cover image').setInputFiles({
+    name: 'own-cover.gif',
+    mimeType: 'image/gif',
+    buffer: TINY_GIF,
+  })
+
+  /* the preview is the picked file; the shelf behind it is already the new version */
+  await expect(dialog.locator('img')).toHaveAttribute('src', /^blob:/)
+  await expect(card.locator('img')).toHaveAttribute('src', /\/cover\?v=1$/)
+  await expect(drawer.locator('img')).toHaveAttribute('src', /\/cover\?v=1$/)
+
+  await dialog.getByRole('button', { name: 'Remove image' }).click()
+
+  /* the file's own cover, not the generated jacket: the imported image was
+     never touched, only covered up */
+  await expect(dialog.locator('img')).toHaveAttribute('src', /\/cover\?v=2$/)
+  await expect(card.locator('img')).toHaveAttribute('src', /\/cover\?v=2$/)
+  await expect(dialog.getByRole('button', { name: 'Remove image' })).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  /* a reload throws away every copy the client held: the version came from SQLite */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(
+    shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).locator('img'),
+  ).toHaveAttribute('src', /\/cover\?v=2$/)
 })
 
 /** The stem of this test's book title: every attempt brings its own suffix. */

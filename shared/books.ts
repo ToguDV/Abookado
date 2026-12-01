@@ -66,7 +66,17 @@ export type BookSummary = {
   size: number
   /** Unix epoch milliseconds */
   addedAt: number
+  /** The book has a jacket: the file's own, or the owner's image over it. */
   hasCover: boolean
+  /**
+   * Which jacket the cover route answers with, `0` being the one imported from
+   * the file. The client puts it in the URL because a service worker may cache
+   * a cover forever under one address: a replaced image has to be a new one
+   * (ADR-0044).
+   */
+  coverVersion: number
+  /** The jacket on screen is the owner's image, not the file's cover. */
+  coverCustom: boolean
   /** The file did not carry a title or an author; the owner should fix it. */
   needsReview: boolean
   subjects: string[]
@@ -140,6 +150,7 @@ export type BookErrorCode =
   | 'invalid_request'
   | 'missing_file'
   | 'unsupported_format'
+  | 'unsupported_image'
   | 'file_too_large'
   | 'body_too_large'
   | 'server_error'

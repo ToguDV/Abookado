@@ -202,7 +202,12 @@ function drop(key: string): void {
  * none, so the field is optional here: the absence is a fact about the copy on
  * this device, and nothing may turn it into "the owner picked none" (ADR-0038).
  */
-export type SnapshotBook = Omit<BookSummary, 'genres'> & { genres?: Genre[] }
+export type SnapshotBook = Omit<BookSummary, 'genres' | 'coverVersion' | 'coverCustom'> & {
+  genres?: Genre[]
+  /** a copy saved before covers were editable knows neither of the two */
+  coverVersion?: number
+  coverCustom?: boolean
+}
 
 export type CatalogueSnapshot = { savedAt: number; books: SnapshotBook[] }
 

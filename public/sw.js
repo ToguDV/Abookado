@@ -12,7 +12,8 @@
  * so nothing stale can be mistaken for a fresh answer (ADR-0031).
  *
  * Bump VERSION when the shell changes shape; the old caches are dropped on
- * activate. Covers survive a version bump: they are immutable per book id.
+ * activate. Covers survive a version bump: they are immutable per address, and
+ * the address carries the jacket's version (ADR-0044).
  */
 const VERSION = 'v1'
 const SHELL = `library-shell-${VERSION}`
@@ -141,7 +142,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname.startsWith('/api/')) {
     if (COVER_PATH.test(url.pathname)) {
-      event.respondWith(cacheFirst(request, COVERS))
+      event.respondWith(coverFirst(request, COVERS))
     }
     /* every other API call stays live: a cached `401` or catalogue is worse
        than an honest failure the app can explain */
@@ -200,18 +201,32 @@ async function warm(urls) {
 }
 
 /**
- * A cover never changes under one id, so the cache wins and the network only
- * fills it. The app has the generated jacket as its fallback, so an offline
- * cover that was never saved is not an error.
+ * A cover never changes under one address, so the cache wins and the network
+ * only fills it. The app folds the jacket's version into the URL, so a replaced
+ * image is a new address, and the one the book no longer asks for is dropped
+ * here — a library edited often would otherwise keep every image it ever had.
+ * The app has the generated jacket as its fallback, so an offline cover that
+ * was never saved is not an error (ADR-0044).
  */
-async function cacheFirst(request, cacheName) {
+async function coverFirst(request, cacheName) {
   const cache = await caches.open(cacheName)
   const hit = await cache.match(request, { ignoreVary: true })
   if (hit) return hit
 
   try {
     const response = await fetch(request)
-    if (response.ok) await cache.put(request, response.clone())
+    if (!response.ok) return response
+
+    await cache.put(request, response.clone())
+
+    const pathname = new URL(request.url).pathname
+    const keys = await cache.keys()
+    await Promise.all(
+      keys
+        .filter((key) => key.url !== request.url && new URL(key.url).pathname === pathname)
+        .map((key) => cache.delete(key)),
+    )
+
     return response
   } catch {
     return unavailable()

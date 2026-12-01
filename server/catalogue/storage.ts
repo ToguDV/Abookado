@@ -37,6 +37,19 @@ export function coverRelativePath(hash: string, extension: string): string {
   return `covers/${hash}.${extension}`
 }
 
+/**
+ * The owner's image lives beside the file's cover, never over it: removing the
+ * image has to bring the imported jacket back (ADR-0044). The bytes' own digest
+ * names it, so re-uploading the same picture rewrites one file.
+ */
+export function customCoverRelativePath(
+  bookHash: string,
+  imageHash: string,
+  extension: string,
+): string {
+  return `covers/${bookHash}-${imageHash.slice(0, 16)}.${extension}`
+}
+
 export function absolutePath(storage: Storage, relative: string): string {
   const absolute = resolve(storage.dataDir, relative)
   if (absolute !== storage.dataDir && !absolute.startsWith(storage.dataDir + sep)) {

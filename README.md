@@ -66,7 +66,8 @@ recently read first, real position, the file's own cover over the generated jack
 book as a jacket on packed shelves — rows that fit the width, one plank each, filled by a
 diacritic-insensitive search plus format and `needsReview` filters — and an import
 dialog that uploads one file at a time with real progress. Clicking a book opens a drawer with its
-metadata and subjects; from there you can read it, edit title/authors/subjects or delete it (with a
+metadata and subjects; from there you can read it, edit title/authors/subjects, put your own image
+on the jacket (or take it back off and let the file's cover return), or delete it (with a
 confirmation, no trash).
 
 ### The reader
@@ -96,7 +97,8 @@ The app is a PWA: `public/manifest.webmanifest` plus icons generated from `palet
 precaches the shell document, the manifest, the icons and the `foliate-js` modules (~250 KB), so
 the first offline boot has an app and an engine. It **never** caches `/api/*` — a cached `401` or
 catalogue would be a lie the client cannot see through — with one exception, book covers, which
-never change under an id.
+never change under an address: the URL carries the jacket's version, so a replaced cover is a new
+one (ADR-0044).
 
 pdf.js is 3.7 MB that only a PDF needs, so it is fetched when a PDF is **saved** and not at
 install: an EPUB-only reader pays nothing, the install never waits on it, and a saved PDF opens on
@@ -149,10 +151,12 @@ are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info` — lite
 compressed object stream — with XMP as the fallback) and AZW3
 (EXTH); when a file carries none, the title falls back to its name and the API marks it
 `needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
-the palette. `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
+the palette until the owner puts an image on the book. `PUT /api/books/:id/cover` takes that image
+(JPEG, PNG, WebP or GIF, sniffed by magic bytes, at most `MAX_COVER_MB`), keeps it beside the
+file's own cover, and `DELETE` drops it again (ADR-0044). `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The
 reader is the range client: a PDF asks for windows, an EPUB downloads the file.
-`DATA_DIR` and `MAX_UPLOAD_MB` configure the rest.
+`DATA_DIR`, `MAX_UPLOAD_MB` and `MAX_COVER_MB` configure the rest.
 
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
 (the moment the position was captured) and the server refuses one that is older than the stored row.

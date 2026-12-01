@@ -51,13 +51,16 @@ type ErrorBody = {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
 
+  /* a FormData body carries its own boundary: setting a JSON type would break it */
+  const form = typeof FormData !== 'undefined' && init.body instanceof FormData
+
   try {
     response = await fetch(path, {
       credentials: 'same-origin',
       ...init,
       headers: {
         accept: 'application/json',
-        ...(init.body ? { 'content-type': 'application/json' } : {}),
+        ...(init.body && !form ? { 'content-type': 'application/json' } : {}),
         ...init.headers,
       },
     })
@@ -137,8 +140,28 @@ export function deleteBook(id: number): Promise<void> {
   return request<void>(`/api/books/${id}`, { method: 'DELETE' })
 }
 
-export function coverUrl(id: number): string {
-  return `/api/books/${id}/cover`
+export function coverUrl(id: number, version = 0): string {
+  return `/api/books/${id}/cover?v=${version}`
+}
+
+/**
+ * The owner's own jacket (ADR-0044). The version the answer carries is what the
+ * shelf folds into the URL, so the image on screen is the one just uploaded.
+ */
+export async function uploadCover(id: number, file: File): Promise<BookDetail> {
+  const body = new FormData()
+  body.append('cover', file, file.name || 'cover')
+
+  return request<BookResponse>(`/api/books/${id}/cover`, { method: 'PUT', body }).then(
+    (response) => response.book,
+  )
+}
+
+/** Removes the owner's image; the file's own cover comes back if it had one. */
+export function removeCover(id: number): Promise<BookDetail> {
+  return request<BookResponse>(`/api/books/${id}/cover`, { method: 'DELETE' }).then(
+    (response) => response.book,
+  )
 }
 
 export function bookFileUrl(id: number, download = false): string {
@@ -365,6 +388,9 @@ export function libraryErrorMessage(error: unknown): string {
   }
   if (error.status === 401) return 'Your session ended. Sign in again.'
   if (error.status === 413) return 'That file is larger than the server accepts.'
+  /* the code first: a 415 is the book importer's answer or the cover's, and the
+     sentence that explains it depends on which one refused */
+  if (error.code === 'unsupported_image') return 'That image is not a PNG, JPEG, WebP or GIF.'
   if (error.status === 415) return 'Only EPUB, PDF and AZW3 files can be imported.'
   if (error.status === 404) return 'That book is no longer in the library.'
   if (error.code === 'unsupported_format') return 'Only EPUB, PDF and AZW3 files can be imported.'
