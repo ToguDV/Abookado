@@ -16,9 +16,7 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
-specimen or two, **large** is an ADR before a line of code. The number is a stable identifier, not
-a rank: a finished item deletes its row and its section, and the items below keep their numbers
-because ADRs cite them (ADR-0037 cites item 4).
+specimen or two, **large** is an ADR before a line of code.
 
 ---
 
