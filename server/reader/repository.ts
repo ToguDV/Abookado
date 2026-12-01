@@ -28,7 +28,12 @@ type AnnotationRow = {
   color: AnnotationColor
   created_at: number
   updated_at: number
+  deleted_at: number | null
 }
+
+/** Every column a live row is built from; `deleted_at` is read beside them. */
+const ANNOTATION_COLUMNS =
+  'id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at, deleted_at'
 
 function toProgress(row: ProgressRow): ReadingProgress {
   return {
@@ -123,11 +128,13 @@ export function saveProgress(
 export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | null {
   if (!bookExists(db, bookId)) return null
 
+  /* a tombstone is not an annotation: it is the record that one is gone
+   * (ADR-0040), and nothing on the wire ever sees it */
   const rows = db
     .prepare(
-      `select id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
+      `select ${ANNOTATION_COLUMNS}
          from annot
-        where book_id = ?
+        where book_id = ? and deleted_at is null
         order by created_at desc, rowid desc`,
     )
     .all(bookId) as AnnotationRow[]
@@ -135,11 +142,17 @@ export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | nu
   return rows.map(toAnnotation)
 }
 
-export type CreatedAnnotation = {
-  annotation: ReaderAnnotation
-  /** false when the id was already stored: a replayed create is not a second row. */
-  created: boolean
-}
+export type CreatedAnnotation =
+  | {
+      /**
+       * `created` for a first insert — and for a revival, which wrote the row
+       * rather than merely re-sending it — `replayed` for a resend.
+       */
+      outcome: 'created' | 'replayed'
+      annotation: ReaderAnnotation
+    }
+  /** a tombstone is newer than the create: the id stays deleted. */
+  | { outcome: 'deleted' }
 
 /**
  * The id arrives from the client, because the annotation may have been made
@@ -147,6 +160,11 @@ export type CreatedAnnotation = {
  * and does nothing: the row keeps whatever a later edit wrote to it, and a
  * flush that ran twice cannot produce two highlights. The caller has already
  * validated the CFI and the shape of the id.
+ *
+ * A deleted id is the third case (ADR-0040): the tombstone keeps the row, so a
+ * replay from a device whose create was queued has something to conflict with
+ * instead of resurrecting what the owner deleted. Only a create captured after
+ * the delete revives it — a replay is older by construction.
  */
 export function createAnnotation(
   db: Db,
@@ -159,13 +177,30 @@ export function createAnnotation(
   const id = input.id ?? randomUUID()
   /* the client's creation time, so a highlight made offline is not dated the
    * day it synced; absent (an older shell) means now */
-  const createdAt = captureTime(input.createdAt, now) ?? now
+  const captured = captureTime(input.createdAt, now)
+  const createdAt = captured ?? now
 
   const result = db
     .prepare(
-      `insert into annot (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       on conflict(id) do nothing`,
+      `insert into annot
+         (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at, deleted_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+       on conflict(id) do update set
+         kind = excluded.kind,
+         cfi = excluded.cfi,
+         excerpt = excluded.excerpt,
+         note = excluded.note,
+         color = excluded.color,
+         created_at = excluded.created_at,
+         updated_at = excluded.updated_at,
+         deleted_at = null
+       where annot.deleted_at is not null
+         and annot.book_id = excluded.book_id
+         and excluded.created_at > annot.deleted_at
+         /* a create that carries no capture time was stamped with the server's
+          * clock, so it cannot prove it is newer than the delete: it does not
+          * revive. Only the queue replays an id, and it always carries one. */
+         and ? is not null`,
     )
     .run(
       id,
@@ -177,22 +212,29 @@ export function createAnnotation(
       input.color ?? 'moss',
       createdAt,
       now,
+      captured,
     )
 
-  const annotation = getAnnotation(db, bookId, id)
-  return annotation ? { annotation, created: result.changes > 0 } : null
+  const row = readAnnotation(db, bookId, id)
+  /* no row for this book: another book holds the id, which is a 404, not a move */
+  if (!row) return null
+  if (row.deleted_at !== null) return { outcome: 'deleted' }
+
+  return { outcome: result.changes > 0 ? 'created' : 'replayed', annotation: toAnnotation(row) }
 }
 
-function getAnnotation(db: Db, bookId: number, id: string): ReaderAnnotation | null {
+function readAnnotation(db: Db, bookId: number, id: string): AnnotationRow | null {
   const row = db
-    .prepare(
-      `select id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at
-         from annot
-        where id = ? and book_id = ?`,
-    )
+    .prepare(`select ${ANNOTATION_COLUMNS} from annot where id = ? and book_id = ?`)
     .get(id, bookId) as AnnotationRow | undefined
 
-  return row ? toAnnotation(row) : null
+  return row ?? null
+}
+
+/** A tombstone is not an annotation: every read of the resource skips it. */
+function getAnnotation(db: Db, bookId: number, id: string): ReaderAnnotation | null {
+  const row = readAnnotation(db, bookId, id)
+  return row && row.deleted_at === null ? toAnnotation(row) : null
 }
 
 export function updateAnnotation(
@@ -227,7 +269,53 @@ export function updateAnnotation(
   return getAnnotation(db, bookId, id)
 }
 
-export function deleteAnnotation(db: Db, bookId: number, id: string): boolean {
-  const result = db.prepare('delete from annot where id = ? and book_id = ?').run(id, bookId)
-  return result.changes > 0
+export type DeletedAnnotation = {
+  /** The capture time the tombstone carries: the newer of the two, once replayed. */
+  deletedAt: number
+  /** false when the id was already a tombstone: a replayed delete is not an error. */
+  removed: boolean
+}
+
+/**
+ * A delete keeps the row and stamps `deleted_at` instead of removing it
+ * (ADR-0040): the id has to stay behind, or a queued create from another
+ * device would insert it again and the annotation the owner deleted would come
+ * back. `deletedAt` is the client's capture of the delete, clamped like every
+ * other capture time, and a replay only ever moves the tombstone forward.
+ *
+ * The stamp is also floored at `created_at + 1`, because the ordering is the
+ * repository's to own: a row can be dated in the future (a create with a clock
+ * ahead, up to the skew), so a delete captured "now" would otherwise store
+ * `deleted_at < created_at` and the create gate would revive it on replay.
+ */
+export function deleteAnnotation(
+  db: Db,
+  bookId: number,
+  id: string,
+  deletedAt?: number,
+  now = Date.now(),
+): DeletedAnnotation | null {
+  const row = readAnnotation(db, bookId, id)
+  if (!row) return null
+
+  /* a tombstone always postdates the row it hides (ADR-0040): only that
+   * guarantees the create gate refuses a replay of the row's own create */
+  const at = Math.max(captureTime(deletedAt, now) ?? now, row.created_at + 1)
+
+  if (row.deleted_at !== null) {
+    /* the same delete sent twice: a newer capture extends the veto, an older
+     * one does not shorten it */
+    if (at > row.deleted_at) {
+      db.prepare('update annot set deleted_at = ? where id = ? and book_id = ?').run(
+        at,
+        id,
+        bookId,
+      )
+      return { deletedAt: at, removed: false }
+    }
+    return { deletedAt: row.deleted_at, removed: false }
+  }
+
+  db.prepare('update annot set deleted_at = ? where id = ? and book_id = ?').run(at, id, bookId)
+  return { deletedAt: at, removed: true }
 }

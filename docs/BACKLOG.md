@@ -14,7 +14,6 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | --- | --- | --- | --- |
 | 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
 | 3 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 4 | Two devices offline on the same book | large | needs a design, not a patch |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code. The number is a stable identifier, not
@@ -47,19 +46,6 @@ writes on every request: the design goal was one indexed read per protected requ
 
 **Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
 mid-throttle keeps answering `429` with `Retry-After`.
-
-## 4. Two devices offline on the same book
-
-**Why last.** It is the one item that cannot be patched into the current model. The capture-time
-guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time
-and one side loses. That is a merge policy, and a merge policy is a decision before it is code.
-
-**Scope.** Write the ADR first: last-capture-wins is defensible for a position (it is a scalar) and
-not for a highlight set (it is a set, and losing one silently is worse than asking). Likely shape:
-positions keep the current rule, annotations converge by id with tombstones instead of deletes.
-
-**Done when** an ADR records the policy with its rejected alternatives, and two browsers offline on
-the same book converge on one position and one annotation set after both reconnect.
 
 ---
 

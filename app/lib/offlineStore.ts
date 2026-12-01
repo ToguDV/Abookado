@@ -15,7 +15,9 @@
  *   older than the stored one (ADR-0023), so a flush cannot move a position
  *   backwards. A position is one row per book; an annotation is an object with
  *   an id the client minted, so its queue is a list of creates and a replay
- *   lands on the row it already made (ADR-0037).
+ *   lands on the row it already made (ADR-0037). A removal queues too, as a
+ *   tombstone carrying when it was captured, because the other device may hold
+ *   a create for that id that has not been sent yet (ADR-0040).
  *
  * This file has no React in it: the provider is `app/lib/offline.tsx`.
  */
@@ -25,6 +27,7 @@ import type { SessionUser } from '../../shared/auth.ts'
 import {
   ApiError,
   createAnnotation as postAnnotation,
+  deleteAnnotation as removeAnnotation,
   downloadBookFile,
   saveProgress,
 } from './api.ts'
@@ -329,25 +332,102 @@ export function queuedAnnotationIds(): Set<string> {
   return new Set(readAnnotationQueue().map((item) => item.id))
 }
 
-export type AnnotationFlush = {
-  sent: number
-  unauthorized: boolean
-  /** Creates the library refused for good, so the caller can say so. */
-  dropped: ReaderAnnotation[]
+/* ------------------------------------------- annotation delete queue -- */
+
+/** Exported so the provider can watch the same key change in another tab. */
+export const ANNOTATION_DELETE_QUEUE_KEY = 'library-pending-annotation-deletes'
+
+/**
+ * One removal made on this device that the library has not acknowledged. The
+ * stamp is what makes it a mergeable write rather than a missing row: the
+ * tombstone it becomes is ordered against a create for the same id, so an older
+ * replay cannot bring the annotation back (ADR-0040).
+ */
+export type QueuedDeletion = {
+  bookId: number
+  id: string
+  /** When the client captured the delete, in ms. */
+  deletedAt: number
+}
+
+function readDeleteQueue(): QueuedDeletion[] {
+  const queue = readJson<QueuedDeletion[]>(ANNOTATION_DELETE_QUEUE_KEY)
+  return Array.isArray(queue) ? queue : []
+}
+
+function writeDeleteQueue(queue: QueuedDeletion[]): boolean {
+  if (queue.length === 0) {
+    drop(ANNOTATION_DELETE_QUEUE_KEY)
+    return true
+  }
+  return writeJson(ANNOTATION_DELETE_QUEUE_KEY, queue)
+}
+
+/** False means the device had no room to keep it: the caller must say so. */
+export function queueOfflineAnnotationDelete(deletion: QueuedDeletion): boolean {
+  const queue = readDeleteQueue().filter((item) => item.id !== deletion.id)
+  return writeDeleteQueue([...queue, deletion])
+}
+
+export function forgetQueuedAnnotationDelete(id: string): void {
+  writeDeleteQueue(readDeleteQueue().filter((item) => item.id !== id))
+}
+
+/** The removals waiting for the API, oldest first: one book's, or every book's. */
+export function pendingAnnotationDeletes(bookId?: number): QueuedDeletion[] {
+  const queue = readDeleteQueue()
+  return bookId === undefined ? queue : queue.filter((item) => item.bookId === bookId)
 }
 
 /**
- * Send the queued creates. A highlight is not a position: a write the server
- * cannot take *yet* — no network, a 5xx — keeps its place in the queue, because
- * losing it is worse than a queue that outlives a restart. Only a 4xx that a
- * retry would fail the same way drops an entry (and it is reported, not
- * silently forgotten), and a `401` stops the flush so the next sign-in retries
- * it. A failure nobody classified — a body that stopped mid-parse — is treated
- * as retryable: the queue is the only copy of that highlight.
+ * The ids alone. The reader subtracts them from the server's list, so a reopen
+ * before the flush does not show a row this device already removed.
+ */
+export function pendingAnnotationDeleteIds(bookId?: number): Set<string> {
+  return new Set(pendingAnnotationDeletes(bookId).map((item) => item.id))
+}
+
+export type AnnotationFlush = {
+  sent: number
+  /** Removals the library recorded. */
+  deleted: number
+  unauthorized: boolean
+  /** Creates the library refused for good, so the caller can say so. */
+  dropped: ReaderAnnotation[]
+  /**
+   * Removals the library refused for good. The intent is gone and the row is
+   * still there, so the caller has to say that too: dropping it silently shows
+   * a removal the next open of the book reverses.
+   */
+  refused: QueuedDeletion[]
+  /**
+   * Creates a tombstone refused: the annotation was removed on another device.
+   * News, not a refusal — but the row is not in the library, so whoever painted
+   * it has to take it back.
+   */
+  superseded: ReaderAnnotation[]
+}
+
+/**
+ * Send the queued creates, then the queued removals. A highlight is not a
+ * position: a write the server cannot take *yet* — no network, a 5xx — keeps
+ * its place in the queue, because losing it is worse than a queue that outlives
+ * a restart. Only a 4xx that a retry would fail the same way drops an entry (and
+ * a create or a removal dropped that way is reported, not silently forgotten),
+ * and a `401` stops the flush so the next sign-in retries it. A failure nobody
+ * classified — a body that stopped mid-parse — is treated as retryable: the
+ * queue is the only copy.
+ *
+ * Deletes go last on purpose: a create and a delete of one id both queued on
+ * this device end absent, in that order, and the tombstone's capture time is
+ * what the server orders them by anyway (ADR-0040).
  */
 export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
   let sent = 0
+  let deleted = 0
+  const superseded: ReaderAnnotation[] = []
   const dropped: ReaderAnnotation[] = []
+  const refused: QueuedDeletion[] = []
 
   for (const annotation of readAnnotationQueue()) {
     let verdict: 'sent' | 'keep' | 'drop' = 'sent'
@@ -366,19 +446,54 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
       sent += 1
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        return { sent, unauthorized: true, dropped }
+        return { sent, deleted, unauthorized: true, dropped, refused, superseded }
+      }
+      if (failure instanceof ApiError && failure.status === 409) {
+        /* a tombstone newer than this create: the annotation was removed on
+         * another device while this one was offline. The queue entry is spent,
+         * and the caller says so without calling it a refusal. */
+        superseded.push(annotation)
+        forgetQueuedAnnotation(annotation.id)
+        continue
       }
       if (!(failure instanceof ApiError)) verdict = 'keep'
       else if (failure.status === 0 || failure.status >= 500) verdict = 'keep'
       else verdict = 'drop'
     }
 
-    if (verdict === 'keep') return { sent, unauthorized: false, dropped }
+    if (verdict === 'keep') {
+      return { sent, deleted, unauthorized: false, dropped, refused, superseded }
+    }
     if (verdict === 'drop') dropped.push(annotation)
     forgetQueuedAnnotation(annotation.id)
   }
 
-  return { sent, unauthorized: false, dropped }
+  for (const deletion of readDeleteQueue()) {
+    try {
+      await removeAnnotation(deletion.bookId, deletion.id, { deletedAt: deletion.deletedAt })
+      deleted += 1
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        return { sent, deleted, unauthorized: true, dropped, refused, superseded }
+      }
+      /* a failure nobody classified — a body that stopped mid-parse — or a
+       * server that is not answering: the removal keeps its place */
+      const retryable =
+        !(failure instanceof ApiError) || failure.status === 0 || failure.status >= 500
+      if (retryable) {
+        return { sent, deleted, unauthorized: false, dropped, refused, superseded }
+      }
+      /* `404` is the ordinary answer for a create that never landed, and a row
+       * that is already gone needs nothing: the intent holds either way. Any
+       * other 4xx is the library refusing the removal, and the queue was its
+       * only copy, so it is reported rather than silently forgotten. */
+      if (failure instanceof ApiError && failure.status !== 404) refused.push(deletion)
+    }
+
+    forgetQueuedAnnotationDelete(deletion.id)
+  }
+
+  return { sent, deleted, unauthorized: false, dropped, refused, superseded }
 }
 
 /* ---------------------------------------------------------- write queue -- */
@@ -427,8 +542,11 @@ export async function flushOfflineProgress(): Promise<{ sent: number; unauthoriz
     const id = Number(bookId)
 
     try {
-      const { progress: stored, applied } = await saveProgress(id, progress)
-      if (applied) rememberPosition(id, stored)
+      /* The stored row is the library's answer whether or not the capture won;
+       * a refused write still has to reach the snapshot, or this device keeps
+       * the position it lost and reopens there (ADR-0040). */
+      const { progress: stored } = await saveProgress(id, progress)
+      rememberPosition(id, stored)
       sent += 1
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
