@@ -16,6 +16,7 @@ import {
   uploadCover,
 } from '../lib/api'
 import { shelfBook } from '../lib/covers'
+import { renderPdfCover } from '../lib/pdfCover'
 import type { SnapshotBook } from '../lib/offlineStore'
 
 /** The API refuses a longer list; the control stops at it before the request. */
@@ -69,6 +70,8 @@ export function EditBookDialog({
   const [genresTouched, setGenresTouched] = useState(false)
   const [cover, setCover] = useState<CoverState>({ hasCover: false, version: 0, custom: false })
   const [coverPending, setCoverPending] = useState(false)
+  /** Rendering page one takes a moment of its own, before any request leaves. */
+  const [pagePending, setPagePending] = useState(false)
   /** The picked file, before the answer arrives: the preview must not lag behind. */
   const [preview, setPreview] = useState<string | null>(null)
   const coverInput = useRef<HTMLInputElement>(null)
@@ -82,6 +85,7 @@ export function EditBookDialog({
       setCover({ hasCover: false, version: 0, custom: false })
       setPreview(null)
       setCoverPending(false)
+      setPagePending(false)
       return
     }
     setTitle(book.title)
@@ -96,6 +100,7 @@ export function EditBookDialog({
     })
     setPreview(null)
     setCoverPending(false)
+    setPagePending(false)
     setError(null)
     setPending(false)
   }, [book])
@@ -157,6 +162,37 @@ export function EditBookDialog({
       setError(libraryErrorMessage(failure))
     } finally {
       setCoverPending(false)
+    }
+  }
+
+  /**
+   * A PDF's cover is page one, painted by the renderer the reader already ships
+   * (ADR-0045). It lands through `chooseCover`, so the picture is uploaded,
+   * previewed and announced exactly like one the owner picked by hand.
+   */
+  async function takeFirstPage() {
+    if (!book || coverPending || pagePending) return
+
+    setPagePending(true)
+    setError(null)
+
+    try {
+      const rendered = await renderPdfCover(book)
+
+      if (!rendered) {
+        setError('The first page has nothing to draw. Choose an image instead.')
+        return
+      }
+
+      await chooseCover(rendered)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        onUnauthorized()
+        return
+      }
+      setError(libraryErrorMessage(failure))
+    } finally {
+      setPagePending(false)
     }
   }
 
@@ -249,10 +285,23 @@ export function EditBookDialog({
                       Remove image
                     </Button>
                   )}
+                  {book.format === 'pdf' && (
+                    <Button
+                      variant="quiet"
+                      onClick={() => void takeFirstPage()}
+                      disabled={coverPending || pagePending}
+                      className="h-9 px-3"
+                    >
+                      {pagePending ? 'Rendering…' : 'Use page 1'}
+                    </Button>
+                  )}
                 </div>
                 <p className="text-meta leading-snug text-ink-muted">
-                  PNG, JPEG, WebP or GIF. The image is cropped to the jacket shape; removing it
-                  brings the file's own cover back.
+                  {book.format === 'pdf'
+                    ? 'A PDF has no picture in the file, so page one can stand in for it. '
+                    : ''}
+                  PNG, JPEG, WebP or GIF. The image is cropped to the jacket shape;
+                  removing it brings the file's own cover back.
                 </p>
               </div>
             </div>
