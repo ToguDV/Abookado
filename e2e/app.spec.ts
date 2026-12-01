@@ -485,8 +485,11 @@ async function storedAnnotations(page: Page, title: string) {
 
   const response = await page.request.get(`/api/books/${book.id}/annotations`)
   expect(response.ok()).toBe(true)
-  return ((await response.json()) as { annotations: Array<{ id: string; kind: string }> })
-    .annotations
+  return (
+    (await response.json()) as {
+      annotations: Array<{ id: string; kind: string; excerpt: string | null }>
+    }
+  ).annotations
 }
 
 /**
@@ -629,6 +632,161 @@ test('a saved book opens with the network off, and its position syncs back', asy
       return stored === null ? null : Math.round(stored * 100)
     })
     .toBe(shown)
+})
+
+const OFFLINE_NOTES_TITLE = 'Offline Notes'
+
+/**
+ * Gap 1's reading half (ADR-0043). An offline open listed only the creates the
+ * device was still waiting to send, so the drawer of a saved book showed nothing
+ * of what the owner had already highlighted in it — their own synced rows
+ * included. The list is kept beside the bytes while the library is reachable,
+ * and the copy has to be honest in both directions: a row removed offline must
+ * not come back on the next offline open, and a create made offline sits on top
+ * of the rows the copy brought, with the badge that says it is not in the
+ * library yet.
+ */
+test('a saved book opens offline with the annotations it already had', async ({
+  page,
+  context,
+}) => {
+  const title = `${OFFLINE_NOTES_TITLE} ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'offline-notes.epub', buildReadableEpub({ title }))
+
+  /* one highlight in the library, made online: the copy holds a row the queue
+     will not, so nothing below can be satisfied by the pending-create path */
+  await openReader(page, title)
+  await selectBookText(page)
+  await page
+    .getByRole('toolbar', { name: 'Add annotation' })
+    .getByRole('button', { name: 'moss highlight' })
+    .click()
+  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(1)
+  const [fromLibrary] = await storedAnnotations(page, title)
+  expect(fromLibrary.excerpt).toBeTruthy()
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  /* saving is the promise, and the list is read while the library answers */
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('On device')).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
+  /* the worker has to hold the shell before the network goes */
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true)
+
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+
+  /* nothing is waiting for the API: a row on screen can only be the copy */
+  expect(
+    await page.evaluate(() => localStorage.getItem('library-pending-annotations')),
+  ).toBeNull()
+
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const panel = page.getByRole('dialog', { name: 'Annotations' })
+  const syncedCard = panel.getByRole('article').filter({ hasText: fromLibrary.excerpt! })
+  await expect(syncedCard).toBeVisible()
+  /* in the library already: unreachable is not unsynced */
+  await expect(syncedCard.getByText('Not synced')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
+  /* a second highlight, offline and in another chapter: the two rows are told
+     apart by their text, and this one is the device's own for now */
+  await page.getByRole('button', { name: 'Table of contents' }).click()
+  await page.getByRole('button', { name: 'Chapter 3' }).click()
+  await expect.poll(() => readerText(page)).toContain('Chapter 3')
+  await selectBookText(page)
+  await page
+    .getByRole('toolbar', { name: 'Add annotation' })
+    .getByRole('button', { name: 'moss highlight' })
+    .click()
+  await expect(
+    page.getByText('Saved on this device. It will sync when the library is reachable.'),
+  ).toBeVisible()
+
+  const queued = (await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('library-pending-annotations') ?? '[]'),
+  )) as Array<{ id: string; excerpt: string | null }>
+  expect(queued).toHaveLength(1)
+  expect(queued[0].excerpt).not.toBe(fromLibrary.excerpt)
+
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  await expect(panel.getByRole('article')).toHaveCount(2)
+  await expect(
+    panel.getByRole('article').filter({ has: page.getByText('Not synced') }),
+  ).toHaveCount(1)
+
+  /* a removal with no network is the device's decision too: it leaves the set
+     on screen and the copy the next offline open reads */
+  await syncedCard.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect(
+    page.getByText('Removed on this device. It will sync when the library is reachable.'),
+  ).toBeVisible()
+  await expect(panel.getByRole('article')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Close panel' }).click()
+  await page.getByRole('button', { name: 'Close reader' }).click()
+
+  /* a cold boot with the network still gone: the removal holds, so the copy is
+     on the device and the queued tombstone is subtracted from it */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  await expect(panel.getByRole('article')).toHaveCount(1)
+  await expect(
+    panel.getByRole('article').filter({ hasText: queued[0].excerpt! }),
+  ).toHaveCount(1)
+  await expect(panel.getByText('Not synced')).toBeVisible()
+
+  /* the create lands and the removal becomes a tombstone: one live row, under
+     the id this device minted, and nothing the copy still claimed */
+  await context.setOffline(false)
+  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
+  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(1)
+  const [remaining] = await storedAnnotations(page, title)
+  expect(remaining.id).toBe(queued[0].id)
+  expect(remaining.excerpt).toBe(queued[0].excerpt)
+
+  /* and a removal the library recorded while online rewrites the copy too: the
+     next offline open must draw the drawer the library has, not the one it had */
+  const lastCard = panel.getByRole('article').filter({ hasText: queued[0].excerpt! })
+  await expect(lastCard.getByText('Not synced')).toHaveCount(0)
+  await lastCard.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect(panel.getByRole('article')).toHaveCount(0)
+  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(0)
+  await page.getByRole('button', { name: 'Close panel' }).click()
+  await page.getByRole('button', { name: 'Close reader' }).click()
+
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await waitForReader(page)
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  await expect(panel.getByRole('article')).toHaveCount(0)
+  await expect(panel.getByText('No annotations yet')).toBeVisible()
+
+  await context.setOffline(false)
 })
 
 const OFFLINE_PDF_TITLE = 'Offline PDF'

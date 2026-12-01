@@ -112,6 +112,12 @@ instead of the sign-in form, with the banner saying it is showing the saved copy
 captured offline queues in `localStorage` and flushes when the API answers again; the server's
 capture-time guard settles the order (ADR-0023), so the queue never has to merge anything (ADR-0031).
 
+A saved book also carries its **annotated set**: one record per book, in the same IndexedDB, beside
+the bytes. Saving reads the list, every list read replaces it and every write the library accepts
+updates it, so an offline open draws the highlights, notes and bookmarks the book already had — no
+*Not synced* badge, because they are in the library, it is the network that is missing — and the
+creates still waiting on top with the badge they earn (ADR-0043).
+
 The worker registers in a production build only (and in the smoke suite through
 `VITE_ENABLE_SW=1`), never in `npm run dev`: cache-first over Vite's module graph would serve
 yesterday's source. It needs HTTPS in production, which the reverse proxy already provides.
@@ -403,7 +409,7 @@ app/
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
   lib/useLibrary.ts       the catalogue page, appended on demand, patched locally after edits
   lib/offline.tsx         OfflineProvider / useOffline: save, remove, online state, write queue
-  lib/offlineStore.ts     IndexedDB bytes, localStorage snapshots, openBookFile, the worker
+  lib/offlineStore.ts     IndexedDB bytes and annotated set, localStorage snapshots, the worker
   lib/covers.ts           tone/motif derived from a book's identity, plus its real position
   lib/format.ts           bytes, dates
 server/

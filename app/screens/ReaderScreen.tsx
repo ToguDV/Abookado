@@ -42,6 +42,8 @@ import { formatBytes } from '../lib/format'
 import { mintId } from '../lib/ids'
 import { useOffline } from '../lib/offline'
 import {
+  forgetSnapshotAnnotation,
+  mergeAnnotationList,
   OfflineBookError,
   openBookFile,
   pendingAnnotationDeleteIds,
@@ -49,8 +51,11 @@ import {
   queueOfflineProgress,
   readOfflineDetail,
   readOfflineFile,
+  recallAnnotations,
   recallPosition,
+  rememberAnnotations,
   rememberPosition,
+  rememberSnapshotAnnotation,
 } from '../lib/offlineStore'
 import {
   createFoliateView,
@@ -459,7 +464,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
          * yet is prepended with the id it will keep. A queued id the server
          * already holds is a create whose answer was lost: the entry goes.
          * A removal still waiting is subtracted, so a reopen before the flush
-         * does not show a row this device already removed. */
+         * does not show a row this device already removed. With no network the
+         * list read last time — kept beside the saved bytes — stands in for the
+         * answer, which is what lets a drawer open offline over the highlights
+         * this book already has (ADR-0043). */
         const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
           const queued = pendingAnnotations(bookId)
           const removing = pendingAnnotationDeleteIds(bookId)
@@ -469,19 +477,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             for (const annotation of queued) {
               if (storedIds.has(annotation.id)) forgetAnnotation(annotation.id)
             }
-            const waiting = queued.filter(
-              (annotation) => !storedIds.has(annotation.id) && !removing.has(annotation.id),
-            )
-            const visible = stored.filter((annotation) => !removing.has(annotation.id))
-            /* newest first, whatever the two clocks say: the paint order and
-             * `newestAtCfi` both read the first match as the newest */
-            return [...waiting, ...visible].sort((left, right) => right.createdAt - left.createdAt)
+            /* the copy the next offline open of this book reads */
+            await rememberAnnotations(bookId, stored)
+            return mergeAnnotationList(stored, queued, removing)
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 401) throw failure
-            /* offline: the creates still waiting are all this device can list */
-            return queued
-              .filter((annotation) => !removing.has(annotation.id))
-              .sort((left, right) => right.createdAt - left.createdAt)
+            return mergeAnnotationList((await recallAnnotations(bookId)) ?? [], queued, removing)
           }
         }
 
@@ -886,6 +887,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
   }
 
+  /**
+   * The library does not have the row any more — it was removed here, refused
+   * for good, or removed on another device — so the copy this device keeps for
+   * its next offline open drops it as well. Hiding it on screen only would make
+   * the deletion last until the network came back (ADR-0043).
+   */
+  function dropAnnotation(annotation: ReaderAnnotation) {
+    hideAnnotation(annotation)
+    void forgetSnapshotAnnotation(bookId, annotation.id)
+  }
+
   /** Does a CFI still resolve to a position? `resolveNavigation` is not an
    * oracle: `resolveHref` answers `null` for a miss and `resolveCFI` answers
    * index -1 once the spine item is gone, so `undefined` alone is not enough.
@@ -1039,6 +1051,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       )
       annotationsRef.current = settled
       setAnnotations(settled)
+      /* in the library and in the copy this device reads offline (ADR-0043) */
+      void rememberSnapshotAnnotation(bookId, created)
 
       if (owner !== null && noteOwnerRef.current !== owner) return
       viewRef.current?.deselect()
@@ -1082,7 +1096,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       /* a delete recorded on another device is newer than this create: the
        * annotation is not this device's to keep any more (ADR-0040) */
       if (failure instanceof ApiError && failure.status === 409) {
-        hideAnnotation(draft)
+        dropAnnotation(draft)
         toast({
           message: 'This annotation was removed on another device.',
           tone: 'info',
@@ -1113,6 +1127,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       )
       annotationsRef.current = next
       setAnnotations(next)
+      void rememberSnapshotAnnotation(bookId, updated)
       if (noteOwnerRef.current !== owner) return
       setEditingNote(null)
       setNoteText('')
@@ -1144,11 +1159,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
     try {
       await deleteAnnotation(bookId, annotation.id, { deletedAt })
-      hideAnnotation(annotation)
+      dropAnnotation(annotation)
     } catch (failure) {
       /* no such row: a create whose answer was lost, or one deleted elsewhere */
       if (failure instanceof ApiError && failure.status === 404) {
-        hideAnnotation(annotation)
+        dropAnnotation(annotation)
         return
       }
       if (retryableAnnotationFailure(failure)) {
@@ -1165,7 +1180,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           })
           return
         }
-        hideAnnotation(annotation)
+        dropAnnotation(annotation)
         toast({
           message: 'Removed on this device. It will sync when the library is reachable.',
           tone: 'info',

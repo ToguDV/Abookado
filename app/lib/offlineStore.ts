@@ -9,7 +9,11 @@
  * - **Snapshots** (catalogue, session, last position) live in `localStorage`:
  *   small JSON, read synchronously on boot. The catalogue one is merged, not
  *   replaced, because the page on screen is one query of many this device may
- *   have seen (ADR-0039); the others are written whole.
+ *   have seen (ADR-0039); the others are written whole. The **annotated set**
+ *   of a saved book is a snapshot too, but it lives beside the bytes in
+ *   IndexedDB: an excerpt and a note are capped at 4000 characters each, so a
+ *   well-annotated book is kilobytes of rows that must not compete with the
+ *   catalogue copy for `localStorage`'s few megabytes (ADR-0043).
  * - **Writes made offline** queue in `localStorage` and go out, oldest capture
  *   first, when the API answers again. The server already refuses a capture
  *   older than the stored one (ADR-0023), so a flush cannot move a position
@@ -35,9 +39,10 @@ import {
 /* ------------------------------------------------------------- indexedb -- */
 
 const DB_NAME = 'library-offline'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const BYTES = 'bytes'
 const META = 'meta'
+const ANNOTATIONS = 'annotations'
 
 /** One saved book: the detail it had when it was saved, plus the bytes' shape. */
 export type OfflineBook = {
@@ -61,6 +66,10 @@ function openDatabase(): Promise<IDBDatabase> {
       const database = request.result
       if (!database.objectStoreNames.contains(BYTES)) database.createObjectStore(BYTES)
       if (!database.objectStoreNames.contains(META)) database.createObjectStore(META, { keyPath: 'id' })
+      /* v2: created on an existing device without touching the bytes beside it */
+      if (!database.objectStoreNames.contains(ANNOTATIONS)) {
+        database.createObjectStore(ANNOTATIONS, { keyPath: 'bookId' })
+      }
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('The offline store could not open.'))
@@ -135,9 +144,12 @@ export async function writeOfflineBook(book: OfflineBook, bytes: Blob): Promise<
 export async function deleteOfflineBook(id: number): Promise<void> {
   const database = await openDatabase()
   try {
-    const transaction = database.transaction([META, BYTES], 'readwrite')
+    const transaction = database.transaction([META, BYTES, ANNOTATIONS], 'readwrite')
     transaction.objectStore(META).delete(id)
     transaction.objectStore(BYTES).delete(id)
+    /* the annotated set is the book's, not the library's: it leaves with the
+     * bytes that were the only way to read it offline (ADR-0043) */
+    transaction.objectStore(ANNOTATIONS).delete(id)
     await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(transaction.error ?? new Error('The book could not be removed.'))
@@ -286,6 +298,128 @@ export function recallPosition(bookId: number): ReadingProgress | null {
   return (readJson<Positions>(POSITION_KEY) ?? {})[bookId] ?? null
 }
 
+/* ---------------------------------------------- annotated set (copy) -- */
+
+/**
+ * The annotation list as this device last read it. An offline open has no
+ * server to ask, and a list of only the creates still waiting showed the reader
+ * a drawer missing everything they had already highlighted on this very device
+ * (ADR-0043).
+ */
+type AnnotationSnapshot = {
+  bookId: number
+  /** When the list was last read from the library, in ms. */
+  savedAt: number
+  annotations: ReaderAnnotation[]
+}
+
+/**
+ * Read, change, write one book's copy. A copy belongs to a saved book and
+ * nothing else keeps it: a book that is not on this device cannot be opened
+ * offline, so it has no reader to show a list to.
+ *
+ * Every failure is silence. This is a cache of a list the library owns, so a
+ * full disk or a private window must cost an offline open some rows, never the
+ * reader itself.
+ */
+async function updateSnapshot(
+  bookId: number,
+  change: (snapshot: AnnotationSnapshot) => AnnotationSnapshot | undefined,
+): Promise<void> {
+  let database: IDBDatabase
+  try {
+    database = await openDatabase()
+  } catch {
+    return
+  }
+
+  try {
+    const transaction = database.transaction([META, ANNOTATIONS], 'readwrite')
+    const meta = await ask<MetaRow | undefined>(transaction.objectStore(META).get(bookId))
+    if (!meta) return
+
+    const stored = await ask<AnnotationSnapshot | undefined>(
+      transaction.objectStore(ANNOTATIONS).get(bookId),
+    )
+    const next = change(stored ?? { bookId, savedAt: 0, annotations: [] })
+    if (next) transaction.objectStore(ANNOTATIONS).put(next)
+
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error ?? new Error('The copy failed.'))
+      transaction.onabort = () => reject(transaction.error ?? new Error('The copy failed.'))
+    })
+  } catch {
+    /* the copy is not the library: losing a write to it costs rows offline */
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * Replace the copy with the list the library just answered with. The server's
+ * list is the truth for that book, so it is written whole rather than merged —
+ * what this device queued is not part of it and is merged at read time.
+ */
+export async function rememberAnnotations(
+  bookId: number,
+  annotations: ReaderAnnotation[],
+): Promise<void> {
+  await updateSnapshot(bookId, () => ({ bookId, savedAt: Date.now(), annotations }))
+}
+
+/**
+ * One row the library has stored, or changed, written into the copy where it
+ * sits. The copy is never created here: a first row would be a list of one that
+ * hides every annotation this book already had.
+ */
+export async function rememberSnapshotAnnotation(
+  bookId: number,
+  annotation: ReaderAnnotation,
+): Promise<void> {
+  await updateSnapshot(bookId, (snapshot) => ({
+    ...snapshot,
+    annotations: [
+      ...snapshot.annotations.filter((item) => item.id !== annotation.id),
+      annotation,
+    ],
+  }))
+}
+
+/**
+ * One row the library no longer has — removed here, removed on another device,
+ * or refused for good — taken out of the copy, so the next offline open does
+ * not bring back what this device already knows is gone.
+ */
+export async function forgetSnapshotAnnotation(bookId: number, id: string): Promise<void> {
+  await updateSnapshot(bookId, (snapshot) => {
+    const annotations = snapshot.annotations.filter((item) => item.id !== id)
+    if (annotations.length === snapshot.annotations.length) return undefined
+    return { ...snapshot, annotations }
+  })
+}
+
+/** The copy read at open time, or `null` when this device never read the list. */
+export async function recallAnnotations(bookId: number): Promise<ReaderAnnotation[] | null> {
+  let database: IDBDatabase
+  try {
+    database = await openDatabase()
+  } catch {
+    return null
+  }
+
+  try {
+    const snapshot = await ask<AnnotationSnapshot | undefined>(
+      database.transaction(ANNOTATIONS, 'readonly').objectStore(ANNOTATIONS).get(bookId),
+    )
+    return snapshot?.annotations ?? null
+  } catch {
+    return null
+  } finally {
+    database.close()
+  }
+}
+
 /* ------------------------------------------------- annotation queue -- */
 
 /** Exported so the provider can watch the same key change in another tab. */
@@ -330,6 +464,29 @@ export function pendingAnnotations(bookId?: number): ReaderAnnotation[] {
 /** The ids alone, which is all the drawer needs to mark a card as not synced. */
 export function queuedAnnotationIds(): Set<string> {
   return new Set(readAnnotationQueue().map((item) => item.id))
+}
+
+/**
+ * The list the drawer shows, from the three places a row can come from: what
+ * the library answered with (or the copy this device keeps when it cannot
+ * answer), the creates still waiting to be sent, and the removals this device
+ * has already decided (ADR-0037, ADR-0040, ADR-0043).
+ *
+ * Newest first, whatever the two clocks say: the paint order and `newestAtCfi`
+ * both read the first match as the newest.
+ */
+export function mergeAnnotationList(
+  stored: ReaderAnnotation[],
+  queued: ReaderAnnotation[],
+  removing: Set<string>,
+): ReaderAnnotation[] {
+  const storedIds = new Set(stored.map((annotation) => annotation.id))
+  const waiting = queued.filter(
+    (annotation) => !storedIds.has(annotation.id) && !removing.has(annotation.id),
+  )
+  const visible = stored.filter((annotation) => !removing.has(annotation.id))
+
+  return [...waiting, ...visible].sort((left, right) => right.createdAt - left.createdAt)
 }
 
 /* ------------------------------------------- annotation delete queue -- */
@@ -421,6 +578,10 @@ export type AnnotationFlush = {
  * Deletes go last on purpose: a create and a delete of one id both queued on
  * this device end absent, in that order, and the tombstone's capture time is
  * what the server orders them by anyway (ADR-0040).
+ *
+ * Every write the library accepted is mirrored into the copy this device keeps
+ * for its next offline open: otherwise a highlight made offline and synced here
+ * would be missing from it, and a removal would come back (ADR-0043).
  */
 export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
   let sent = 0
@@ -433,7 +594,7 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
     let verdict: 'sent' | 'keep' | 'drop' = 'sent'
 
     try {
-      await postAnnotation(annotation.bookId, {
+      const created = await postAnnotation(annotation.bookId, {
         id: annotation.id,
         kind: annotation.kind,
         cfi: annotation.cfi,
@@ -444,6 +605,7 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
         createdAt: annotation.createdAt,
       })
       sent += 1
+      await rememberSnapshotAnnotation(annotation.bookId, created)
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
         return { sent, deleted, unauthorized: true, dropped, refused, superseded }
@@ -454,6 +616,7 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
          * and the caller says so without calling it a refusal. */
         superseded.push(annotation)
         forgetQueuedAnnotation(annotation.id)
+        await forgetSnapshotAnnotation(annotation.bookId, annotation.id)
         continue
       }
       if (!(failure instanceof ApiError)) verdict = 'keep'
@@ -469,9 +632,14 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
   }
 
   for (const deletion of readDeleteQueue()) {
+    /* whether the library now holds the removal: it recorded it, or it never
+     * had the row and the intent holds either way */
+    let gone = false
+
     try {
       await removeAnnotation(deletion.bookId, deletion.id, { deletedAt: deletion.deletedAt })
       deleted += 1
+      gone = true
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
         return { sent, deleted, unauthorized: true, dropped, refused, superseded }
@@ -488,8 +656,10 @@ export async function flushOfflineAnnotations(): Promise<AnnotationFlush> {
        * other 4xx is the library refusing the removal, and the queue was its
        * only copy, so it is reported rather than silently forgotten. */
       if (failure instanceof ApiError && failure.status !== 404) refused.push(deletion)
+      else gone = true
     }
 
+    if (gone) await forgetSnapshotAnnotation(deletion.bookId, deletion.id)
     forgetQueuedAnnotationDelete(deletion.id)
   }
 

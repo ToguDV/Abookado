@@ -11,7 +11,7 @@ import {
 import type { BookDetail, BookSummary } from '../../shared/books.ts'
 import type { ReaderAnnotation } from '../../shared/reader.ts'
 import { useToast } from '../../src/components/ToastProvider'
-import { ApiError, downloadBookFile, getBook, libraryErrorMessage } from './api.ts'
+import { ApiError, downloadBookFile, getBook, libraryErrorMessage, listAnnotations } from './api.ts'
 import {
   ANNOTATION_DELETE_QUEUE_KEY,
   ANNOTATION_QUEUE_KEY,
@@ -24,6 +24,7 @@ import {
   queueOfflineAnnotation,
   queueOfflineAnnotationDelete,
   queuedAnnotationIds,
+  rememberAnnotations,
   type QueuedDeletion,
   updateCatalogueBook,
   warmPdfEngine,
@@ -290,6 +291,20 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
            copy is what a cold offline boot draws the shelf from (ADR-0031,
            ADR-0039) */
         updateCatalogueBook(detail)
+
+        /* Saving is a promise to read this book offline, and reading it includes
+         * the highlights it already has: read the list now, while the library
+         * is reachable, because an offline open has nobody to ask (ADR-0043).
+         * Best effort — a list that cannot be read must not fail the save. */
+        try {
+          await rememberAnnotations(book.id, await listAnnotations(book.id))
+        } catch (failure) {
+          if (failure instanceof ApiError && failure.status === 401) {
+            signOutRef.current()
+            return
+          }
+          /* the bytes are saved: an offline open lists what it last read */
+        }
         /* a PDF needs pdf.js itself on the device, and the first offline open
            is the one that cannot fetch it (ADR-0036) */
         if (book.format === 'pdf') warmPdfEngine()

@@ -235,9 +235,11 @@ Rules that are not optional:
   broken screen.
 - **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
   is downloaded only when the drawer says so (`app/lib/offline.tsx`). Bytes live in IndexedDB, the
-  catalogue/name/position snapshots in `localStorage`; a position, an annotation or a removal
-  captured without a network queues and flushes on `online`; the shelf filter `Offline` lists what
-  is on the device (ADR-0031, ADR-0037).
+  catalogue/name/position snapshots in `localStorage`; the annotated set of a saved book is kept
+  beside its bytes and written on every read and every accepted write, so an offline open draws the
+  drawer that book had (ADR-0043); a position, an annotation or a removal captured without a
+  network queues and flushes on `online`; the shelf filter `Offline` lists what is on the device
+  (ADR-0031, ADR-0037).
 - **Two devices on one book** — a position is one row per book, so the newest capture wins and a
   device whose write was refused adopts the stored row; an annotation set converges per id, and a
   delete is a tombstone carrying the moment it was captured, so a queued create replayed afterwards
@@ -309,14 +311,15 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is per book, and what an **offline open lists is only the creates still waiting in the
-   queue** — the annotation list itself is not snapshotted, so everything already on the server,
-   this device's own synced highlights included, is absent until the network is back. Two devices
-   on the same book no longer lose a side: they converge on one position and one annotation set
-   after both reconnect (ADR-0040), which is the moment convergence is defined at and why the
-   snapshot is not needed for it. A saved PDF opens offline on its first try: pdf.js and
-   the standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK
-   tables) are not, so a CID-font PDF caches that table on its first online open (ADR-0036).
+1. Offline is per book. A saved book carries the annotation list this device last read, so an
+   offline open draws the highlights, notes and bookmarks it already had — with no *Not synced*
+   badge, because they are in the library, the library is simply unreachable — plus the creates
+   still waiting to send, minus the removals it already decided (ADR-0043). The copy is as fresh as
+   the last read: a row another device deleted while this one was offline is shown until the
+   network returns. Two devices on the same book converge on one position and one annotation set
+   after both reconnect (ADR-0040). A saved PDF opens offline on its first try: pdf.js and the
+   standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK tables) are
+   not, so a CID-font PDF caches that table on its first online open (ADR-0036).
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
