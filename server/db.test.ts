@@ -104,6 +104,13 @@ test('the annotation rebuild gives every stored row a uuid and keeps its data', 
     .get()
   assert.ok(index, 'annot_book is rebuilt on the new table')
 
+  /* every row this migration chain wrote is live: `deleted_at` is the tombstone
+   * column ADR-0040 added, and NULL is "not deleted" */
+  const tombstones = db
+    .prepare('select count(*) as count from annot where deleted_at is not null')
+    .get() as { count: number }
+  assert.equal(tombstones.count, 0)
+
   db.prepare('delete from book where id = 1').run()
   const left = db.prepare('select count(*) as count from annot').get() as { count: number }
   assert.equal(left.count, 0, 'deleting the book still removes its annotations')
@@ -157,6 +164,76 @@ test('an existing session survives the sliding-renewal migration', () => {
     .prepare("select 1 from sqlite_master where type = 'index' and name = 'login_failure_reset'")
     .get()
   assert.ok(index, 'the prune walks an index, not the table')
+
+  db.close()
+})
+
+/**
+ * Version 6 is what shipped before the tombstones (ADR-0040): uuids and no
+ * `deleted_at`. A library that old has to open, keep its rows visible, and
+ * answer the list query through the partial index the migration adds.
+ */
+test('a version-6 library gains the tombstone column and keeps its rows live', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  const before = new Database(path)
+  for (const migration of MIGRATIONS.slice(0, 6)) before.exec(migration)
+  before.pragma('user_version = 6')
+
+  const now = Date.UTC(2026, 0, 2)
+  before
+    .prepare(
+      `insert into book (id, title, format, path, size, hash, original_name, added_at, updated_at)
+       values (1, 'Version Six', 'epub', '/books/six.epub', 10, 'hash-six', 'six.epub', ?, ?)`,
+    )
+    .run(now, now)
+
+  const id = '6f1c8f4e-6a1d-4c2b-9a3e-0d5b7c9e1a2b'
+  before
+    .prepare(
+      `insert into annot (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
+       values (?, 1, 'highlight', 'epubcfi(/6/4!/4/2)', 'A passage', null, 'moss', ?, ?)`,
+    )
+    .run(id, now, now)
+  before.close()
+
+  const db = openDatabase(path)
+  assert.equal(db.pragma('user_version', { simple: true }), MIGRATIONS.length)
+
+  const rows = db.prepare('select id, deleted_at from annot').all() as Array<{
+    id: string
+    deleted_at: number | null
+  }>
+  assert.deepEqual(rows, [{ id, deleted_at: null }], 'the column arrives empty and the row stays live')
+
+  /* the list query filters `deleted_at is null`, and the migration gives it an
+   * index that already holds only those rows */
+  const index = db
+    .prepare("select sql from sqlite_master where type = 'index' and name = 'annot_live'")
+    .get() as { sql: string } | undefined
+  assert.ok(index, 'annot_live is created')
+  assert.match(index.sql, /where deleted_at is null/)
+
+  /* the filter is what the old row survives: a stamped row disappears from it */
+  assert.equal(
+    (
+      db
+        .prepare('select count(*) as count from annot where book_id = ? and deleted_at is null')
+        .get(1) as { count: number }
+    ).count,
+    1,
+  )
+  db.prepare('update annot set deleted_at = ? where id = ?').run(now + 5_000, id)
+  assert.equal(
+    (
+      db
+        .prepare('select count(*) as count from annot where book_id = ? and deleted_at is null')
+        .get(1) as { count: number }
+    ).count,
+    0,
+  )
 
   db.close()
 })

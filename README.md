@@ -15,7 +15,7 @@ It is being built in two stages, and this repository reflects both:
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory and offline books live; cross-device sync next | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory, offline books and two-device convergence live | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -121,13 +121,21 @@ yesterday's source. It needs HTTPS in production, which the reverse proxy alread
 ```bash
 # with a session cookie in cookies.txt
 curl -b cookies.txt -F file=@book.epub http://localhost:8787/api/books
-curl -b cookies.txt http://localhost:8787/api/books
+curl -b cookies.txt http://localhost:8787/api/books                    # first page of 60
+curl -b cookies.txt 'http://localhost:8787/api/books?q=sebald&format=epub'
+curl -b cookies.txt 'http://localhost:8787/api/books?cursor=<nextCursor>'   # the next page
 curl -b cookies.txt http://localhost:8787/api/books/1/file -o book.epub
 curl -b cookies.txt -H 'Range: bytes=0-1023' http://localhost:8787/api/books/1/file
 curl -b cookies.txt -X PATCH -H 'content-type: application/json' \
   -d '{"title":"Fixed","authors":["A. Author"],"subjects":["Essays"]}' \
   http://localhost:8787/api/books/1
 ```
+
+`GET /api/books` is a page, not the library: `q` (folded, substring, over title, authors, subjects
+and genres), `format`, `genre`, `needsReview`, `sort` (`added` or `reading`), an opaque keyset
+`cursor` and `limit` (60 by default, at most 200: more is a `400`). The response carries
+`nextCursor`, `total`, `totalBytes` and the genres the library holds, so the shelf can say how big
+the library is without downloading it (ADR-0039).
 
 Uploads are streamed to `data/tmp/`, hashed, then stored as
 `data/books/<xx>/<sha256>.<ext>`; the client file name never becomes a path and identical bytes
@@ -392,11 +400,11 @@ app/
   components/             BookDrawer, EditBookDialog, UploadDialog
   lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
-  lib/useLibrary.ts       the catalogue list, patched locally after edits
+  lib/useLibrary.ts       the catalogue page, appended on demand, patched locally after edits
   lib/offline.tsx         OfflineProvider / useOffline: save, remove, online state, write queue
   lib/offlineStore.ts     IndexedDB bytes, localStorage snapshots, openBookFile, the worker
   lib/covers.ts           tone/motif derived from a book's identity, plus its real position
-  lib/format.ts           bytes, dates, diacritic-insensitive search
+  lib/format.ts           bytes, dates
 server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
   app.ts                  the Fastify instance (cookies, hooks, error shape)
@@ -408,9 +416,12 @@ server/
   test/fixtures.ts        real EPUB/PDF/AZW3 bytes built for the suite
   auth.test.ts            node:test suite over fastify.inject
   books.test.ts           catalogue suite: upload, dedup, edit, cover, delete
+  pages.test.ts           the paged shelf: cursor walk, search, filters, the measured cost
   create-user.test.ts     CLI prompts, short passwords, rotation and --reset
 shared/
   auth.ts                 wire types imported by app/ and server/
+  books.ts                catalogue wire types, the genre set, the finished fraction
+  search.ts               the one folding rule the client filter and the SQL search share
 e2e/
   env.ts                  the smoke suite's ports, credential and throwaway directory
   seed.ts                 wipes .tmp/smoke and writes the owner credential
