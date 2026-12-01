@@ -186,7 +186,7 @@ data/tmp/                        upload staging, same filesystem as books/
 | Format | Metadata source | Cover |
 | --- | --- | --- |
 | EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |
-| PDF | trailer `/Info` object, XMP fallback | none — generated on the client |
+| PDF | `/Info` object (literal, or inside a compressed object stream behind an xref stream), XMP fallback | none — generated on the client |
 | AZW3 | MOBI full name, EXTH 100 / 105 / 503 / 524 | none — generated on the client |
 
 Rules that are not optional:
@@ -329,8 +329,13 @@ this list by number.
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
-3. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
-   than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
+
+3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now
+   (`server/import/pdf.ts`, ADR-0042), but a dict behind an unusual filter chain or in an encrypted
+   file is still reported as missing, and a file over the 6 MB whole-file window is read from its
+   two ends only, so a compressed cross-reference is not walked at all. Both cases import, with the
+   file name as the title and `needsReview` set. Only EPUB covers are extracted from the file; PDF
+   and AZW3 covers are generated client-side.
 
 4. The library pages, and the rest is the price of the page: the count and the genre facet scan
    the library on every request, and search folds each row in JavaScript because no index answers

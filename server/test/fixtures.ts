@@ -3,7 +3,7 @@
  * follow the specs (ZIP central directory, PDF Info dict, PalmDB/MOBI/EXTH),
  * not against mocks of the parsers.
  */
-import { deflateRawSync } from 'node:zlib'
+import { deflateRawSync, deflateSync } from 'node:zlib'
 
 /* ---------------------------------------------------------------- ZIP ---- */
 
@@ -207,6 +207,154 @@ ${xmpObject}
 trailer << /Root 1 0 R /Size 6 ${info ? '/Info 4 0 R' : ''} >>
 %%EOF
 `, 'latin1')
+}
+
+/**
+ * A PDF 1.5 file whose cross-reference is a compressed stream and whose Info
+ * dictionary lives inside a compressed object stream, the shape Word and
+ * pdf.js write: there is no literal `N 0 obj` holding `/Title` for a text scan
+ * to find, only a `/Type /XRef` stream, an `/Type /ObjStm` and a `startxref`.
+ *
+ * The object stream packs three objects and the Info dict is the middle one, as
+ * in a real file: reading "the only object" or "the first object" picks the
+ * decoy outline entry that also carries a `/Title`, so the middle position is
+ * what makes the number lookup and the offset slice testable.
+ *
+ * Built in one pass over bytes: the cross-reference stream's own offset is the
+ * cursor at the moment it is written, and the rows can be encoded (with the PNG
+ * Up predictor real files use) before the stream that holds them exists.
+ */
+export function buildCompressedPdf(options: {
+  title?: string
+  author?: string
+  /** add an XMP packet claiming a different title, to pin the precedence */
+  xmpTitle?: string
+  /** comment bytes before the cross-reference stream, to push the file past 6 MB */
+  padBytes?: number
+} = {}): Buffer {
+  const {
+    title = 'Compressed Title',
+    author = 'Compressed Author',
+    xmpTitle,
+    padBytes = 0,
+  } = options
+  const escape = (value: string) =>
+    value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+
+  const chunks: string[] = []
+  const offsets = new Map<number, number>()
+  let cursor = 0
+
+  const write = (chunk: string) => {
+    chunks.push(chunk)
+    cursor += Buffer.byteLength(chunk, 'latin1')
+  }
+
+  const object = (id: number, body: string) => {
+    offsets.set(id, cursor)
+    write(`${id} 0 obj\n${body}\nendobj\n`)
+  }
+
+  const objectStream = 4
+  const infoObject = 6
+  const xrefId = 8
+  const metadataId = 9
+
+  write('%PDF-1.5\n')
+  object(1, `<< /Type /Catalog /Pages 2 0 R${xmpTitle ? ` /Metadata ${metadataId} 0 R` : ''} >>`)
+  object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+  object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>')
+
+  /*
+   * Objects 5, 6 and 7 live inside object stream 4. Object 5 is an outline entry
+   * that carries a `/Title` too, and the document info (6) is packed second: a
+   * lookup that takes the first object would report the decoy.
+   */
+  const packedObjects = [
+    { number: 5, body: '<< /Title (Chapter One, A Decoy) /Parent 1 0 R >>' },
+    {
+      number: infoObject,
+      body: `<< /Title (${escape(title)}) /Author (${escape(author)}) /Producer (fixture) >>`,
+    },
+    { number: 7, body: '<< /Type /Annot /Subtype /Link /Contents (a third packed object) >>' },
+  ]
+
+  const pairs: string[] = []
+  const bodies: string[] = []
+  let packedCursor = 0
+  for (const packedObject of packedObjects) {
+    pairs.push(`${packedObject.number} ${packedCursor}`)
+    bodies.push(packedObject.body)
+    packedCursor += packedObject.body.length + 1 /* the newline before the next object */
+  }
+
+  const header = `${pairs.join(' ')} `
+  const packed = deflateSync(Buffer.from(header + bodies.join('\n'), 'latin1'))
+  object(
+    objectStream,
+    `<< /Type /ObjStm /N ${packedObjects.length} /First ${header.length} /Filter /FlateDecode ` +
+      `/Length ${packed.length} >>\nstream\n${packed.toString('latin1')}\nendstream`,
+  )
+
+  if (xmpTitle) {
+    const packet =
+      `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>` +
+      '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF ' +
+      'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+      '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+      `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${escapeXml(xmpTitle)}</rdf:li></rdf:Alt></dc:title>` +
+      '</rdf:Description></rdf:RDF></x:xmpmeta>' +
+      '<?xpacket end="w"?>'
+
+    object(
+      metadataId,
+      `<< /Type /Metadata /Subtype /XML /Length ${Buffer.byteLength(packet, 'latin1')} >>` +
+        `\nstream\n${packet}\nendstream`,
+    )
+  }
+
+  /*
+   * Padding is a comment, so it is legal PDF and it moves the cross-reference
+   * stream past the importer's 6 MB whole-file window without changing the
+   * objects: the same bytes read whole carry a title, read from two windows
+   * they must not be read at all.
+   */
+  if (padBytes > 0) write(`%${'x'.repeat(padBytes)}\n`)
+
+  const size = xmpTitle ? metadataId + 1 : xrefId + 1
+  const xrefOffset = cursor
+
+  /* /W [1 2 1]: type, then an offset or an object-stream number, then a generation or index */
+  const rows = Array.from({ length: size }, (_, id): [number, number, number] => {
+    if (id === 0) return [0, 0, 255]
+    const packedOffset = packedObjects.findIndex((packedObject) => packedObject.number === id)
+    if (packedOffset >= 0) return [2, objectStream, packedOffset]
+    return [1, offsets.get(id) ?? xrefOffset, 0]
+  })
+
+  const columns = 4
+  const encoded = Buffer.alloc(size * (columns + 1))
+  let previous = Buffer.alloc(columns)
+  for (const [row, [type, second, third]] of rows.entries()) {
+    const values = Buffer.from([type, (second >> 8) & 0xff, second & 0xff, third])
+    encoded[row * (columns + 1)] = 2 /* PNG Up */
+    for (let index = 0; index < columns; index += 1) {
+      encoded[row * (columns + 1) + 1 + index] = (values[index] - previous[index]) & 0xff
+    }
+    previous = values
+  }
+
+  const table = deflateSync(encoded)
+  object(
+    xrefId,
+    `<< /Type /XRef /Size ${size} /W [1 2 1] /Index [0 ${size}] /Root 1 0 R /Info ${infoObject} 0 R ` +
+      `/Filter /FlateDecode /DecodeParms << /Columns ${columns} /Predictor 12 >> ` +
+      `/Length ${table.length} >>\nstream\n${table.toString('latin1')}\nendstream`,
+  )
+
+  write(`startxref\n${xrefOffset}\n%%EOF\n`)
+
+  return Buffer.from(chunks.join(''), 'latin1')
 }
 
 /* --------------------------------------------------------------- AZW3 ---- */

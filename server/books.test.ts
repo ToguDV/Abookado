@@ -9,7 +9,7 @@ import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
 import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
-import { buildAzw3, buildEpub, buildPdf, TINY_PNG } from './test/fixtures.ts'
+import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, TINY_PNG } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
@@ -198,6 +198,88 @@ test('reads a PDF Info dictionary, including UTF-16BE titles', async () => {
   )
   assert.equal(unicode.statusCode, 201)
   assert.equal((unicode.json() as UploadBookResponse).book.title, 'English Grammar in Use')
+  await app.close()
+})
+
+test('reads a PDF whose Info dictionary lives inside a compressed object stream', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(
+    app,
+    cookie,
+    'compressed.pdf',
+    buildCompressedPdf({ title: 'The Pragmatic Programmer', author: 'Andrew Hunt' }),
+  )
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'The Pragmatic Programmer')
+  assert.deepEqual(book.authors, ['Andrew Hunt'])
+  assert.equal(book.format, 'pdf')
+  assert.equal(book.needsReview, false)
+
+  /* the literal path is untouched: an uncompressable Info object still reads */
+  const plain = await upload(
+    app,
+    cookie,
+    'plain.pdf',
+    buildPdf({ title: 'Uncompressed Title', author: 'Grace Hopper' }),
+  )
+  const plainBook = (plain.json() as UploadBookResponse).book
+  assert.equal(plainBook.title, 'Uncompressed Title')
+  assert.deepEqual(plainBook.authors, ['Grace Hopper'])
+  assert.equal(plainBook.needsReview, false)
+  await app.close()
+})
+
+test('prefers the object-stream Info dict over an XMP packet that disagrees', async () => {
+  const { app, cookie } = setup()
+
+  const response = await upload(
+    app,
+    cookie,
+    'both.pdf',
+    buildCompressedPdf({
+      title: 'Edited In Acrobat',
+      author: 'A Human',
+      xmpTitle: 'Written At Creation',
+    }),
+  )
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'Edited In Acrobat')
+  assert.deepEqual(book.authors, ['A Human'])
+  assert.equal(book.needsReview, false)
+  await app.close()
+})
+
+test('falls back to the file name when a compressed xref is outside the whole-file window', async () => {
+  const { app, cookie } = setup({ maxUploadBytes: 20 * 1024 * 1024 })
+  const options = { title: 'The Pragmatic Programmer', author: 'Andrew Hunt' }
+
+  /* the same bytes read whole carry the title: the padding is what changes the answer */
+  const small = await upload(app, cookie, 'whole-window.pdf', buildCompressedPdf(options))
+  const smallBook = (small.json() as UploadBookResponse).book
+  assert.equal(smallBook.title, 'The Pragmatic Programmer')
+  assert.equal(smallBook.needsReview, false)
+
+  /*
+   * A 6 MB comment in front of the cross-reference stream keeps every offset in
+   * the file valid and makes the file too large for one read. The compressed
+   * path needs byte offsets, so it must not be attempted on the two windows:
+   * the answer is the file name, not whatever sits at a shifted offset.
+   */
+  const padded = buildCompressedPdf({ ...options, padBytes: 6 * 1024 * 1024 })
+  assert.ok(padded.length > 6 * 1024 * 1024)
+
+  const response = await upload(app, cookie, 'two-window.pdf', padded)
+  assert.equal(response.statusCode, 201)
+
+  const { book } = response.json() as UploadBookResponse
+  assert.equal(book.title, 'two-window')
+  assert.deepEqual(book.authors, [])
+  assert.equal(book.needsReview, true)
   await app.close()
 })
 

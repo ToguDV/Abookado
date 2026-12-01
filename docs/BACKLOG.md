@@ -11,26 +11,15 @@ when its **Done when** line is green, not when the code is written. Finished ite
 ticked — git keeps the history, and a backlog that grows a graveyard stops being read.
 
 | # | Item | Size | The one-line reason |
-| --- | --- | --- | --- |
-| 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
+| --- | --- | --- |
 
+Nothing. The four items that were here — the paged shelf, the sliding session, the two-device
+merge and the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and an
+empty list is a state worth being able to read.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
----
-
-## 1. PDF metadata inside object streams
-
-**Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
-file name, `needsReview` turns on (gap 3, `server/import/pdf.ts`). Annoying, never destructive.
-
-**Scope.** Decode `ObjStm` and re-run the `/Info` lookup, or read XMP first and treat `/Info` as the
-fallback. Keep the current behaviour as the fallback path: a file that still yields nothing must
-import, not throw.
-
-**Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
-the uncompressed fixture is unchanged.
 
 ---
 

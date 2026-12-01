@@ -139,7 +139,8 @@ the library is without downloading it (ADR-0039).
 
 Uploads are streamed to `data/tmp/`, hashed, then stored as
 `data/books/<xx>/<sha256>.<ext>`; the client file name never becomes a path and identical bytes
-are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info`, XMP fallback) and AZW3
+are deduplicated. Metadata is imported from EPUB (`dc:*`), PDF (`/Info` — literal or inside a
+compressed object stream — with XMP as the fallback) and AZW3
 (EXTH); when a file carries none, the title falls back to its name and the API marks it
 `needsReview`. EPUB covers are extracted to `data/covers/`; PDF and AZW3 covers stay generated from
 the palette. `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
