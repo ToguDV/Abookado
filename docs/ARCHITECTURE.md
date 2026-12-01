@@ -142,12 +142,15 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 
 - **Password:** scrypt (`N=2^15, r=8, p=1`, 32-byte key, 16-byte salt) in the format
   `scrypt$N$r$p$salt$key`. Created and rotated by `npm run auth:create`, never by the client.
-- **Sessions:** the cookie carries 32 random bytes; the database stores only the SHA-256. Fixed
-  seven-day TTL, no sliding renewal, so a protected request is one indexed read and no write.
-  Rotating the password deletes every session.
+- **Sessions:** the cookie carries 32 random bytes; the database stores only the SHA-256. The TTL
+  is seven days from the **last renewal**, and a session slides at most once a day
+  (`SESSION_RENEW_HOURS`), so an ordinary protected request is still one indexed read and no write;
+  the renewal re-sends the cookie with the new `max-age`. An idle session still expires. Rotating
+  the password deletes every session (ADR-0017, narrowed by ADR-0041).
 - **Cookie:** `HttpOnly`, `SameSite=Lax`, `Secure` when `COOKIE_SECURE`/production, `Path=/`.
-- **Login throttle:** in memory, 10 failures per IP per 15 minutes, `429` afterwards. It resets on
-  restart, which relaxes the limit rather than locking anyone out.
+- **Login throttle:** 10 failures per IP per 15 minutes, `429` afterwards, counted in the
+  `login_failure` table so ten failures survive a restart; expired rows are swept on the next
+  attempt and the table is capped, so a distributed burst cannot grow it without bound.
 - **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
@@ -159,7 +162,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | Route | Does |
 | --- | --- |
 | `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
-| `GET /api/books` | summaries, newest first, with authors, subjects and genres |
+| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60 by default, at most 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and cover, then prunes shared rows |
@@ -205,11 +208,14 @@ Rules that are not optional:
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth.
 
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
-  real fraction and the file's own cover), then every book on the same `Shelf` with `rows`: jackets
-  packed into as many rows as the width holds, one plank per row, each book's position where it has
-  one. Search (title/authors/subjects/genres), format, genre and `needsReview` filters, import
-  dialog, detail drawer, edit dialog, delete confirmation. One request: `BookSummary` carries
-  `progress` / `lastReadAt` (ADR-0026).
+  real fraction and the file's own cover), then every loaded book on the same `Shelf` with `rows`:
+  jackets packed into as many rows as the width holds, one plank per row, each book's position
+  where it has one. The server answers one page of 60; `Load more` appends the next one and the
+  header counts the filtered total, not the page. Search (title/authors/subjects/genres), format,
+  genre and `needsReview` are query parameters, so a chip narrows the library rather than the
+  loaded page; `Offline` stays client-side because the saved set is a device fact. The rail is a
+  second, tiny query sorted by the progress clock. `BookSummary` carries `progress` /
+  `lastReadAt` (ADR-0026, ADR-0039).
 - **Covers** — `CoverArt` from a derived tone/motif, with the extracted EPUB cover on top
   (`BookCover`'s `coverSrc`); the generated jacket is the fallback, never an empty box
   (ADR-0019, narrowed by ADR-0026).
@@ -229,34 +235,47 @@ Rules that are not optional:
   broken screen.
 - **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
   is downloaded only when the drawer says so (`app/lib/offline.tsx`). Bytes live in IndexedDB, the
-  catalogue/name/position snapshots in `localStorage`; a position or an annotation captured
-  without a network queues and flushes on `online`; the shelf filter `Offline` lists what is on
-  the device (ADR-0031, ADR-0037).
-
-Not implemented yet, on purpose: sync conflicts between two offline readers.
+  catalogue/name/position snapshots in `localStorage`; a position, an annotation or a removal
+  captured without a network queues and flushes on `online`; the shelf filter `Offline` lists what
+  is on the device (ADR-0031, ADR-0037).
+- **Two devices on one book** — a position is one row per book, so the newest capture wins and a
+  device whose write was refused adopts the stored row; an annotation set converges per id, and a
+  delete is a tombstone carrying the moment it was captured, so a queued create replayed afterwards
+  cannot resurrect what the other device removed. Neither difference reaches the client as a
+  conflict prompt: the server orders the writes and the next list read is the merge (ADR-0040).
 
 ## Data model
 
-Shipped: `user`, `session`, `person`, `book`, `book_author`, `tag`, `book_tag`, `progress`,
-`annot`.
+Shipped: `user`, `session`, `login_failure`, `person`, `book`, `book_author`, `tag`, `book_tag`,
+`progress`, `annot`.
 
 ```
-user         id (always 1), username, password_hash, created_at, updated_at
-session      token_hash (pk), user_id, created_at, expires_at, user_agent
-person       id, name (unique, nocase), sort_name, created_at
-book         id, title, format, path, size, hash, original_name, language,
-             cover_path, cover_mime, title_source, added_at, updated_at
-book_author  book_id, person_id, position
-tag          id, name, kind (genre|subject)
-book_tag     book_id, tag_id
-progress     book_id (pk), cfi, fraction, section, updated_at, captured_at
-annot        id (uuid: the client mints it, the server mints one for an older shell),
-             book_id, kind, cfi, excerpt, note, color,
-             created_at (client clock, clamped to +24 h), updated_at (server clock)
+
+user          id (always 1), username, password_hash, created_at, updated_at
+session       token_hash (pk), user_id, created_at, expires_at, renewed_at, user_agent
+login_failure key (pk: the client address), count, reset_at
+person        id, name (unique, nocase), sort_name, created_at
+book          id, title, format, path, size, hash, original_name, language,
+              cover_path, cover_mime, title_source, added_at, updated_at
+book_author   book_id, person_id, position
+tag           id, name, kind (genre|subject)
+book_tag      book_id, tag_id
+progress      book_id (pk), cfi, fraction, section, updated_at, captured_at
+annot         id (uuid: the client mints it, the server mints one for an older shell),
+              book_id, kind, cfi, excerpt, note, color,
+              created_at (client clock, clamped to +24 h), updated_at (server clock),
+              deleted_at (client clock of the delete, clamped; NULL while the row is live)
+
 ```
+
+A row with `deleted_at` set is a tombstone: it is not listed, not editable and not an annotation,
+it is the record that the id is gone, which is what refuses a queued create replayed after the
+delete — `annot_live` indexes only the live ones (ADR-0040).
 
 `progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
-ADR-0022). Rationale and rejected alternatives in `docs/DECISIONS.md`.
+ADR-0022). `renewed_at` is the sliding session's renewal budget, NULL until the first renewal, and
+`login_failure` is the throttle that outlives a restart (ADR-0041). Rationale and rejected
+alternatives in `docs/DECISIONS.md`.
 
 ## Metadata
 
@@ -290,12 +309,12 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is per book and one-directional: positions and creates queue, but an **offline open
-   lists only the creates still waiting in the queue** — the annotation list itself is not
-   snapshotted, so everything already on the server, this device's own synced highlights
-   included, is absent until the network is back. Two devices reading the same book offline still
-   lose one side: the capture-time guard resolves only single-reader order (ADR-0012, ADR-0023,
-   ADR-0037). A saved PDF opens offline on its first try: pdf.js and
+1. Offline is per book, and what an **offline open lists is only the creates still waiting in the
+   queue** — the annotation list itself is not snapshotted, so everything already on the server,
+   this device's own synced highlights included, is absent until the network is back. Two devices
+   on the same book no longer lose a side: they converge on one position and one annotation set
+   after both reconnect (ADR-0040), which is the moment convergence is defined at and why the
+   snapshot is not needed for it. A saved PDF opens offline on its first try: pdf.js and
    the standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK
    tables) are not, so a CID-font PDF caches that table on its first online open (ADR-0036).
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
@@ -310,13 +329,18 @@ this list by number.
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
-3. The login throttle is per process and in memory, and sessions do not slide: a device left open
-   for more than seven days signs in again.
-4. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now
+3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now
    (`server/import/pdf.ts`, ADR-0042), but a dict behind an unusual filter chain or in an encrypted
    file is still reported as missing, and a file over the 6 MB whole-file window is read from its
    two ends only, so a compressed cross-reference is not walked at all. Both cases import, with the
    file name as the title and `needsReview` set. Only EPUB covers are extracted from the file; PDF
    and AZW3 covers are generated client-side.
-5. The library screen filters client-side over one list request; pagination is unbuilt and would
-   be the first thing to change for a much larger library.
+4. The library pages, and the rest is the price of the page: the count and the genre facet scan
+   the library on every request, and search folds each row in JavaScript because no index answers
+   a substring. At 3000 books that is ~3 ms for a warm page and ~60 ms for a search on one core
+   (measured in `server/pages.test.ts`, ADR-0039); a stored folded column is the next lever. The
+   `localStorage` catalogue snapshot keeps the newest 1000 of every book this device has seen,
+   merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
+   than the library; paging past the bound drops a book from the copy (a book is written into it
+   when it is saved for offline reading, so the Offline chip finds what the device holds).
+

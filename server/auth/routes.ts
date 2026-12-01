@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import type { LoginRequest, LoginResponse } from '../../shared/auth.ts'
 import type { Config } from '../config.ts'
 import type { Db } from '../db.ts'
+import { sessionCookieOptions } from './cookie.ts'
 import { requireSession } from './guard.ts'
 import { authenticate } from './service.ts'
 import { deleteSession } from './session-store.ts'
@@ -21,22 +22,16 @@ const loginSchema = {
 
 export function registerAuthRoutes(
   app: FastifyInstance,
-  { db, config }: { db: Db; config: Config },
+  { db, config, now = Date.now }: { db: Db; config: Config; now?: () => number },
 ) {
-  const guard = requireSession(db, config)
-  const throttle = new LoginThrottle({
+  const guard = requireSession(db, config, now)
+  const throttle = new LoginThrottle(db, {
     limit: config.loginMaxFailures,
     windowMs: config.loginWindowMs,
+    now,
   })
-  const ttlSeconds = Math.floor(config.sessionTtlMs / 1000)
 
-  const cookieOptions = {
-    path: '/',
-    httpOnly: true,
-    sameSite: 'lax' as const,
-    secure: config.cookieSecure,
-    maxAge: ttlSeconds,
-  }
+  const cookieOptions = sessionCookieOptions(config)
 
   app.post<{ Body: LoginRequest }>(
     '/api/auth/login',
@@ -54,6 +49,7 @@ export function registerAuthRoutes(
 
       const result = authenticate(db, request.body.username, request.body.password, {
         ttlMs: config.sessionTtlMs,
+        now: now(),
         userAgent: request.headers['user-agent'] ?? null,
       })
 
@@ -74,12 +70,7 @@ export function registerAuthRoutes(
     const token = request.cookies[config.cookieName]
     if (token) deleteSession(db, token)
 
-    reply.clearCookie(config.cookieName, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: config.cookieSecure,
-    })
+    reply.clearCookie(config.cookieName, cookieOptions)
 
     return reply.code(204).send()
   })

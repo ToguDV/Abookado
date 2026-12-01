@@ -11,55 +11,14 @@ when its **Done when** line is green, not when the code is written. Finished ite
 ticked — git keeps the history, and a backlog that grows a graveyard stops being read.
 
 | # | Item | Size | The one-line reason |
-| --- | --- | --- | --- |
-| 1 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
-| 2 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-| 3 | Two devices offline on the same book | large | needs a design, not a patch |
+| --- | --- | --- |
+
+Nothing. The four items that were here — the paged shelf, the sliding session, the two-device
+merge and the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and an
+empty list is a state worth being able to read.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
-
----
-
-## 1. The library pages, instead of one list
-
-**Why later.** One request and client-side filtering is correct at today's ten books and wrong at
-two thousand (gap 5). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
-is that decision, and it needs a number to justify it, not a hunch.
-
-**Scope.** `GET /api/books` takes `q`, `format` and a cursor; the shelf renders a page and appends.
-The `Shelf` component keeps working on whatever list it is handed, so the change stays in the app
-and the route. Do not build infinite scroll for its own sake — a "load more" that a keyboard can
-reach is enough.
-
-**Done when** the first request for a large library returns a bounded page, search hits the server,
-and the shelf shows the same result set the client filter used to.
-
-## 2. Sessions that slide, a throttle that survives a restart
-
-**Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
-(gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
-locking anyone out — the safer failure, on purpose (ADR-0017).
-
-**Scope.** Sliding TTL with a write budget (renew at most once a day, so a read stays a read), and a
-`throttle` row or table so ten failures per IP survive a restart. Do not add a sliding renewal that
-writes on every request: the design goal was one indexed read per protected request.
-
-**Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
-mid-throttle keeps answering `429` with `Retry-After`.
-
-## 3. Two devices offline on the same book
-
-**Why last.** It is the one item that cannot be patched into the current model. The capture-time
-guard orders one reader's writes (ADR-0023); two readers offline both hold a plausible capture time
-and one side loses. That is a merge policy, and a merge policy is a decision before it is code.
-
-**Scope.** Write the ADR first: last-capture-wins is defensible for a position (it is a scalar) and
-not for a highlight set (it is a set, and losing one silently is worse than asking). Likely shape:
-positions keep the current rule, annotations converge by id with tombstones instead of deletes.
-
-**Done when** an ADR records the policy with its rejected alternatives, and two browsers offline on
-the same book converge on one position and one annotation set after both reconnect.
 
 ---
 

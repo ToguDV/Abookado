@@ -321,7 +321,8 @@ linear history, no force pushes, no deletions, and the `build` / `docs` checks r
 
 ## ADR-0017 — Authentication ships as Fastify + SQLite sessions
 
-**Status** Accepted · 2026-11-29 · the two-root arrangement is superseded by ADR-0027
+**Status** Accepted · 2026-11-29 · the two-root arrangement is superseded by ADR-0027, the
+session TTL and the login throttle are narrowed by ADR-0041
 
 **Context.** ADR-0011 fixed the model — one credential, session in an `httpOnly` cookie, no
 registration — and ADR-0013 fixed Node/TS + SQLite. Neither said what verifies the credential,
@@ -417,7 +418,7 @@ outnumber the Info dictionary 167 to 1.
 
 ## ADR-0019 — The app composes the sheet, with the real jacket on top
 
-**Status** Accepted · 2026-11-29
+**Status** Accepted · 2026-11-29 · its client-side filtering is replaced by ADR-0039
 
 **Context.** The catalogue API existed and `app/` was still a signed-in placeholder. The screen
 had to show imported books, accept drops, edit metadata and delete, without growing a second
@@ -1590,6 +1591,388 @@ the reader may want to see.
 
 ---
 
+## ADR-0039 — The shelf is a page, and the cursor is the last book it showed
+
+**Status** Accepted · 2026-12-08 · closes the backlog's *The library pages, instead of one list*
+
+**Context.** `GET /api/books` answered with every book, and `LibraryScreen` filtered that list in
+memory. ADR-0019 shipped it deliberately and called server-side pagination "a later, measurable
+decision"; this is the measurement.
+
+At ten books the shape is free. At three thousand it is not. The old response is 683 KiB of JSON
+for 3000 summaries, each carrying every author and tag; the browser parses it, holds it, and
+re-runs a diacritic-insensitive scan over every book on every keystroke. On the 2 GB / 1 core VPS
+that is the whole request budget for one shelf.
+
+**Decision.**
+
+- **The collection route is a page.** `GET /api/books` takes `q`, `format`, `genre`,
+  `needsReview`, `sort`, `cursor` and `limit`; it answers `{ books, nextCursor, total,
+  totalBytes, genres }` (`shared/books.ts`). `limit` defaults to 60 and the schema refuses more
+  than 200 with a `400`, so the largest page the API advertises is the largest it answers (the
+  repository clamps again as a second line, never silently as the only one). `needsReview` is a
+  real boolean: `true` is *the books that need review*, `false` is *the books that do not* — a
+  query parameter that means "no filter" half the time is a trap for the client that sends it.
+- **The cursor is a keyset over `(added_at desc, id desc)`.** It is opaque base64url of
+  `addedAt:id`, minted by the server and refused with `400` when it does not decode. The next page
+  is `added_at < c.addedAt or (added_at = c.addedAt and id < c.id)`, which a composite index
+  answers in place. Migration 7 adds that index, drops the single-column `book_added_at` its
+  leftmost prefix replaces, and indexes the rail's `progress(updated_at)`.
+- **One folding rule, two runtimes.** `shared/search.ts` is `foldForSearch` (NFD, diacritics
+  dropped, lowercased, trimmed). The client filter uses it and `openDatabase` registers it as the
+  SQL function `fold`, so the shelf a snapshot filters and the shelf a query answers agree, and
+  `Sebald`/`SÉBALD`/`sebald` are one needle. `%` and `_` are escaped through `like … escape '\'`.
+- **The `q` needle covers the fields the box promised.** Title, author names, subjects and genres
+  (with `-` read as a space, so *science fiction* finds the genre). It is the same field set the
+  client filter used, so moving it to the server did not quietly narrow the search.
+- **The chips that select a set are the query.** Format, genre and `needsReview` cannot be answered
+  over a page: filter page one and page two becomes unreachable. `offline` stays client-side,
+  because "saved on this device" is not a server fact and sending the saved ids would make the URL
+  grow with the device's state. A live page is the answer and is shown as it arrived: the client's
+  copy of the predicates is for the two sets no request answered, the snapshot a cold boot shows
+  and the books saved on this device, so it can never be stricter than the query that produced the
+  page (a server hit the shelf dropped is the header contradicting the shelf).
+- **The Offline shelf is the device's set, not a page of it.** The provider holds the detail each
+  saved book was stored with, so the chip draws those books directly: a saved book older than page
+  one is readable with the network off, and `Load more` (which a snapshot cannot offer) is not
+  part of that shelf. The sentence above it counts the device's books, not the server's.
+- **The reading rail is its own query.** `sort=reading` orders by the progress clock, unfinished
+  only (`FINISHED_FRACTION`), and never pages: the rail is six books, and an old book read
+  yesterday is not necessarily on the newest page. It also skips the count/sum and the distinct
+  genre facet: the rail reads `books` and nothing else, and those two full-library scans would run
+  twice on every shelf load for a plank of six. Its `total` is the plank's own length and its
+  `genres` is empty.
+- **The genre chip row is a facet, not the page's genres.** The response carries every genre the
+  library holds, in `GENRES` order, so a chip does not appear only after loading page three.
+- **The shelf appends on request.** A `Load more` button, keyboard reachable by construction, not
+  an infinite scroll. The header counts the filtered total (`60 of 2,431 books`), not the page.
+  Requests are guarded by a sequence id, so a slow answer for an abandoned search cannot overwrite
+  a newer shelf; the search box is debounced 250 ms because a keystroke is not a query.
+- **The snapshot is every page this device has seen, merged by book id.** `localStorage` keeps the
+  union of the pages that were answered, newest first and bounded at 1000 books; a search or a chip
+  adds its hits to it and never replaces it with its own page, because the page on screen is one
+  query and the copy is the device's. An edit rewrites the one book where it sits, and a book saved
+  for offline reading is written into the copy as it is saved, so the Offline chip can always find
+  what the device holds. The count and the facets are recomputed on the device. A delete or an edit
+  also trims the facet of a genre whose last carrier on the shelf it removed, because the next load
+  is not guaranteed: a chip that outlives its books opens an empty shelf. The next load answers
+  with the library's own facet again, unloaded pages included. A cold offline boot shows a shelf,
+  not the whole library; the banner already says it is the saved copy (ADR-0031).
+
+**Rejected.**
+
+- **`LIMIT/OFFSET`.** The cost grows with the offset, and the order is `added_at desc`: importing a
+  book at the top shifts every page by one, so a reader paging through the library sees a duplicate
+  and misses a book. The keyset is anchored to the last row the client already holds.
+- **Client filtering over the loaded pages.** It is the current shape with extra steps: the set is
+  only correct while every page is loaded, which is the thing being removed.
+- **Infinite scroll.** It hides the boundary, gives the keyboard nothing to press, and cannot say
+  how much of the library is on screen. The button states it: `Showing 60 of 2,431`.
+- **A server-side Offline filter.** The saved set lives in IndexedDB per device; the server would
+  have to receive it on every request, which is device state in a URL.
+- **FTS5 for the search.** A second schema, a tokenizer and a tokenised match semantics that is not
+  the substring rule the client had. `like` over `fold` is the same rule, and the cost is measured
+  below. It is the lever to pull when the measurement says so.
+- **A folded `title`/`name` column maintained at write time.** Correct and indexable, but it adds a
+  migration, four write paths to keep honest, and `%needle%` still cannot use an index. The page
+  cursor is the part that needed the index; the search is a scan either way.
+- **A window-function `count(*) over ()` in the page query.** One statement, but SQLite computes the
+  whole window (and sorts it) to answer; the separate `count`/`sum` is the same scan without the
+  sort, and the facet is one small `distinct` over tags.
+
+**Measured.** `server/pages.test.ts` seeds 3000 books through `insertBook` and times the route with
+`app.inject` on Node 24, on the VPS-class box this repository is developed on. The numbers are a
+representative run; wall-clock varies by ±30% between runs on one core, which is why the assertion
+is on payload, not on a stopwatch:
+
+| Request | Books | Payload | Time |
+| --- | --- | --- | --- |
+| First page (`limit=60`) | 60 | 13.8 KiB | 27–35 ms |
+| Second page (cursor) | 60 | 13.8 KiB | ~3 ms |
+| Search (`q=measured book 1599`) | 1 hit | 0.3 KiB | ~60 ms |
+| What this replaced (every row, authors and tags) | 3000 | 683.3 KiB | 30–48 ms |
+
+The page is 49× smaller than the response it replaces, which is the number that matters: the
+client used to parse 683 KiB and hold 3000 summaries to paint 60 covers. The first request also
+pays its one-time warm-up; a warm page is ~3 ms. The count and the facet scan the library
+on every request, and a search folds every row in JavaScript (no index helps a substring), so a
+search is the one request that still costs tens of milliseconds at this size.
+
+**Consequences.**
+
+- The page cursor is settled: the index makes page *n* cost what page one costs, and an import at
+  the top no longer shifts a page under a reader.
+- Search is the slow request and the ADR names its ceiling: ~60 ms at 3000 books on one core. At six
+  figures the next step is a stored folded column (or FTS5), not a different cursor.
+- A cold offline boot shows the pages this device has seen, not the whole catalogue: a search adds
+  its hits to the copy rather than replacing it, so the shelf survives a query. The banner says the
+  catalogue is the saved copy, and `Load more` extends it when the network returns. Past 1000 books
+  the copy keeps the newest, which is why a book saved for offline reading is written into it as it
+  is saved.
+- `server/pages.test.ts` walks 130 books through the cursor and asserts every book exactly once in
+  `(added_at, id)` order; `e2e/app.spec.ts` seeds a shelf past one page, proves the first request
+  is 60, searches for a book that was never loaded, presses `Load more` with the keyboard, and
+  proves the search left the stored catalogue larger than it found it. It also proves the rest of
+  the review's edge cases: a hyphenated subject found by two words, the chip of a genre whose last
+  book was deleted, a renamed book's rail card, and a saved book older than the loaded page opening
+  with the network off. The seeder is idempotent and the expected total comes from the route's own
+  count query, so a CI retry of the serial group reads the same library instead of 140 fillers.
+
+---
+
+## ADR-0040 — Two offline readers converge by id, and a delete leaves a tombstone
+
+**Status** Accepted · 2026-12-08 · closes the backlog's *Two devices offline on the same book*,
+narrows gap 1 · supersedes ADR-0037's rejected *Tombstones and a merge policy for two devices —
+still open (backlog item 4)*: the item is decided here
+
+**Context.** ADR-0023 ordered positions by the client's capture time and ADR-0037 gave an
+annotation an id the creating device mints, so a write can queue and a flush can replay. Both are
+single-reader fixes: there is one writer, the guard only orders that writer's own replays, and a
+delete removes the row. Two devices on the same saved book break that in three places.
+
+1. **A position.** Both devices queue a position, both capture times are plausible — each is the
+   device's own clock — and the guard picks one. But the loser never learns it lost:
+   `flushOfflineProgress` records the stored row only when the write was `applied`, so the device
+   whose capture was refused keeps *its* position in `library-positions` and reopens there.
+2. **A create whose answer was lost, later deleted.** The queue entry survives the write it did
+   not see succeed (ADR-0037), the other device deletes the annotation, and the replay inserts it
+   again: `insert … on conflict(id) do nothing` has nothing to conflict with once the row is gone.
+3. **A delete with no network.** The `DELETE` fails with a network error, the reader is told
+   "could not be removed", and the one act that costs nothing locally is the one that is lost.
+
+A position is a scalar with one row: last capture wins, and the fix is the loser accepting the
+winner. An annotation set is a set: losing one silently is worse than asking, so an id converges on
+its own and a delete has to leave a record instead of erasing the only one.
+
+**Decision.**
+
+- **Positions keep the ADR-0023 rule, unchanged.** One row per book, forward-only on
+  `captured_at`, a refused write answers `200` with the stored row and `applied: false`. There is
+  no vector clock and no merge: convergence is one line of client repair — a refused flush records
+  the **stored** position in the device snapshot, so the device that lost adopts the winner instead
+  of keeping a position the library does not hold. Two captures that are equal still refuse the
+  second, so the stored row stands.
+- **An annotation converges per id, on the same capture time, and a delete is a tombstone.**
+  Migration 7 adds `annot.deleted_at` (nullable). A live annotation is `deleted_at is null`; a
+  delete keeps the row and stamps the column with the client's capture of the delete. The list and
+  every other read filter tombstones out, and a partial index (`annot_live`, same columns as
+  `annot_book`, `where deleted_at is null`) keeps the list query the same shape it was.
+- **A delete always beats the row it tombstoned; only a strictly newer create revives the id.**
+  The two writes are not symmetric, and the asymmetry is the rule. `DELETE` on a live row
+  tombstones it unconditionally: it never compares `deletedAt` against `created_at`, because the
+  repository floors the stamp at `created_at + 1` (next bullet), so a tombstone always postdates
+  the row it hides — a delete captured 30 s before the create still wins, and that is deliberate:
+  the device that says "remove this" is the device holding the row. From then on the id stays
+  deleted, and the only write that undoes it is a create whose `createdAt` is **strictly newer**
+  than `deleted_at`; that revival answers `201`, like a create, because the row was written and
+  not re-sent. A create captured at or before the tombstone answers `409 deleted`, and a create
+  with no capture time cannot revive one at all: it was stamped with the server's clock, so it has
+  nothing to prove it is newer, and the only client that replays an id is the queue, which always
+  carries the capture. `POST` inserts a new row or replays a live one as a `200` with the stored
+  row (ADR-0037, unchanged); `DELETE` on a tombstone answers `204` and moves `deleted_at` forward
+  only, so a replay cannot weaken a veto. `PATCH` and `getAnnotation` see live rows only: a stale
+  note patch can neither edit nor revive a deleted annotation.
+- **The delete's capture travels as a query parameter.** `DELETE /api/books/:id/annotations/:id?deletedAt=<ms>`,
+  clamped by the same 24 h skew as a position and a create. It is a parameter of the request, not a
+  document, so it does not get a body on a method that has no use for one.
+- **A delete stamps `max(Date.now(), createdAt + 1)`, and the repository enforces the floor.** A
+  device whose clock stepped back between making a highlight and deleting it must still have its
+  delete beat the create it is undoing; this is the strictly-increasing rule ADR-0023 already uses,
+  applied to the pair the delete resolves. The client stamps it, but the ordering is not the
+  client's to keep: a row may be dated ahead of the server clock (a create up to the 24 h skew), and
+  `?deletedAt=` lets any capture in, so `deleteAnnotation` floors the stamp at the stored
+  `created_at + 1`. Without that floor a delete captured "now" on a future-dated row stores
+  `deleted_at < created_at`, and the create gate revives the annotation on the next replay — the very
+  failure this ADR exists to close.
+- **Deletes queue on the device.** `library-pending-annotation-deletes` holds `{ bookId, id,
+  deletedAt }`, flushed after the creates — a create then a delete of one id therefore ends absent
+  in either order — and retried on `online` and the 30 s timer beside the create queue. The reader
+  hides the row at once and the list subtracts queued deletes from what the server answered, so a
+  reopen before the flush does not bring the row back. When the device has no room to keep the
+  removal, the row stays on screen and the toast says the removal will not happen: hiding it there
+  would show as done what was just admitted to be impossible.
+- **A queued delete has no card, so nothing claims it synced.** The row is gone from the panel;
+  the toast says "Removed on this device", which is all this device knows. *Not synced* stays what
+  it was: a create that exists on screen and not in the library.
+- **`409 deleted` is news, not a refusal.** The flush drops that entry, reports it as
+  `superseded` and says the annotation was removed on another device; the online create path does
+  the same. The provider keeps those ids so that a reader which is open drops the row it painted —
+  the library does not have it, and a badge clearing without the row going would be the same lie
+  in a different place. A `4xx` a retry would fail the same way keeps its old meaning: the library
+  refused it, said out loud.
+- **The annotation list is still not snapshotted.** Convergence is defined at the moment the
+  network returns, and both devices then read the server's list, which is the only place the two
+  sets can agree — so it does not need the snapshot, and gap 1 stays open for offline *reading*.
+  A snapshot would also need tombstones on the wire and a merge on every read, and it would let an
+  offline open show rows another device has already deleted, which is the lie ADR-0031 refused for
+  `/api/*`.
+
+**Rejected.**
+
+- **Vector clocks, a CRDT set, per-field last-writer-wins.** An id is minted by one device and
+  never written by two at once; the only cross-device question left is whether that id exists, and
+  two timestamps answer it. A version vector would put a blob in every row of a SQLite table on a
+  2 GB VPS to decide nothing this does not.
+- **A second table of tombstones, beside `annot`.** A join or a second query on every list and
+  every create, a foreign key to keep straight, and a delete that has to move a payload between
+  tables. One nullable column and one partial index keep the id, the book scope and the cascade
+  exactly where ADR-0037 put them.
+- **Hard delete, plus "never replay a create that might have landed".** The queue cannot know: the
+  answer that said so is exactly what was lost. ADR-0037 chose to replay and take the stored row,
+  and without a tombstone a replay after a delete is indistinguishable from a fresh create.
+- **A tombstone that is a permanent veto.** It is the same ordering rule with an exception carved
+  into it. Only the creating device holds that id, so a create with a newer capture is not a race,
+  it is the same owner saying yes again; a *replayed* create is older by construction and loses.
+  The permanent veto would make "delete the wrong highlight, then undo" cost a lost id.
+- **Purging tombstones after a window.** No horizon is honest without a number: the device a sweep
+  would resurrect from is exactly the one that was offline longer than the window. The cost is a
+  row of ~100 bytes per deleted annotation, and a sweep is a later decision with a measurement
+  behind it, not a guess in the first one.
+- **A `deleted`/`deletedAt` field on `ReaderAnnotation`, so the client sees tombstones.** Then a
+  tombstone is an annotation in the type every consumer reads — the panel, the paint slot, the
+  drawer — and each of them would need a branch to ignore it. The client learns a deletion the way
+  it learns everything else about the library: by reading the list.
+- **A `/sync` endpoint that takes a set and returns a set.** The per-object routes already carry
+  the ordering they need (`captured_at`, `createdAt`, `deletedAt`), and a bulk route would be a
+  second protocol to keep in step with the first on a single-owner library.
+- **Not queueing deletes, and treating a failed `DELETE` as the reader's problem.** It is the one
+  write with no local cost, and the failure mode is the worst one: the annotation the owner
+  removed is still there, on every device, and nothing says so.
+
+**Consequences.**
+
+- A deleted annotation cannot be resurrected by a replay, and the queue that held the create learns
+  why (`409`) instead of quietly winning. The residual risk is the clock: both stamps pass the same
+  24 h clamp, so a device a day ahead can still beat a delete made today — the same exposure
+  ADR-0023 accepted for positions, narrowed rather than hidden.
+- The price on the VPS is one nullable column, one partial index, one extra row read per create and
+  per delete, and no background job, no new dependency, no new process. Tombstones live in `annot`,
+  a table with tens of rows per book; the whole table is a rounding error next to one saved PDF.
+- `DELETE` is idempotent now: a second call answers `204` where it answered `404`. An older shell
+  treated `404` as "already gone" and hides the row, so it keeps working; the client treats `404`
+  the same way for the case that still produces it (an id that never landed).
+- Nothing in `src/` changed, and nothing in `app/` learned a new word except the delete queue and
+  the `409`: tombstones do not cross the wire.
+- Gap 1 stays open for reading, and it says so: an offline open still lists only the creates this
+  device is waiting to send.
+- **Measured, and by which test.** The server-side guard is
+  `server/reader.merge.test.ts`: it replays two devices' queues out of order against one book and
+  asserts a single final annotation set and a single position — a create on A, a delete on B and
+  A's replayed create (no resurrection, `409`), a delete followed by a re-create with a newer
+  stamp (one row, revived), a flush replayed twice (still one row, still `204`), and a refused
+  late position answered with the stored row; `server/db.test.ts` migrates a version-6 library and
+  proves its rows come out live and the partial index is there. The position half of that file is a
+  **guard, not a regression test**: the ordering rule it exercises already held on `main`, so it
+  passes with the client repair reverted. The client half is measured against two real browsers:
+  `e2e/app.spec.ts`'s *two offline devices converge on one position and one set* puts two contexts
+  offline on one saved book, gives each a highlight and a position, reconnects both, and asserts
+  the device whose capture lost adopts the stored position and that both drawers list the same two
+  ids — remove the adoption from `flushOfflineProgress` and it fails. Still **hand-checked**: the
+  *online* refusal path in `flushProgress` (same one-line rule, no browser case), the offline
+  delete queue, and a `409` taking a painted card back.
+
+---
+
+## ADR-0041 — A session slides on a budget, and a login failure is a row
+
+**Status** Accepted · 2026-12-08 · narrows ADR-0017, closes the backlog's *Sessions that slide* item
+
+**Context.** ADR-0017 chose a fixed seven-day TTL on purpose: one write per login instead of one
+per request on a 1-core box, and one indexed read per protected request. Two consequences were
+recorded with it and both hurt in use. A device that is opened every day still asks for the
+password on the eighth day, because the row was written once and never moved. And the login
+throttle was a `Map`: a restart — a deploy, a crash, a `tsx watch` save — emptied it, so ten
+failures per address became zero.
+
+The constraints did not change. The VPS still has one core and 2 GB, SQLite is still the only
+store, and the goal recorded in ADR-0017 (no write on the hot path) is the reason a plain sliding
+TTL was rejected then. So the renewal needs a budget, and the throttle needs to be durable in the
+store that already exists.
+
+**Decision.**
+
+- **A session slides at most once per `SESSION_RENEW_HOURS` (default 24).** `session` gains a
+  `renewed_at` column (migration 7, nullable). A lookup is still one indexed read; it selects
+  `created_at` and `renewed_at` with the row, and only when
+  `now - coalesce(renewed_at, created_at) >= sessionRenewMs` does it issue one `update` that sets
+  `expires_at = now + sessionTtlMs` and `renewed_at = now`. A burst of requests on the same day,
+  or a page turn every ten seconds, are reads only.
+- **The renewed expiry reaches the browser.** `findSession` reports `renewed`, and `requireSession`
+  re-sends the cookie with the new `max-age` through `reply.setCookie`, from the same
+  `sessionCookieOptions(config)` login uses (`server/auth/cookie.ts`, one description of the
+  cookie). The preHandler can set that header because `reply` is the reply going out; the cookie
+  value is unchanged, so an in-flight request cannot be logged out by the renewal. `GET
+  /api/auth/me` also reports the new `expiresAt`, though the cookie remains the source of truth.
+- **Idle still expires.** Renewal happens only on a request. The check `expires_at <= now` runs
+  before it, so a session nobody uses dies on schedule and its row is deleted, exactly as before.
+- **The throttle is a table.** `login_failure(key, count, reset_at)` (migration 7, indexed on
+  `reset_at`) replaces the `Map`. The class keeps its API — `retryAfter` / `fail` / `reset`, the
+  injected `now()` — and takes the `Db` in its constructor. `fail` is one upsert: it starts a
+  window, extends a live one, or restarts a stale one, so a failure is never a read followed by a
+  write another caller could interleave with. `retryAfter` still answers seconds and the route
+  still sends `429` with `Retry-After`.
+- **The table is swept, not grown.** Every attempt calls `retryAfter` before it authenticates, so
+  the sweep rides the read path: a window that closes while nobody is guessing goes on the next
+  attempt, and a failure stays one statement. A sweep runs at most once per window, or once per
+  1000 failures, and it deletes the rows whose `reset_at` has passed and then the ones closest to
+  expiring until the table is back under the cap — dropping a failure only relaxes that address's
+  limit, which is the safe direction. So the table holds at most the addresses that failed inside
+  the window that is still open, at most twice that cap (2000 rows) between two sweeps however
+  large the burst, and a row never outlives the next attempt. A restart is invisible: the same
+  rows answer the same `429` with the same remaining seconds.
+- **One clock, injected.** `buildApp` accepts `now?: () => number` and hands it to the guard, the
+  throttle and `authenticate`. The suite drives eight days and a fifteen-minute window in
+  milliseconds; production passes nothing and reads `Date.now`.
+
+**Rejected.**
+
+- **Renew on every request.** The simplest sliding TTL, and the one ADR-0017 rejected: it turns
+  every read of a page into a write on a one-core box with a synchronous driver, and it makes the
+  session table the busiest writer in the database.
+- **Writing the renewal only when the row is close to expiry.** Cheaper still, but it makes the
+  write time a function of the TTL, so a session silently stops renewing whenever someone lowers
+  the budget, and the "used on day eight" case depends on which day the code looked. A fixed gap
+  between renewals is a number you can read off the config.
+- **A second cookie as a sliding marker, or signed stateless tokens.** Both move the session out
+  of SQLite, which is what makes logout real and password rotation revoke everything (ADR-0017).
+  Neither is worth it for one row.
+- **Keeping the throttle in a JSON file.** A second failure domain next to SQLite, with its own
+  write ordering, its own corruption mode and no index for the prune. The table costs one
+  migration.
+- **One row per failed attempt, for an audit trail.** It grows with the attack and every read
+  becomes a `count(*)` over it. The limit is about the next attempt, not the history.
+- **Letting a restart keep resetting the throttle.** The recorded failure was the safe one, but it
+  is also free for an attacker who can wait for a deploy; the durability costs one upsert per
+  failure, which is a path that only runs when somebody is guessing.
+
+**Consequences.**
+
+- A protected request is one indexed read and, at most once a day, one indexed update. `renewed_at`
+  is nullable: every session that predates migration 7 keeps its expiry and starts its budget at
+  `created_at`, so nobody is signed out by the upgrade (`server/db.test.ts` migrates a version-6
+  library and checks the row).
+- `session.expires_at` is the truth, the cookie is its copy, and the two are re-synchronised by the
+  renewal response rather than by a client timer.
+- **A stolen session cookie lives as long as somebody keeps using it.** Renewal is usage-based, so
+  a token an attacker uses daily is extended daily and never expires; an absolute cap on a
+  session's total life, or rotating the token on renewal, is what closes that, and both are
+  follow-ups rather than part of this change.
+- The throttle outlives the process, so the ten-failure budget is per address per window even
+  across a deploy. A load-balanced pair would still share it, because it is in the database — the
+  single-process assumption in ADR-0017 is no longer load-bearing for this limit.
+- `SESSION_RENEW_HOURS` must stay below `SESSION_TTL_HOURS`. It is not enforced: a larger value
+  behaves like the old fixed TTL, which is the safe direction, and `.env.example` says so.
+- `server/auth.test.ts` proves the shape with an injected clock: a session used on day two and
+  again on day eight is still signed in while its untouched twin is gone, a second request inside
+  the same day sends no cookie and leaves `expires_at` and `renewed_at` where they were, the
+  renewal's whole `Set-Cookie` is asserted on a streamed `206` from `GET /api/books/:id/file`, a
+  second `buildApp` over the same database file still answers `429` with `Retry-After` once the
+  budget is spent, a closed window is swept by the owner's next sign-in rather than by the next
+  failure, and a distributed burst stays under the row cap.
+
+---
+
 ## ADR-0042 — A compressed PDF cross-reference is decoded with `node:zlib`, not with a parser
 
 **Status** Accepted · 2026-12-08 · narrows the consequence recorded in ADR-0018, closes the
@@ -1667,3 +2050,4 @@ what the gap actually needed was two decompressions, not a dependency.
 - `docs/BACKLOG.md` was renumbered on this branch: closing this item moved *Two devices offline on
   the same book* from 4 to 3, so ADR-0037's "backlog item 4" now points at nothing. That file is
   append-only, so the stale number stays where it was written; read it as *Two devices offline*.
+

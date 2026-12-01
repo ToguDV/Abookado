@@ -12,6 +12,8 @@ export type AppOptions = {
   db: Db
   config: Config
   logger?: boolean | { level: string }
+  /** The clock the session budget and the login throttle read; tests inject one. */
+  now?: () => number
 }
 
 /**
@@ -25,7 +27,7 @@ function clientErrorCode(statusCode: number): string {
   return 'invalid_request'
 }
 
-export function buildApp({ db, config, logger = false }: AppOptions): FastifyInstance {
+export function buildApp({ db, config, logger = false, now }: AppOptions): FastifyInstance {
   const app = Fastify({
     logger,
     trustProxy: config.trustProxy,
@@ -56,9 +58,9 @@ export function buildApp({ db, config, logger = false }: AppOptions): FastifyIns
 
   app.get('/api/health', async () => ({ ok: true }))
 
-  registerAuthRoutes(app, { db, config })
-  registerBookRoutes(app, { db, config, storage })
-  registerReaderRoutes(app, { db, config })
+  registerAuthRoutes(app, { db, config, now })
+  registerBookRoutes(app, { db, config, storage, now })
+  registerReaderRoutes(app, { db, config, now })
 
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'not_found' }))
 

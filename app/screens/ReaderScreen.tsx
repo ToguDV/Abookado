@@ -44,6 +44,7 @@ import { useOffline } from '../lib/offline'
 import {
   OfflineBookError,
   openBookFile,
+  pendingAnnotationDeleteIds,
   pendingAnnotations,
   queueOfflineProgress,
   readOfflineDetail,
@@ -187,7 +188,7 @@ type PendingProgress = {
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
   const { signOut } = useSession()
   const { toast } = useToast()
-  const { pending, queueAnnotation, forgetAnnotation } = useOffline()
+  const { pending, superseded, queueAnnotation, forgetAnnotation, queueDelete } = useOffline()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<FoliateView | null>(null)
   const closeRef = useRef(onClose)
@@ -231,6 +232,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const noteOwnerRef = useRef(0)
   /* the range the engine currently displays; bookmark identity is positional */
   const visibleRangeRef = useRef<Range | null>(null)
+
+  /* A create the flush lost to a delete recorded on another device is not in the
+   * library, and this reader may be painting it: the provider says which ids,
+   * and the row goes back out the way a delete here would take it (ADR-0040).
+   * The effect runs on a change of the set, not of the set's identity alone. */
+  useEffect(() => {
+    if (superseded.size === 0) return
+    for (const annotation of annotationsRef.current) {
+      if (superseded.has(annotation.id)) hideAnnotation(annotation)
+    }
+  }, [superseded])
 
   const progressTimer = useRef<number | null>(null)
   const pendingProgress = useRef<PendingProgress | null>(null)
@@ -286,11 +298,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         keepalive,
         signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
       })
-        .then(({ applied }) => {
-          /* A refused write is not a failure: the server already holds a newer
-           * captured position, so this snapshot is obsolete and is neither
-           * retried nor resurrected. */
-          if (!applied) return
+        .then(({ progress: stored }) => {
+          /* The stored row is the library's answer whether or not the capture
+           * won: a refused write still has to reach the snapshot, or this
+           * device keeps the position it lost and an offline open of the book
+           * resumes there while the library holds another one (ADR-0040;
+           * `flushOfflineProgress` adopts it the same way). */
+          rememberPosition(pending.bookId, stored)
         })
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
@@ -443,23 +457,31 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         /* The server's list is the truth, and a create the API has not taken
          * yet is prepended with the id it will keep. A queued id the server
-         * already holds is a create whose answer was lost: the entry goes. */
+         * already holds is a create whose answer was lost: the entry goes.
+         * A removal still waiting is subtracted, so a reopen before the flush
+         * does not show a row this device already removed. */
         const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
           const queued = pendingAnnotations(bookId)
+          const removing = pendingAnnotationDeleteIds(bookId)
           try {
             const stored = await listAnnotations(bookId)
             const storedIds = new Set(stored.map((annotation) => annotation.id))
             for (const annotation of queued) {
               if (storedIds.has(annotation.id)) forgetAnnotation(annotation.id)
             }
-            const waiting = queued.filter((annotation) => !storedIds.has(annotation.id))
+            const waiting = queued.filter(
+              (annotation) => !storedIds.has(annotation.id) && !removing.has(annotation.id),
+            )
+            const visible = stored.filter((annotation) => !removing.has(annotation.id))
             /* newest first, whatever the two clocks say: the paint order and
              * `newestAtCfi` both read the first match as the newest */
-            return [...waiting, ...stored].sort((left, right) => right.createdAt - left.createdAt)
+            return [...waiting, ...visible].sort((left, right) => right.createdAt - left.createdAt)
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 401) throw failure
             /* offline: the creates still waiting are all this device can list */
-            return queued.sort((left, right) => right.createdAt - left.createdAt)
+            return queued
+              .filter((annotation) => !removing.has(annotation.id))
+              .sort((left, right) => right.createdAt - left.createdAt)
           }
         }
 
@@ -1057,6 +1079,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         })
         return
       }
+      /* a delete recorded on another device is newer than this create: the
+       * annotation is not this device's to keep any more (ADR-0040) */
+      if (failure instanceof ApiError && failure.status === 409) {
+        hideAnnotation(draft)
+        toast({
+          message: 'This annotation was removed on another device.',
+          tone: 'info',
+        })
+        return
+      }
       hideAnnotation(draft)
       reportAnnotationError(failure, 'The annotation could not be saved. Try again.')
     } finally {
@@ -1091,27 +1123,53 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     }
   }
 
+  /**
+   * Removing is a write like any other: it carries the moment it was captured,
+   * it hides the row at once, and a network that is not there queues it instead
+   * of losing it (ADR-0040). A delete that never reaches the library is the one
+   * failure a reader would not notice until the annotation came back.
+   */
   async function removeAnnotation(annotation: ReaderAnnotation) {
     /* a create still in flight must not be resurrected by its own answer */
     if (creatingRef.current.has(annotation.id)) removedRef.current.add(annotation.id)
 
-    if (pending.has(annotation.id)) {
-      forgetAnnotation(annotation.id)
-      hideAnnotation(annotation)
-      /* the queue entry is not proof the server has no row: the create may
-       * have landed and only its answer been lost. A 404 is the ordinary
-       * answer for one that never landed, so neither outcome is an error. */
-      void deleteAnnotation(bookId, annotation.id).catch(() => undefined)
-      return
-    }
+    /* strictly after the create it undoes: a device whose clock stepped back
+     * between making a highlight and deleting it still deletes it */
+    const deletedAt = Math.max(Date.now(), annotation.createdAt + 1)
+
+    /* a create still in the queue was minted here, so the entry can go: the
+     * DELETE below is the intent, and it may land where the create did */
+    const wasPending = pending.has(annotation.id)
+    if (wasPending) forgetAnnotation(annotation.id)
 
     try {
-      await deleteAnnotation(bookId, annotation.id)
+      await deleteAnnotation(bookId, annotation.id, { deletedAt })
       hideAnnotation(annotation)
     } catch (failure) {
       /* no such row: a create whose answer was lost, or one deleted elsewhere */
       if (failure instanceof ApiError && failure.status === 404) {
         hideAnnotation(annotation)
+        return
+      }
+      if (retryableAnnotationFailure(failure)) {
+        if (!queueDelete({ bookId, id: annotation.id, deletedAt })) {
+          /* Nowhere to keep the intent: the row is still in the library, so it
+           * stays on screen. Hiding it here would show a removal that is not
+           * going to happen, and swallowing the queued create as well would
+           * lose the annotation entirely. */
+          if (wasPending) queueAnnotation(annotation)
+          toast({
+            message:
+              'There is no room on this device to keep the removal, and the library could not be reached. The annotation is still in the library.',
+            tone: 'danger',
+          })
+          return
+        }
+        hideAnnotation(annotation)
+        toast({
+          message: 'Removed on this device. It will sync when the library is reachable.',
+          tone: 'info',
+        })
         return
       }
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')

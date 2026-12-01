@@ -15,12 +15,3 @@ export function formatDate(milliseconds: number): string {
     year: 'numeric',
   }).format(milliseconds)
 }
-
-/** "W. G. Sebald" and "Sebald, W. G." are the same shelf. */
-export function normalizeForSearch(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .trim()
-}

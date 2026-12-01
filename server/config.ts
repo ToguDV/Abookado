@@ -14,8 +14,14 @@ export type Config = {
   /** Root for uploaded files: `books/` and `covers/` live under it. */
   dataDir: string
   maxUploadBytes: number
-  /** Session lifetime from the moment of sign-in. No sliding renewal: one write per login, not per request. */
+  /**
+   * Session lifetime, counted from the last renewal. A session slides, but on a
+   * budget: `sessionRenewMs` is how long it must go untouched before a request
+   * extends it, so an ordinary request stays one indexed read (ADR-0041).
+   */
   sessionTtlMs: number
+  /** Minimum gap between two renewals of the same session. */
+  sessionRenewMs: number
   cookieName: string
   cookieSecure: boolean
   trustProxy: boolean
@@ -52,6 +58,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     dataDir: resolve(projectRoot, process.env.DATA_DIR ?? 'data'),
     maxUploadBytes: positiveInt('MAX_UPLOAD_MB', 200) * 1024 * 1024,
     sessionTtlMs: positiveInt('SESSION_TTL_HOURS', 24 * 7) * 60 * 60 * 1000,
+    sessionRenewMs: positiveInt('SESSION_RENEW_HOURS', 24) * 60 * 60 * 1000,
     cookieName: 'library_session',
     cookieSecure: flag('COOKIE_SECURE', isProduction),
     trustProxy: flag('TRUST_PROXY', isProduction),

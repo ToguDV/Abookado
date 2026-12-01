@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { foldForSearch } from '../shared/search.ts'
 
 export type Db = Database.Database
 
@@ -145,6 +146,44 @@ export const MIGRATIONS = [
 
   create index annot_book on annot(book_id, created_at desc);
   `,
+  /* 7 — the shelf is a page, not the whole library (ADR-0039). A keyset cursor over
+   * (added_at desc, id desc) needs both columns in one index; the single-column
+   * index it replaces is covered by this one's leftmost prefix. The rail orders
+   * by the progress clock, so that column gets one too. */
+  `
+  create index book_added_at_id on book(added_at desc, id desc);
+  drop index book_added_at;
+
+  create index progress_updated_at on progress(updated_at desc);
+  `,
+  /* 8 — a delete is a tombstone, not a disappearance: two devices converge on
+   * one annotation set by id, and a create replayed after the delete has to
+   * find the record that says the id is gone (ADR-0040). NULL means live, so
+   * every row written before this migration stays visible. `updated_at` keeps
+   * describing the content; the tombstone's own clock is `deleted_at`. */
+  `
+  alter table annot add column deleted_at integer;
+
+  /* the list query filters tombstones out, so it gets an index that already
+   * has only the rows it returns */
+  create index annot_live on annot(book_id, created_at desc) where deleted_at is null;
+  `,
+  /* 9 — a session slides with a write budget, and a login failure survives a
+   * restart (ADR-0041). `renewed_at` is the last time the expiry moved; NULL
+   * means "never renewed" and `created_at` is the budget's start. The throttle
+   * table replaces the in-memory Map: one row per client address, pruned by
+   * `reset_at`. */
+  `
+  alter table session add column renewed_at integer;
+
+  create table login_failure (
+    key      text    primary key,
+    count    integer not null check (count > 0),
+    reset_at integer not null
+  );
+
+  create index login_failure_reset on login_failure(reset_at);
+  `,
 ]
 
 export function openDatabase(path: string): Db {
@@ -155,6 +194,11 @@ export function openDatabase(path: string): Db {
   db.pragma('synchronous = NORMAL')
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')
+  /* the one folding rule both the client filter and the server search use
+   * (ADR-0039); deterministic, so SQLite may reuse an answer within a statement */
+  db.function('fold', { deterministic: true }, (value) =>
+    typeof value === 'string' ? foldForSearch(value) : '',
+  )
   migrate(db)
   return db
 }

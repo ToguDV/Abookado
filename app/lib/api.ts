@@ -7,6 +7,7 @@ import type {
 import type {
   BookDetail,
   BookErrorCode,
+  BookListQuery,
   BookListResponse,
   BookResponse,
   UpdateBookRequest,
@@ -16,6 +17,7 @@ import type {
   AnnotationListResponse,
   AnnotationResponse,
   CreateAnnotationRequest,
+  DeleteAnnotationQuery,
   ProgressResponse,
   ReaderAnnotation,
   ReadingProgress,
@@ -23,7 +25,8 @@ import type {
   UpdateAnnotationRequest,
 } from '../../shared/reader.ts'
 
-export type ApiErrorCode = AuthErrorCode | BookErrorCode | 'network_error'
+/** `deleted` is the code of a create a newer tombstone refused (ADR-0040). */
+export type ApiErrorCode = AuthErrorCode | BookErrorCode | 'network_error' | 'deleted'
 
 export class ApiError extends Error {
   readonly status: number
@@ -101,8 +104,22 @@ export function logout(): Promise<void> {
 
 /* ------------------------------------------------------------ catalogue -- */
 
-export function listBooks(): Promise<BookListResponse> {
-  return request<BookListResponse>('/api/books')
+export function listBooks(query: BookListQuery = {}): Promise<BookListResponse> {
+  const params = new URLSearchParams()
+
+  if (query.q) params.set('q', query.q)
+  if (query.format) params.set('format', query.format)
+  if (query.genre) params.set('genre', query.genre)
+  /* both values are a filter, so `false` travels too: "needs review" and
+     "already classified" are two different shelves */
+  if (query.needsReview !== undefined) params.set('needsReview', String(query.needsReview))
+  if (query.sort) params.set('sort', query.sort)
+  if (query.limit) params.set('limit', String(query.limit))
+  /* the cursor is opaque: it is put back exactly as the server minted it */
+  if (query.cursor) params.set('cursor', query.cursor)
+
+  const search = params.toString()
+  return request<BookListResponse>(`/api/books${search ? `?${search}` : ''}`)
 }
 
 export function getBook(id: number): Promise<BookDetail> {
@@ -302,8 +319,19 @@ export function updateAnnotation(
   }).then((response) => response.annotation)
 }
 
-export function deleteAnnotation(bookId: number, annotationId: string): Promise<void> {
-  return request<void>(`/api/books/${bookId}/annotations/${annotationId}`, {
+/**
+ * A delete is a tombstone now, and the tombstone carries when the removal was
+ * captured: without it the server would stamp "now", and a create captured
+ * before the delete could not be told from one captured after (ADR-0040). The
+ * route answers `204` for a live row and for a replay alike.
+ */
+export function deleteAnnotation(
+  bookId: number,
+  annotationId: string,
+  query: DeleteAnnotationQuery = {},
+): Promise<void> {
+    const search = typeof query.deletedAt === 'number' ? `?deletedAt=${query.deletedAt}` : ''
+  return request<void>(`/api/books/${bookId}/annotations/${annotationId}${search}`, {
     method: 'DELETE',
   })
 }

@@ -1,11 +1,15 @@
 import {
+  FINISHED_FRACTION,
   GENRES,
   isGenre,
   type BookDetail,
   type BookFormat,
+  type BookListQuery,
+  type BookListResponse,
   type BookSummary,
   type Genre,
 } from '../../shared/books.ts'
+import { foldForSearch } from '../../shared/search.ts'
 import type { Db } from '../db.ts'
 
 type BookRow = {
@@ -83,18 +87,19 @@ function authorsByBook(db: Db, bookIds: number[]): Map<number, string[]> {
   const map = new Map<number, string[]>()
   if (bookIds.length === 0) return map
 
+  /* one page is at most `PAGE_SIZE_MAX` ids, well inside SQLite's variable limit */
+  const placeholders = bookIds.map(() => '?').join(', ')
   const rows = db
     .prepare(
       `select ba.book_id, p.name
          from book_author ba
          join person p on p.id = ba.person_id
+        where ba.book_id in (${placeholders})
         order by ba.position`,
     )
-    .all() as Array<{ book_id: number; name: string }>
+    .all(...bookIds) as Array<{ book_id: number; name: string }>
 
-  const wanted = new Set(bookIds)
   for (const row of rows) {
-    if (!wanted.has(row.book_id)) continue
     const list = map.get(row.book_id) ?? []
     list.push(row.name)
     map.set(row.book_id, list)
@@ -118,20 +123,18 @@ function tagsByBook(db: Db, bookIds: number[]): Map<number, BookTags> {
   const map = new Map<number, BookTags>()
   if (bookIds.length === 0) return map
 
-  /* one query for the whole list: no `in (...)` placeholder limit as the library grows */
+  const placeholders = bookIds.map(() => '?').join(', ')
   const rows = db
     .prepare(
       `select bt.book_id, t.name, t.kind
          from book_tag bt
          join tag t on t.id = bt.tag_id
+        where bt.book_id in (${placeholders})
         order by t.name collate nocase`,
     )
-    .all() as Array<{ book_id: number; name: string; kind: string }>
+    .all(...bookIds) as Array<{ book_id: number; name: string; kind: string }>
 
-  const wanted = new Set(bookIds)
   for (const row of rows) {
-    if (!wanted.has(row.book_id)) continue
-
     const tags = map.get(row.book_id) ?? { subjects: [], genres: [] }
     map.set(row.book_id, tags)
 
@@ -178,18 +181,183 @@ function toDetail(row: BookRow, authors: string[], tags: BookTags): BookDetail {
 
 const noTags = (): BookTags => ({ subjects: [], genres: [] })
 
-export function listBooks(db: Db): BookSummary[] {
-  const rows = db
-    .prepare(`${BOOK_SELECT} order by b.added_at desc, b.id desc`)
-    .all() as BookRow[]
+/** The shelf's default page: enough to fill a tall window, small enough to be one cheap response. */
+export const PAGE_SIZE_DEFAULT = 60
+/** The most a single request may ask for, whatever `limit` it sends (ADR-0039). */
+export const PAGE_SIZE_MAX = 200
 
-  const ids = rows.map((row) => row.id)
+export type BookCursor = { addedAt: number; id: number }
+
+/** Everything the list query accepts, with the cursor decoded. */
+export type BookQuery = Omit<BookListQuery, 'cursor'> & { after?: BookCursor | null }
+
+/** Opaque on purpose: the order it points into is the server's business (ADR-0039). */
+export function encodeCursor(cursor: BookCursor): string {
+  return Buffer.from(`${cursor.addedAt}:${cursor.id}`, 'utf8').toString('base64url')
+}
+
+/** A malformed cursor is `null`, so the route can answer `400` instead of page two of nowhere. */
+export function decodeCursor(value: string): BookCursor | null {
+  const match = /^(\d{1,15}):(\d{1,15})$/.exec(
+    Buffer.from(value, 'base64url').toString('utf8'),
+  )
+  if (!match) return null
+
+  const addedAt = Number(match[1])
+  const id = Number(match[2])
+  return Number.isSafeInteger(addedAt) && id > 0 ? { addedAt, id } : null
+}
+
+/** `%` and `_` are literal characters in a title, not wildcards. */
+function likePattern(value: string): string {
+  return `%${foldForSearch(value).replace(/[\\%_]/g, (char) => `\\${char}`)}%`
+}
+
+function pageSize(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return PAGE_SIZE_DEFAULT
+  return Math.min(PAGE_SIZE_MAX, Math.max(1, Math.trunc(limit)))
+}
+
+/**
+ * One page of the shelf, newest first. The cursor is a keyset over
+ * `(added_at desc, id desc)`, so a page costs the same whether it is the first
+ * or the hundredth and an import at the top cannot shift a page under a reader
+ * (ADR-0039). The rail is the same query sorted by the progress clock.
+ */
+export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
+  const filters: string[] = []
+  const filterValues: unknown[] = []
+
+  const needle = query.q?.trim() ?? ''
+  if (needle) {
+    const pattern = likePattern(needle)
+    filters.push(`(
+      fold(b.title) like ? escape '\\'
+      or exists (
+        select 1 from book_author ba
+          join person pe on pe.id = ba.person_id
+         where ba.book_id = b.id
+           and fold(pe.name) like ? escape '\\'
+      )
+      or exists (
+        select 1 from book_tag bt
+          join tag t on t.id = bt.tag_id
+         where bt.book_id = b.id
+           and (fold(t.name) like ? escape '\\'
+                or replace(fold(t.name), '-', ' ') like ? escape '\\')
+      )
+    )`)
+    filterValues.push(pattern, pattern, pattern, pattern)
+  }
+
+  if (query.format) {
+    filters.push('b.format = ?')
+    filterValues.push(query.format)
+  }
+
+  if (query.genre) {
+    filters.push(`exists (
+      select 1 from book_tag bt
+        join tag t on t.id = bt.tag_id
+       where bt.book_id = b.id and t.kind = 'genre' and t.name = ?
+    )`)
+    filterValues.push(query.genre)
+  }
+
+  /* `false` is a filter too: "the books that do not need review" — the shape
+     the schema advertises, not "no filter at all" */
+  if (query.needsReview === true) {
+    filters.push(`(b.title_source = 'filename'
+      or not exists (select 1 from book_author ba where ba.book_id = b.id))`)
+  } else if (query.needsReview === false) {
+    filters.push(`(b.title_source <> 'filename'
+      and exists (select 1 from book_author ba where ba.book_id = b.id))`)
+  }
+
+  const reading = query.sort === 'reading'
+  if (reading) {
+    filters.push('p.fraction is not null and p.fraction < ?')
+    filterValues.push(FINISHED_FRACTION)
+  }
+
+  const limit = pageSize(query.limit)
+
+  /* the rail is fixed-size and never pages, so a cursor means nothing there */
+  const after = reading ? null : (query.after ?? null)
+  const where = [...filters]
+  const values = [...filterValues]
+  if (after) {
+    where.push('(b.added_at < ? or (b.added_at = ? and b.id < ?))')
+    values.push(after.addedAt, after.addedAt, after.id)
+  }
+
+  const clause = where.length > 0 ? `where ${where.join(' and ')}` : ''
+  const order = reading
+    ? 'order by p.updated_at desc, b.id desc'
+    : 'order by b.added_at desc, b.id desc'
+
+  /* one row beyond the page answers "is there another page" without a second count */
+  const rows = db
+    .prepare(`${BOOK_SELECT} ${clause} ${order} limit ?`)
+    .all(...values, reading ? limit : limit + 1) as BookRow[]
+
+  const hasMore = !reading && rows.length > limit
+  const pageRows = hasMore ? rows.slice(0, limit) : rows
+
+  const ids = pageRows.map((row) => row.id)
   const authors = authorsByBook(db, ids)
   const tags = tagsByBook(db, ids)
-
-  return rows.map((row) =>
+  const books = pageRows.map((row) =>
     toSummary(row, authors.get(row.id) ?? [], tags.get(row.id) ?? noTags()),
   )
+
+  const last = pageRows.at(-1)
+  const nextCursor = hasMore && last ? encodeCursor({ addedAt: last.added_at, id: last.id }) : null
+
+  /* The rail is six books on one plank: it reads `books` and nothing else, so
+     it must not pay for the two full-library scans below on every shelf load
+     (a count/sum and a distinct over every tag). Its own size answers `total`,
+     and the chip row it never draws is empty (ADR-0039). */
+  if (reading) {
+    return {
+      books,
+      nextCursor,
+      total: books.length,
+      totalBytes: pageRows.reduce((sum, row) => sum + row.size, 0),
+      genres: [],
+    }
+  }
+
+  /* the count and the bytes are the filtered set, never the page: the header
+   * above the shelf says how big the library is, not how much of it is loaded */
+  const totals = db
+    .prepare(
+      `select count(*) as total, coalesce(sum(b.size), 0) as bytes
+         from book b
+         left join progress p on p.book_id = b.id
+        ${filters.length > 0 ? `where ${filters.join(' and ')}` : ''}`,
+    )
+    .get(...filterValues) as { total: number; bytes: number }
+
+  /* the chip row is the library's genres, not the page's: a chip that only
+   * appears after loading page two would be a discovery trap */
+  const carried = db
+    .prepare(
+      `select distinct t.name
+         from tag t
+         join book_tag bt on bt.tag_id = t.id
+        where t.kind = 'genre'`,
+    )
+    .all() as Array<{ name: string }>
+  const carriedSet = new Set(carried.map((row) => row.name))
+
+  return {
+    books,
+    nextCursor,
+    total: totals.total,
+    totalBytes: totals.bytes,
+    genres: GENRES.filter((genre) => carriedSet.has(genre)),
+  }
 }
 
 export function getBook(db: Db, id: number): BookDetail | null {
