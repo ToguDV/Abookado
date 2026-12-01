@@ -6,6 +6,13 @@
 export type BookFormat = 'epub' | 'pdf' | 'azw3'
 
 /**
+ * A book at 99.5% is finished often enough: the continue-reading rail is for
+ * what is still open, and the server applies the same threshold as the client
+ * did before the rail became a query (ADR-0039).
+ */
+export const FINISHED_FRACTION = 0.995
+
+/**
  * The closed set of genres, in canonical order. A genre is never free text: the
  * importer derives it from a book file's subjects and the owner may pick it by
  * hand. Subjects stay the imported, free-text kind.
@@ -77,8 +84,35 @@ export type BookDetail = BookSummary & {
   updatedAt: number
 }
 
+export type BookSort = 'added' | 'reading'
+
+/**
+ * What `GET /api/books` accepts. The cursor is opaque: the server mints it and
+ * only the server reads it, so the client never builds one.
+ */
+export type BookListQuery = {
+  /** free text over title, authors, subjects and genres, folded */
+  q?: string
+  format?: BookFormat
+  genre?: Genre
+  /** only books whose title or author the importer had to guess */
+  needsReview?: boolean
+  /** `added` (the shelf) or `reading` (the continue-reading rail) */
+  sort?: BookSort
+  cursor?: string
+  limit?: number
+}
+
 export type BookListResponse = {
   books: BookSummary[]
+  /** keyset cursor for the next page; `null` when this is the last one */
+  nextCursor: string | null
+  /** how many books match the query, not how many this page carries */
+  total: number
+  /** bytes on disk of every matching book */
+  totalBytes: number
+  /** every genre the library carries, in canonical order: the shelf's chip row */
+  genres: Genre[]
 }
 
 export type BookResponse = {

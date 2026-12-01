@@ -13,11 +13,12 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
 | 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
-| 2 | The library pages, instead of one list | medium | the first thing to break at 2000 books |
 | 3 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
-specimen or two, **large** is an ADR before a line of code.
+specimen or two, **large** is an ADR before a line of code. The number is a stable identifier, not
+a rank: a finished item deletes its row and its section, and the items below keep their numbers
+because ADRs cite them (ADR-0037 cites item 4).
 
 ---
 
@@ -32,20 +33,6 @@ import, not throw.
 
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
-
-## 2. The library pages, instead of one list
-
-**Why later.** One request and client-side filtering is correct at today's ten books and wrong at
-two thousand (gap 5). ADR-0019 calls the pagination endpoint "a later, measurable decision" — this
-is that decision, and it needs a number to justify it, not a hunch.
-
-**Scope.** `GET /api/books` takes `q`, `format` and a cursor; the shelf renders a page and appends.
-The `Shelf` component keeps working on whatever list it is handed, so the change stays in the app
-and the route. Do not build infinite scroll for its own sake — a "load more" that a keyboard can
-reach is enough.
-
-**Done when** the first request for a large library returns a bounded page, search hits the server,
-and the shelf shows the same result set the client filter used to.
 
 ## 3. Sessions that slide, a throttle that survives a restart
 

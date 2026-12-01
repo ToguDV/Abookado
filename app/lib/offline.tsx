@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { BookSummary } from '../../shared/books.ts'
+import type { BookDetail, BookSummary } from '../../shared/books.ts'
 import type { ReaderAnnotation } from '../../shared/reader.ts'
 import { useToast } from '../../src/components/ToastProvider'
 import { ApiError, downloadBookFile, getBook, libraryErrorMessage } from './api.ts'
@@ -25,6 +25,7 @@ import {
   queueOfflineAnnotationDelete,
   queuedAnnotationIds,
   type QueuedDeletion,
+  updateCatalogueBook,
   warmPdfEngine,
   writeOfflineBook,
 } from './offlineStore.ts'
@@ -37,6 +38,12 @@ type OfflineContextValue = {
   online: boolean
   /** Ids with bytes on this device. */
   saved: Set<number>
+  /**
+   * The books whose bytes are on this device, with the detail they were saved
+   * with. The shelf draws its Offline chip from this and not from the loaded
+   * page: a saved book older than the page on screen is still readable here.
+   */
+  savedBooks: BookDetail[]
   /** The download in progress, with its fraction; one at a time. */
   saving: Saving | null
   /** False when the browser refuses IndexedDB (private windows, sandboxes). */
@@ -94,7 +101,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast()
 
   const [online, setOnline] = useState(() => navigator.onLine)
-  const [saved, setSaved] = useState<Set<number>>(() => new Set())
+  /* the detail each saved book had when it was saved: the device's own shelf */
+  const [savedBooks, setSavedBooks] = useState<BookDetail[]>([])
+  const saved = useMemo(() => new Set(savedBooks.map((book) => book.id)), [savedBooks])
   const [saving, setSaving] = useState<Saving | null>(null)
   const [available, setAvailable] = useState(true)
   const [pending, setPending] = useState<Set<string>>(() => new Set())
@@ -113,7 +122,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     try {
       const books = await listOfflineBooks()
-      setSaved(new Set(books.map((book) => book.book.id)))
+      setSavedBooks(books.map((book) => book.book))
       setAvailable(true)
     } catch {
       setAvailable(false)
@@ -276,7 +285,11 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
           file,
         )
 
-        setSaved((current) => new Set(current).add(book.id))
+        setSavedBooks((current) => [detail, ...current.filter((item) => item.id !== detail.id)])
+        /* the bytes are here, so the book has to be findable here: the catalogue
+           copy is what a cold offline boot draws the shelf from (ADR-0031,
+           ADR-0039) */
+        updateCatalogueBook(detail)
         /* a PDF needs pdf.js itself on the device, and the first offline open
            is the one that cannot fetch it (ADR-0036) */
         if (book.format === 'pdf') warmPdfEngine()
@@ -298,11 +311,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     async (id: number) => {
       try {
         await deleteOfflineBook(id)
-        setSaved((current) => {
-          const next = new Set(current)
-          next.delete(id)
-          return next
-        })
+        setSavedBooks((current) => current.filter((item) => item.id !== id))
         toast({ message: 'The offline copy is gone. The book stays on the server.', tone: 'info' })
       } catch {
         toast({ message: 'The offline copy could not be removed.', tone: 'danger' })
@@ -341,6 +350,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     () => ({
       online,
       saved,
+      savedBooks,
       saving,
       available,
       pending,
@@ -354,6 +364,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [
       online,
       saved,
+      savedBooks,
       saving,
       available,
       pending,

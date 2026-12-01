@@ -7,7 +7,9 @@
  *   asked for them. A 89 MB PDF in `localStorage` is impossible and in the
  *   service worker's cache it could not be evicted one book at a time.
  * - **Snapshots** (catalogue, session, last position) live in `localStorage`:
- *   small JSON, read synchronously on boot, replaced on every success.
+ *   small JSON, read synchronously on boot. The catalogue one is merged, not
+ *   replaced, because the page on screen is one query of many this device may
+ *   have seen (ADR-0039); the others are written whole.
  * - **Writes made offline** queue in `localStorage` and go out, oldest capture
  *   first, when the API answers again. The server already refuses a capture
  *   older than the stored one (ADR-0023), so a flush cannot move a position
@@ -192,8 +194,27 @@ export type SnapshotBook = Omit<BookSummary, 'genres'> & { genres?: Genre[] }
 
 export type CatalogueSnapshot = { savedAt: number; books: SnapshotBook[] }
 
-/** The last catalogue the server answered with: what a cold offline boot shows. */
-export function rememberCatalogue(books: SnapshotBook[]): void {
+/**
+ * How many books the copy on this device keeps. The snapshot is small JSON in
+ * `localStorage`, which is a few megabytes shared with the queues, so it is
+ * bounded rather than allowed to grow with a library the owner may page
+ * through: past this, the newest ones this device has seen stay.
+ */
+const SNAPSHOT_LIMIT = 1000
+
+/** One entry per id, newest first — the order `GET /api/books` answers in. */
+function union(base: SnapshotBook[], incoming: SnapshotBook[]): SnapshotBook[] {
+  const byId = new Map<number, SnapshotBook>()
+  for (const book of base) byId.set(book.id, book)
+  /* the answer is fresher than the copy on disk: it was read after it */
+  for (const book of incoming) byId.set(book.id, book)
+
+  return [...byId.values()]
+    .sort((left, right) => right.addedAt - left.addedAt || right.id - left.id)
+    .slice(0, SNAPSHOT_LIMIT)
+}
+
+function storeSnapshot(books: SnapshotBook[]): void {
   writeJson(CATALOGUE_KEY, { savedAt: Date.now(), books } satisfies CatalogueSnapshot)
 }
 
@@ -202,6 +223,30 @@ export function recallCatalogue(): CatalogueSnapshot | null {
 
   /* read as written: a snapshot without `genres` says the set is unknown, not empty */
   return snapshot && Array.isArray(snapshot.books) ? snapshot : null
+}
+
+/**
+ * Add what a request just answered with to the copy on this device. The
+ * snapshot is every page this device has seen, so a search or a chip widens it
+ * instead of replacing it with its own hits — the page on screen is one query,
+ * and a filtered one must never cost the owner the shelf (ADR-0039).
+ */
+export function mergeCatalogue(books: SnapshotBook[]): void {
+  const snapshot = recallCatalogue()
+  storeSnapshot(union(snapshot?.books ?? [], books))
+}
+
+/** One book written where it sits, so an edit never truncates the copy. */
+export function updateCatalogueBook(book: SnapshotBook): void {
+  mergeCatalogue([book])
+}
+
+/** The server no longer has this book, so the copy on this device drops it. */
+export function forgetCatalogueBook(id: number): void {
+  const snapshot = recallCatalogue()
+  if (!snapshot) return
+
+  storeSnapshot(snapshot.books.filter((book) => book.id !== id))
 }
 
 export function forgetCatalogue(): void {
