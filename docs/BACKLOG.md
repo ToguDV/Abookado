@@ -14,8 +14,6 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | --- | --- | --- | --- |
 | 1 | PDF metadata inside object streams | medium | a real title is reported as missing |
 
-| 3 | Sessions that slide, a throttle that survives a restart | small | a device left open for a week signs in again |
-
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code. The number is a stable identifier, not
@@ -27,7 +25,7 @@ because ADRs cite them (ADR-0037 cites item 4).
 ## 1. PDF metadata inside object streams
 
 **Why later.** It fails loudly and safely today: the file still imports, the title falls back to the
-file name, `needsReview` turns on (gap 4, `server/import/pdf.ts`). Annoying, never destructive.
+file name, `needsReview` turns on (gap 3, `server/import/pdf.ts`). Annoying, never destructive.
 
 **Scope.** Decode `ObjStm` and re-run the `/Info` lookup, or read XMP first and treat `/Info` as the
 fallback. Keep the current behaviour as the fallback path: a file that still yields nothing must
@@ -35,21 +33,6 @@ import, not throw.
 
 **Done when** a compressed-xref fixture imports its real title and author without `needsReview`, and
 the uncompressed fixture is unchanged.
-
-
-## 3. Sessions that slide, a throttle that survives a restart
-
-**Why later.** Both are cheap and both are invisible until they bite: seven days of fixed TTL
-(gap 3) and an in-memory throttle that resets on restart, which relaxes the limit rather than
-locking anyone out — the safer failure, on purpose (ADR-0017).
-
-**Scope.** Sliding TTL with a write budget (renew at most once a day, so a read stays a read), and a
-`throttle` row or table so ten failures per IP survive a restart. Do not add a sliding renewal that
-writes on every request: the design goal was one indexed read per protected request.
-
-**Done when** a session used on day eight stays signed in, an idle one still expires, and a restart
-mid-throttle keeps answering `429` with `Retry-After`.
-
 
 ---
 

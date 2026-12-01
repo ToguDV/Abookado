@@ -329,12 +329,10 @@ this list by number.
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
    Server-side security is covered without a browser, by `auth` tests.
-3. The login throttle is per process and in memory, and sessions do not slide: a device left open
-   for more than seven days signs in again.
-4. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
+3. PDF metadata in a compressed object stream is reported as missing (flagged for review) rather
    than decoded; EPUB covers are extracted, PDF and AZW3 covers are generated client-side.
 
-5. The library pages, and the rest is the price of the page: the count and the genre facet scan
+4. The library pages, and the rest is the price of the page: the count and the genre facet scan
    the library on every request, and search folds each row in JavaScript because no index answers
    a substring. At 3000 books that is ~3 ms for a warm page and ~60 ms for a search on one core
    (measured in `server/pages.test.ts`, ADR-0039); a stored folded column is the next lever. The
