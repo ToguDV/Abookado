@@ -1,4 +1,6 @@
 import { expect, test, type Frame, type Page } from '@playwright/test'
+import Database from 'better-sqlite3'
+import { resolve } from 'node:path'
 import { buildReadableEpub, buildReadablePdf } from '../server/test/fixtures.ts'
 import { smoke } from './env'
 
@@ -332,8 +334,12 @@ test('editing a book whose genres the client never saw keeps the server set', as
   await signIn(page)
   expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
 
-  /* an older shell answered without genres: open the shelf the way it did */
-  await page.route('**/api/books', async (route) => {
+  /* an older shell answered without genres: open the shelf the way it did.
+     The shelf's request is the one this test rewrites; the rail is a separate
+     query and carries no genres (ADR-0039). */
+  const shelfRequest = (url: URL) =>
+    url.pathname === '/api/books' && url.searchParams.get('sort') !== 'reading'
+  await page.route(shelfRequest, async (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     const body = (await response.json()) as { books: Array<Record<string, unknown>> }
@@ -357,7 +363,7 @@ test('editing a book whose genres the client never saw keeps the server set', as
   expect(await storedGenres(page, EPUB_TITLE)).toEqual(['fiction'])
 
   /* the screen is the live catalogue again for the specs that follow */
-  await page.unroute('**/api/books')
+  await page.unroute(shelfRequest)
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
@@ -761,4 +767,311 @@ test('a genre picked by hand survives a reload and narrows the shelf', async ({ 
   await expect(books.getByRole('button', { name: `Open ${EPUB_TITLE}` })).toBeVisible()
   await expect(books.getByRole('button', { name: `Open ${NEIGHBOUR_TITLE}` })).toHaveCount(0)
   await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
+})
+
+/**
+ * Rows straight into the smoke library: importing seventy files would test the
+ * importer, which `books.test.ts` already does, not the page (ADR-0039).
+ * Returns the library's total, read with the same query the route answers with,
+ * so the expectation does not depend on how many books the tests above
+ * imported.
+ *
+ * Idempotent on purpose. `smoke:seed` runs once per Playwright invocation and
+ * the web server is never reused, but a CI retry re-runs the whole serial group
+ * against the same database: a second batch of seventy rows would make the
+ * library total a lie and the "Load more" count unprovable.
+ */
+function seedFiller(count: number): number {
+  const db = new Database(resolve(smoke.databasePath))
+  db.pragma('busy_timeout = 5000')
+
+  const insert = db.prepare(
+    `insert into book (title, format, path, size, hash, original_name, title_source, added_at, updated_at)
+     values (?, 'epub', ?, 1024, ?, ?, 'file', ?, ?)`,
+  )
+  const now = Date.now()
+
+  try {
+    db.transaction(() => {
+      /* the hash prefix is this seeder's own tag: a retry replaces its batch */
+      db.prepare(`delete from book where hash like 'smoke-filler-%'`).run()
+
+      for (let index = 0; index < count; index += 1) {
+        const name = `smoke-filler-${index}`
+        insert.run(
+          `Shelf filler ${index}`,
+          `books/${name}.epub`,
+          name,
+          `${name}.epub`,
+          now + index,
+          now + index,
+        )
+      }
+    })()
+
+    /* the route's own totals statement, without the filters: the shelf's total */
+    const row = db
+      .prepare('select count(*) as total from book b left join progress p on p.book_id = b.id')
+      .get() as { total: number }
+    return row.total
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * The library is bigger than one page: the first request is bounded, the rest
+ * arrives from a control the keyboard can reach, and a search finds a book
+ * that was never loaded — because the search is the server's, not a filter
+ * over the page (ADR-0039).
+ */
+test('a shelf larger than one page shows sixty, then loads the rest on request', async ({
+  page,
+}) => {
+  const total = seedFiller(70)
+  expect(total).toBeGreaterThan(60)
+
+  await signIn(page)
+
+  const books = shelf(page, 'All books')
+  const open = books.getByRole('button', { name: /^Open / })
+
+  /* page one is sixty covers, and the header says so without lying about the library */
+  await expect(open).toHaveCount(60)
+  await expect(page.getByText(`60 of ${total} books`)).toBeVisible()
+
+  /* "Shelf filler 0" is the oldest filler: it is not among the sixty loaded */
+  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
+  await search.fill('filler 0')
+  await expect(open).toHaveCount(1)
+  await expect(books.getByRole('button', { name: 'Open Shelf filler 0' })).toBeVisible()
+
+  await search.fill('')
+  await expect(open).toHaveCount(60)
+
+  const more = page.getByRole('button', { name: 'Load more' })
+  await expect(more).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText(`Showing 60 of ${total}`)
+
+  /* the button is a real control, not a scroll listener: focus it and press Enter */
+  await more.focus()
+  await page.keyboard.press('Enter')
+
+  await expect(open).toHaveCount(total)
+  await expect(more).toHaveCount(0)
+})
+
+/** The catalogue copy the browser keeps, in the order it wrote it. */
+async function storedCatalogue(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const raw = window.localStorage.getItem('library-catalogue')
+    if (!raw) return []
+
+    const parsed = JSON.parse(raw) as { books: { id: number }[] }
+    return parsed.books.map((book) => book.id)
+  })
+}
+
+/**
+ * The copy on this device is every page it has seen, not the page on screen.
+ * `load` used to store the answer to its own request, so one search replaced
+ * the shelf with its single hit and a cold offline boot showed that hit as "the
+ * catalogue saved on this device" — taking a book saved for offline reading
+ * with it whenever it was not among the hits (ADR-0031, ADR-0039).
+ */
+test('a search widens the stored catalogue instead of replacing it', async ({ page }) => {
+  seedFiller(70)
+  await signIn(page)
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(60)
+
+  /* page one and the reading rail are what the device has seen so far */
+  const stored = () => storedCatalogue(page).then((ids) => ids.length)
+  await expect.poll(stored).toBeGreaterThanOrEqual(60)
+  const before = await storedCatalogue(page)
+
+  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
+  await search.fill('filler 0')
+  /* one batch of fillers, so the oldest one is exactly one row */
+  await expect(books.getByRole('button', { name: 'Open Shelf filler 0' })).toHaveCount(1)
+
+  /* the hit joins the copy, and not one of the books already there is dropped */
+  await expect
+    .poll(async () => {
+      const after = await storedCatalogue(page)
+      return before.every((id) => after.includes(id)) && after.length > before.length
+    })
+    .toBe(true)
+})
+
+/**
+ * A subject with a hyphen is one word to the file and two to the reader. The
+ * server folds `-` to a space, so `q=body mind` answers with the book; the
+ * client used to re-filter that answer with a narrower rule (raw subjects in a
+ * joined string), drop the hit, and draw "No books match" under a header that
+ * said it matched. A live page is the answer, not a draft to correct (F1).
+ */
+test('a hyphenated subject is found by the words a reader types', async ({ page }) => {
+  const title = 'Hyphenated Subject'
+  await signIn(page)
+  await importBook(
+    page,
+    'hyphenated.epub',
+    buildReadableEpub({ title, subjects: ['Body-Mind-Spirit'] }),
+  )
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toBeVisible()
+
+  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
+  await search.fill('body mind')
+
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toBeVisible()
+  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(1)
+
+  await search.fill('')
+})
+
+/**
+ * The genre row is the library's facet, so a chip outlives the book that gave
+ * it to the row. Deleting the last book of a genre has to take its chip with
+ * it at once; otherwise the chip stays and opens an empty shelf until a reload
+ * (F4).
+ */
+test('deleting the last book of a genre takes its chip with it', async ({ page }) => {
+  const title = 'Ephemeral Poetry'
+  await signIn(page)
+  await importBook(
+    page,
+    'ephemeral.epub',
+    buildReadableEpub({ title, subjects: ['Poetry'] }),
+  )
+
+  /* The chip drawn right after an import comes from the loaded book, and the
+     import only calls `add()`: the server's facet is still empty, so the chip
+     would vanish with the book whether the facet is trimmed or not, and the
+     test would pass with the fix removed. A reload asks the server for the
+     genre row, so Poetry is in the facet — the one set the trim can empty. */
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  const genres = page.getByRole('group', { name: 'Filter by genre' })
+  const poetry = genres.getByRole('button', { name: 'Poetry' })
+  await expect(poetry).toBeVisible()
+
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  const confirm = page.getByRole('dialog', { name: `Delete "${title}"?` })
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(confirm).toHaveCount(0)
+
+  await expect(shelf(page, 'All books').getByRole('button', { name: `Open ${title}` })).toHaveCount(0)
+  await expect(poetry).toHaveCount(0)
+})
+
+/** One progress row the way the reader writes it, so a book is on the rail. */
+function markReading(...titles: string[]): void {
+  const db = new Database(resolve(smoke.databasePath))
+
+  try {
+    const row = db
+      .prepare(`select id from book where title in (${titles.map(() => '?').join(', ')}) limit 1`)
+      .get(...titles) as { id: number } | undefined
+    if (!row) throw new Error(`no book titled ${titles.join(' or ')}`)
+
+    const now = Date.now()
+    db.prepare(
+      `insert or replace into progress (book_id, cfi, fraction, section, updated_at, captured_at)
+       values (?, 'epubcfi(/6/2!/4/2)', 0.25, 0, ?, ?)`,
+    ).run(row.id, now, now)
+  } finally {
+    db.close()
+  }
+}
+
+/**
+ * The rail is its own query, so it is its own state: an edit patched the shelf
+ * and the snapshot and left the rail's card with the title the book no longer
+ * had, until a full load. Both lists hold the same book, so both are patched
+ * (F3).
+ */
+test('editing a book on the rail updates the card without a reload', async ({ page }) => {
+  const title = 'Rail Novel'
+  const renamed = 'Rail Novel Retitled'
+
+  await signIn(page)
+  await importBook(page, 'rail-novel.epub', buildReadableEpub({ title }))
+  markReading(title, renamed)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  const rail = shelf(page, 'Continue reading')
+  await expect(rail.getByRole('button', { name: `Open ${title}` })).toBeVisible()
+
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Edit details' })
+  await dialog.getByLabel('Title', { exact: true }).fill(renamed)
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  /* the same book, both places: the rail card is not a copy of the old row.
+     `exact` because the new title contains the old one */
+  await expect(rail.getByRole('button', { name: `Open ${renamed}` })).toBeVisible()
+  await expect(rail.getByRole('button', { name: `Open ${title}`, exact: true })).toHaveCount(0)
+})
+
+/**
+ * A book saved for offline reading is readable whatever page it is on. The
+ * Offline chip used to narrow only the loaded page, so a saved book older than
+ * page one was gone with the network off — and the empty state offered `Load
+ * more`, the one control that cannot help there because the snapshot has no
+ * cursor (F2). The device has the book's detail: the Offline shelf is that set.
+ */
+test('the offline shelf shows a saved book older than the loaded page', async ({ page, context }) => {
+  const title = 'Buried Offline Book'
+  await signIn(page)
+
+  /* save it while it is still on page one ... */
+  await importBook(
+    page,
+    'buried-offline.epub',
+    buildReadableEpub({ title, subjects: ['Fiction'] }),
+  )
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('On device')).toBeVisible()
+  await page.getByRole('button', { name: 'Close panel' }).click()
+
+  /* ... then bury it under a page and a bit of newer books */
+  expect(seedFiller(70)).toBeGreaterThan(61)
+
+  /* the shell has to be in the cache before the network goes */
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true)
+
+  await page.reload()
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(60)
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toHaveCount(0)
+
+  await context.setOffline(true)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+
+  const filters = page.getByRole('group', { name: 'Filter the shelf' })
+  const offline = filters.getByRole('button', { name: 'Offline' })
+  await offline.click()
+  await expect(offline).toHaveAttribute('aria-pressed', 'true')
+
+  /* the device's own set, counted as the device's set: one sentence, one set */
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toBeVisible()
+  await expect(page.getByText('book saved on this device')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
+
+  await context.setOffline(false)
 })

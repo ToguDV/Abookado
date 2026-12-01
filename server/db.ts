@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { foldForSearch } from '../shared/search.ts'
 
 export type Db = Database.Database
 
@@ -145,6 +146,16 @@ export const MIGRATIONS = [
 
   create index annot_book on annot(book_id, created_at desc);
   `,
+  /* 7 — the shelf is a page, not the whole library (ADR-0039). A keyset cursor over
+   * (added_at desc, id desc) needs both columns in one index; the single-column
+   * index it replaces is covered by this one's leftmost prefix. The rail orders
+   * by the progress clock, so that column gets one too. */
+  `
+  create index book_added_at_id on book(added_at desc, id desc);
+  drop index book_added_at;
+
+  create index progress_updated_at on progress(updated_at desc);
+  `,
 ]
 
 export function openDatabase(path: string): Db {
@@ -155,6 +166,11 @@ export function openDatabase(path: string): Db {
   db.pragma('synchronous = NORMAL')
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')
+  /* the one folding rule both the client filter and the server search use
+   * (ADR-0039); deterministic, so SQLite may reuse an answer within a statement */
+  db.function('fold', { deterministic: true }, (value) =>
+    typeof value === 'string' ? foldForSearch(value) : '',
+  )
   migrate(db)
   return db
 }
