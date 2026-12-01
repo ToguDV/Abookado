@@ -7,13 +7,27 @@ export type SessionRow = {
   userId: number
   username: string
   expiresAt: number
+  /** True when this lookup moved `expires_at`, so the caller must re-send the cookie. */
+  renewed: boolean
+}
+
+/**
+ * How long a session lasts and how often it may be extended. The renewal is on
+ * a budget: one write per `renewAfterMs` at most, so an ordinary request stays
+ * one indexed read (ADR-0017, narrowed by ADR-0041).
+ */
+export type SessionPolicy = {
+  ttlMs: number
+  renewAfterMs: number
 }
 
 type SessionFields = {
   token_hash: string
   user_id: number
   username: string
+  created_at: number
   expires_at: number
+  renewed_at: number | null
 }
 
 const TOKEN_BYTES = 32
@@ -43,11 +57,22 @@ export function createSession(
   return { token, expiresAt }
 }
 
-export function findSession(db: Db, token: string, now = Date.now()): SessionRow | null {
+/**
+ * One indexed read. With a policy, a session that has not been touched for
+ * `renewAfterMs` is extended to `now + ttlMs` in the same call and reported as
+ * `renewed`, so the caller can re-send the cookie; without one it is a pure
+ * read, which is what the remaining tests and helpers want.
+ */
+export function findSession(
+  db: Db,
+  token: string,
+  now = Date.now(),
+  policy?: SessionPolicy,
+): SessionRow | null {
   const tokenHash = hashToken(token)
   const row = db
     .prepare(
-      `select s.token_hash, s.user_id, s.expires_at, u.username
+      `select s.token_hash, s.user_id, s.created_at, s.expires_at, s.renewed_at, u.username
          from session s
          join user u on u.id = s.user_id
         where s.token_hash = ?`,
@@ -61,12 +86,38 @@ export function findSession(db: Db, token: string, now = Date.now()): SessionRow
     return null
   }
 
+  const renewed = policy ? renewSession(db, row, now, policy) : null
+
   return {
     tokenHash: row.token_hash,
     userId: row.user_id,
     username: row.username,
-    expiresAt: row.expires_at,
+    expiresAt: renewed ?? row.expires_at,
+    renewed: renewed !== null,
   }
+}
+
+/**
+ * The renewal budget, as one `update`. A row renewed less than `renewAfterMs`
+ * ago is left alone: a burst of requests on the same day is reads only.
+ */
+function renewSession(
+  db: Db,
+  row: SessionFields,
+  now: number,
+  policy: SessionPolicy,
+): number | null {
+  const lastRenewal = row.renewed_at ?? row.created_at
+  if (now - lastRenewal < policy.renewAfterMs) return null
+
+  const expiresAt = now + policy.ttlMs
+  db.prepare('update session set expires_at = ?, renewed_at = ? where token_hash = ?').run(
+    expiresAt,
+    now,
+    row.token_hash,
+  )
+
+  return expiresAt
 }
 
 export function deleteSession(db: Db, token: string): void {

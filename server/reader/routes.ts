@@ -106,9 +106,9 @@ type AnnotationParams = { id: number; annotationId: string }
 
 export function registerReaderRoutes(
   app: FastifyInstance,
-  { db, config }: { db: Db; config: Config },
+  { db, config, now }: { db: Db; config: Config; now?: () => number },
 ) {
-  const guard = requireSession(db, config)
+  const guard = requireSession(db, config, now)
 
   app.get<{ Params: BookParams }>(
     '/api/books/:id/progress',

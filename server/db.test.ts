@@ -118,6 +118,56 @@ test('the annotation rebuild gives every stored row a uuid and keeps its data', 
   db.close()
 })
 
+test('an existing session survives the sliding-renewal migration', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  /* a library exactly as version 6 left it, with a session already in use */
+  const before = new Database(path)
+  for (const migration of MIGRATIONS.slice(0, 6)) before.exec(migration)
+  before.pragma('user_version = 6')
+
+  const now = Date.UTC(2026, 0, 2)
+  before
+    .prepare(
+      `insert into user (id, username, password_hash, created_at, updated_at)
+       values (1, 'owner', 'scrypt$1$1$1$salt$key', ?, ?)`,
+    )
+    .run(now, now)
+  before
+    .prepare(
+      `insert into session (token_hash, user_id, created_at, expires_at, user_agent)
+       values ('hash', 1, ?, ?, 'test')`,
+    )
+    .run(now, now + 1000)
+  before.close()
+
+  const db = openDatabase(path)
+
+  const session = db
+    .prepare('select token_hash, expires_at, renewed_at from session')
+    .get() as { token_hash: string; expires_at: number; renewed_at: number | null }
+  assert.equal(session.token_hash, 'hash', 'a signed-in device is not logged out by the migration')
+  assert.equal(session.expires_at, now + 1000)
+  assert.equal(session.renewed_at, null, 'never renewed: the budget starts at created_at')
+
+  const failure = db
+    .prepare(
+      `insert into login_failure (key, count, reset_at) values ('127.0.0.1', 10, ?)
+       returning count`,
+    )
+    .get(now + 1000) as { count: number }
+  assert.equal(failure.count, 10)
+
+  const index = db
+    .prepare("select 1 from sqlite_master where type = 'index' and name = 'login_failure_reset'")
+    .get()
+  assert.ok(index, 'the prune walks an index, not the table')
+
+  db.close()
+})
+
 /**
  * Version 6 is what shipped before the tombstones (ADR-0040): uuids and no
  * `deleted_at`. A library that old has to open, keep its rows visible, and

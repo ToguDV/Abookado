@@ -119,9 +119,9 @@ function errorCode(error: unknown): string {
 
 export function registerBookRoutes(
   app: FastifyInstance,
-  { db, config, storage }: { db: Db; config: Config; storage: Storage },
+  { db, config, storage, now }: { db: Db; config: Config; storage: Storage; now?: () => number },
 ) {
-  const guard = requireSession(db, config)
+  const guard = requireSession(db, config, now)
 
   app.get<{ Querystring: BookListQuery }>(
     '/api/books',
