@@ -87,8 +87,9 @@ against **this** book and drops it if it no longer resolves. Relocations are wri
 900 ms and flushed on close, `pagehide` and `visibilitychange`. Selecting a passage opens a small
 palette: four highlight colours or a note. That works in a reflowed EPUB and inside a PDF's text
 layer, and a fixed-layout page keeps a page bookmark as well. The annotations drawer lists
-bookmarks, highlights and notes, jumps to them and edits/deletes them (ADR-0034). A CFI is never
-reused across books (ADR-0010, ADR-0022).
+bookmarks, highlights and notes, jumps to them and edits/deletes them (ADR-0034); the list arrives
+in pages of 200 and the client walks them, so a book with a thousand notes is bounded answers
+rather than one (ADR-0047). A CFI is never reused across books (ADR-0010, ADR-0022).
 
 ### Install and read offline
 

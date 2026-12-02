@@ -2419,3 +2419,55 @@ difference between a shelf that keeps up and a filter box that stalls the reader
   a delete move the index with the book (`server/pages.test.ts`, 95 green).
 - What is still O(library) on a shelf load is the header's `count`/`sum` over `book` (~0.2 ms at
   3,000 rows) and the first page's own keyset, which is O(page) by construction.
+
+## ADR-0047 — The annotation list is a page, and the cursor is the order
+
+**Status** Accepted · 2026-12-02
+
+**Context.** `GET /api/books/:id/annotations` answered every live row for a book. That was a
+reasonable read of "the reader paints all of them" while a book carried dozens: the drawer is a
+scroll, and the client needs every highlight on open. The load test found the shape's ceiling —
+24,000 annotations replayed onto a handful of books dropped the route from 3,092 to 1,304 req/s and
+turned one answer into megabytes. Measured with 10,000 annotations on one book, on one pinned core:
+**2.2 MB and 32–46 ms per request**, every time a device opened the book, and the whole payload was
+parsed on the device.
+
+**Decision.**
+
+- **A page, with a keyset cursor over `(created_at, rowid)`.** Those two columns are the order the
+  route already used (`created_at desc, rowid desc`) — the rowid is the tiebreaker, because two
+  annotations can share a capture time and an offset would duplicate or skip one at a boundary. The
+  `annot_live` partial index already orders by that pair (rowid is every index's last key), so a
+  page costs the same wherever it starts; no new index and no migration.
+- **200 by default, 500 at most, and `limit=9999` is a 400.** The page is for the drawer and the
+  reader's first paint; an answer nobody bounded is how a single book becomes a memory problem.
+- **The client walks the pages, not the components.** `app/lib/api.ts#listAnnotations` keeps its
+  signature (`Promise<ReaderAnnotation[]>`) and loops over `nextCursor`, so `ReaderScreen` and the
+  offline copy neither know nor care. A cursor that repeats itself ends the walk: the server never
+  mints one, and a loop that cannot terminate must not be discovered in the field.
+- **A cursor this server did not mint is a `400`**, exactly as the shelf's is (ADR-0039) — page two
+  of an order that does not exist is not an empty page.
+- **Tombstones stay invisible and do not disturb a walk.** The `deleted_at is null` filter is
+  unchanged (ADR-0040), so a row deleted between two pages is simply absent from the second: it is
+  never resurrected and it never shortens a page with a gap.
+
+**Alternatives considered.**
+
+- **`LIMIT`/`OFFSET` paging.** Simple, and wrong under the one writer this table has: an annotation
+  created (or swept by a replay) while a device pages shifts every later offset, so a row is served
+  twice or not at all.
+- **A hard cap with no cursor** (`limit 500`, silently). Cheapest, and it hides highlights: the
+  reader would paint a book's first 500 and not the rest, with nothing on screen to say so.
+- **Leaving it unbounded and relying on "nobody has that many".** The queue makes that false: an
+  offline device replays creates until it reconnects, and the list is the read side of that queue.
+
+**Consequences.**
+
+- The same 10,000-annotation book answers in **3.2 ms and 44 KB** (200 rows) instead of 32–46 ms
+  and 2.2 MB; the device still ends up with all 10,000 rows, ten times over a bounded answer.
+- The wire type gained `nextCursor` on `AnnotationListResponse`, and the route gained `cursor` and
+  `limit` — a client that ignores the cursor sees the newest 200, which is what a stale shell gets
+  for free rather than a broken screen.
+- `server/reader.test.ts` walks 460 annotations including capture-time ties across page boundaries,
+  asserts every row appears exactly once, that a tombstone between pages neither resurrects nor
+  shortens, and that a foreign cursor and a too-large limit are both `400` (95 tests green).

@@ -413,7 +413,7 @@ test('an annotation keeps the id the client minted, so a replay is not a second 
   assert.equal(elsewhere.statusCode, 404)
   assert.deepEqual(
     (await listAnnotationsOf(app, cookie, book.id)).json(),
-    { annotations: [stored] },
+    { annotations: [stored], nextCursor: null },
     'the first book keeps its row, untouched',
   )
 
@@ -688,7 +688,7 @@ test('a second book owns its progress and annotations and book 1 stays untouched
   ])
   assert.deepEqual(
     (await listAnnotationsOf(app, cookie, first.id)).json(),
-    { annotations: [] },
+    { annotations: [], nextCursor: null },
     'a cross-book PATCH or DELETE must not move the row to book 1',
   )
 
@@ -709,6 +709,124 @@ test('a second book owns its progress and annotations and book 1 stays untouched
     .prepare('select count(*) as count from progress where cfi = ?')
     .get(ghostCfi) as { count: number }
   assert.equal(ghostRows.count, 0)
+
+  await app.close()
+})
+
+test('the annotation list is a page, and the cursor walks it exactly once', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Busy Book')
+
+  const create = (index: number, createdAt: number) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/books/${book.id}/annotations`,
+      headers: { cookie },
+      payload: {
+        kind: 'highlight',
+        cfi: `epubcfi(/6/4!/4/2,/1:${index},/1:${index + 4})`,
+        excerpt: `passage ${index}`,
+        /* every tenth shares a capture time with its neighbour, so a page
+           boundary can land inside a tie and the cursor has to survive it */
+        createdAt,
+      },
+    })
+
+  const total = 460
+  const base = Date.UTC(2026, 0, 1)
+  for (let index = 0; index < total; index += 1) {
+    const response = await create(index, base + Math.floor(index / 2) * 1000)
+    assert.equal(response.statusCode, 201)
+  }
+
+  const first = await listAnnotationsOf(app, cookie, book.id)
+  assert.equal(first.statusCode, 200)
+  const firstPage = first.json() as AnnotationListResponse
+  assert.equal(firstPage.annotations.length, 200, 'the default page is bounded')
+  assert.ok(firstPage.nextCursor, 'and it says there is more')
+
+  /* walking has to see every row once, newest first, ties included */
+  const seen: string[] = []
+  let cursor: string | null = firstPage.nextCursor
+  let pages = 1
+  let previous: number | null = null
+  const checkOrder = (createdAt: number) => {
+    if (previous !== null) {
+      assert.ok(createdAt <= previous, 'a page keeps the newest-first order')
+    }
+    previous = createdAt
+  }
+  for (const row of firstPage.annotations) {
+    seen.push(row.id)
+    checkOrder(row.createdAt)
+  }
+
+  while (cursor) {
+    const next: string = cursor
+    const response: Awaited<ReturnType<typeof app.inject>> = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/annotations?cursor=${encodeURIComponent(next)}`,
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 200)
+    const page = response.json() as AnnotationListResponse
+    assert.ok(page.annotations.length <= 200)
+    for (const row of page.annotations) {
+      seen.push(row.id)
+      checkOrder(row.createdAt)
+    }
+    cursor = page.nextCursor
+    pages += 1
+    assert.ok(pages < 10, 'the walk terminates')
+  }
+
+  assert.equal(seen.length, total, 'every annotation is on exactly one page')
+  assert.equal(new Set(seen).size, total, 'no row is repeated across a page boundary')
+
+  /* the limit is honoured, and a cursor the server did not mint is a 400 */
+  const small = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/annotations?limit=25`,
+    headers: { cookie },
+  })
+  assert.equal((small.json() as AnnotationListResponse).annotations.length, 25)
+
+  for (const bad of ['not-a-cursor', 'MTIz', 'c29tZXRoaW5nOmVsc2U']) {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/annotations?cursor=${bad}`,
+      headers: { cookie },
+    })
+    assert.equal(response.statusCode, 400, `${bad} is not a cursor`)
+  }
+
+  const tooBig = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/annotations?limit=9999`,
+    headers: { cookie },
+  })
+  assert.equal(tooBig.statusCode, 400, 'a page cannot be asked to be unbounded')
+
+  /* a tombstone between two pages neither resurrects nor skips a row */
+  const doomed = firstPage.annotations[0]
+  const removed = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${book.id}/annotations/${doomed.id}`,
+    headers: { cookie },
+  })
+  assert.equal(removed.statusCode, 204)
+
+  const resumed = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/annotations?cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+    headers: { cookie },
+  })
+  const resumedPage = resumed.json() as AnnotationListResponse
+  assert.ok(
+    !resumedPage.annotations.some((row) => row.id === doomed.id),
+    'a deleted row does not come back on the next page',
+  )
+  assert.equal(resumedPage.annotations.length, 200, 'and it does not shorten the page')
 
   await app.close()
 })

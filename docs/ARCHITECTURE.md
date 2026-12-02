@@ -172,7 +172,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache |
 | `GET /api/books/:id/progress` | the saved position or `null` |
 | `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
-| `GET /api/books/:id/annotations` | bookmarks, highlights and notes for this book |
+| `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
 | `DELETE /api/books/:id/annotations/:annotationId` | remove one annotation |

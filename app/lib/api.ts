@@ -315,10 +315,30 @@ export function saveProgress(
   }))
 }
 
-export function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
-  return request<AnnotationListResponse>(`/api/books/${bookId}/annotations`).then(
-    (response) => response.annotations,
-  )
+/**
+ * Every annotation of a book. The route answers a page (ADR-0047) and the reader
+ * paints all of them, so the pages are walked here instead of in each caller: a
+ * book with five hundred notes is a handful of bounded answers, not one big one.
+ * A cursor that repeats itself ends the walk — the server never mints one, but a
+ * loop that cannot terminate is not a bug to discover in the field.
+ */
+export async function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
+  const annotations: ReaderAnnotation[] = []
+  const seen = new Set<string>()
+
+  let cursor: string | null = null
+  do {
+    const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    const page = await request<AnnotationListResponse>(`/api/books/${bookId}/annotations${query}`)
+    annotations.push(...page.annotations)
+    cursor = page.nextCursor
+    if (cursor) {
+      if (seen.has(cursor)) break
+      seen.add(cursor)
+    }
+  } while (cursor)
+
+  return annotations
 }
 
 export function createAnnotation(

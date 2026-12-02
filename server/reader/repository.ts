@@ -125,21 +125,84 @@ export function saveProgress(
   return progress ? { progress, applied: result.changes > 0 } : null
 }
 
-export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | null {
+/** The drawer's page and the reader's first paint: small enough to bound one answer. */
+export const ANNOTATION_PAGE_SIZE = 200
+/** A device replaying a queue cannot ask for more than this in one request. */
+export const ANNOTATION_PAGE_SIZE_MAX = 500
+
+/** Where a page ended: the pair the order is defined by, which is not the id. */
+export type AnnotationCursor = { createdAt: number; rowid: number }
+
+/**
+ * Opaque on purpose, and the same shape as the shelf's: the order it points
+ * into is the server's business (ADR-0039, ADR-0047).
+ */
+export function encodeAnnotationCursor(cursor: AnnotationCursor): string {
+  return Buffer.from(`${cursor.createdAt}:${cursor.rowid}`, 'utf8').toString('base64url')
+}
+
+export function decodeAnnotationCursor(value: string): AnnotationCursor | null {
+  const match = /^(\d{1,16}):(\d{1,16})$/.exec(Buffer.from(value, 'base64url').toString('utf8'))
+  if (!match) return null
+
+  const createdAt = Number(match[1])
+  const rowid = Number(match[2])
+  return Number.isSafeInteger(createdAt) && rowid > 0 ? { createdAt, rowid } : null
+}
+
+export function annotationPageSize(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return ANNOTATION_PAGE_SIZE
+  return Math.min(ANNOTATION_PAGE_SIZE_MAX, Math.max(1, Math.trunc(limit)))
+}
+
+export type AnnotationPage = {
+  annotations: ReaderAnnotation[]
+  nextCursor: string | null
+}
+
+/**
+ * One page of a book's annotations, newest first. The cursor is a keyset over
+ * `(created_at, rowid)` — the same pair the order uses, because two annotations
+ * can share a capture time and a page boundary must not duplicate or skip one.
+ * `annot_live` already orders by it (rowid is every index's last key), so a
+ * page costs the same wherever it starts.
+ */
+export function listAnnotations(
+  db: Db,
+  bookId: number,
+  options: { limit?: number; after?: AnnotationCursor | null } = {},
+): AnnotationPage | null {
   if (!bookExists(db, bookId)) return null
 
+  const limit = annotationPageSize(options.limit)
+  const after = options.after ?? null
+  const keyset = after ? 'and (created_at < ? or (created_at = ? and rowid < ?))' : ''
+  const values = after ? [bookId, after.createdAt, after.createdAt, after.rowid] : [bookId]
+
   /* a tombstone is not an annotation: it is the record that one is gone
-   * (ADR-0040), and nothing on the wire ever sees it */
+   * (ADR-0040), and nothing on the wire ever sees it. One row beyond the page
+   * answers "is there another" without a second count. */
   const rows = db
     .prepare(
-      `select ${ANNOTATION_COLUMNS}
+      `select ${ANNOTATION_COLUMNS}, rowid as page_rowid
          from annot
-        where book_id = ? and deleted_at is null
-        order by created_at desc, rowid desc`,
+        where book_id = ? and deleted_at is null ${keyset}
+        order by created_at desc, rowid desc
+        limit ?`,
     )
-    .all(bookId) as AnnotationRow[]
+    .all(...values, limit + 1) as Array<AnnotationRow & { page_rowid: number }>
 
-  return rows.map(toAnnotation)
+  const hasMore = rows.length > limit
+  const pageRows = hasMore ? rows.slice(0, limit) : rows
+  const last = pageRows.at(-1)
+
+  return {
+    annotations: pageRows.map(toAnnotation),
+    nextCursor:
+      hasMore && last
+        ? encodeAnnotationCursor({ createdAt: last.created_at, rowid: last.page_rowid })
+        : null,
+  }
 }
 
 export type CreatedAnnotation =
