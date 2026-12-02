@@ -166,7 +166,9 @@ async function main() {
     if (sessions.count > 0) {
       console.log(`  Revoked ${sessions.count} open session(s).`)
     }
-    console.log('  Next: npm run dev, then sign in at /app/')
+    /* the app answers `/`, not `/app/` (ADR-0027), and the same CLI runs inside
+       the container where `npm run dev` means nothing */
+    console.log('  Next: start the app, then sign in at /')
   } finally {
     rl?.close()
     db.close()

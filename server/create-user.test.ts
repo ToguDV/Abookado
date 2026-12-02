@@ -53,7 +53,9 @@ test('names every prompt and reports success (non-interactive)', () => {
   assert.match(stdout, /Reading the credential from stdin \(confirmation is skipped\)/)
   assert.match(stdout, /Password \(from stdin\):/)
   assert.match(stdout, /Created the credential for "owner"/)
-  assert.match(stdout, /npm run dev/)
+  /* the app answers `/`, and the same CLI runs in the container where a dev
+     server is not a thing: the signpost names the path, not the command */
+  assert.match(stdout, /sign in at \//)
   assert.ok(existsSync(database))
 
   const owner = ownerRow(database)
