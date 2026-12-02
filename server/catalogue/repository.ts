@@ -257,9 +257,12 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
    * through the JavaScript `fold`, so no index could ever be used (ADR-0046). */
   const folded = foldForSearch(query.q ?? '')
   if (folded) {
-    if (folded.length < FTS_MIN_NEEDLE) {
-      /* a trigram index cannot answer fewer than three characters; the same
-       * folded columns still make this one scan of the index, not the library */
+    /* code points, not UTF-16 units: the tokenizer counts characters, so two
+     * emoji are two characters and belong in the fallback */
+    if ([...folded].length < FTS_MIN_NEEDLE) {
+      /* a trigram index cannot answer fewer than three characters. This is
+       * still a scan of the library — the win is that the comparison happens
+       * against pre-folded columns instead of a JavaScript `fold` per row */
       const pattern = likePattern(folded)
       filters.push(`b.id in (
         select rowid from book_search
@@ -366,10 +369,10 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
     .get(...filterValues) as { total: number; bytes: number }
 
   /* the chip row is the library's genres, not the page's: a chip that only
-   * appears after loading page two would be a discovery trap */
-  /* twelve genres over every link in the catalogue: the `exists` walks the tag
-   * table and probes `book_tag(tag_id)` (migration 11) instead of scanning the
-   * links and sorting them into a temp b-tree */
+   * appears after loading page two would be a discovery trap. Twelve genres
+   * over every link in the catalogue: `exists` walks the tag table and probes
+   * `book_tag(tag_id)` (migration 11) instead of scanning the links and sorting
+   * them into a temp b-tree */
   const carried = db
     .prepare(
       `select t.name

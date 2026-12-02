@@ -282,6 +282,32 @@ export const MIGRATIONS = [
      where rowid = old.book_id;
   end;
 
+  /* A rename is the one write that changes indexed text without touching
+     book_author or book_tag: nothing renames a person or a tag today, and the
+     trigger is what keeps "the index is exact" a fact rather than a promise. */
+  create trigger book_search_person_au after update of name on person begin
+    update book_search set authors = (
+      select coalesce(group_concat(fold(p.name), char(10)), '')
+        from book_author ba join person p on p.id = ba.person_id
+       where ba.book_id = book_search.rowid
+    ) where rowid in (select book_id from book_author where person_id = new.id);
+  end;
+
+  create trigger book_search_tag_name_au after update of name on tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = book_search.rowid
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = book_search.rowid
+      )
+     where rowid in (select book_id from book_tag where tag_id = new.id);
+  end;
+
   /* existing shelves: one pass, before any request can arrive */
   insert into book_search (rowid, title, authors, tags, tags_spaced)
   select b.id,

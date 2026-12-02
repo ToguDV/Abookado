@@ -240,9 +240,20 @@ test('search folds diacritics and case, and hits title, authors, subjects and ge
   assert.deepEqual(await titles('body mind'), ['The Whole Self'])
   assert.deepEqual(await titles('body-mind'), ['The Whole Self'])
 
-  /* a wildcard in the needle is a character, not a permission */
+  /* a wildcard in the needle is a character, not a permission — on the short
+     path (a LIKE) and on the trigram path, where a phrase is what is matched */
   assert.deepEqual(await titles('%'), [])
   assert.deepEqual(await titles('_'), [])
+
+  seed(db, { title: 'At 100% Scale', subjects: ['Under_Score'] })
+  assert.deepEqual(await titles('100%'), ['At 100% Scale'])
+  assert.deepEqual(await titles('nder_sc'), ['At 100% Scale'])
+  assert.deepEqual(await titles('0% S'), ['At 100% Scale'])
+
+  /* two emoji are two characters, not four UTF-16 units: the trigram index has
+     nothing to answer, so the fallback has to catch it */
+  seed(db, { title: 'Two 🜁🜂 Signs' })
+  assert.deepEqual(await titles('🜁🜂'), ['Two 🜁🜂 Signs'])
 })
 
 test('the search index follows an edit and a delete, and stays a substring', async () => {
@@ -287,6 +298,28 @@ test('the search index follows an edit and a delete, and stays a substring', asy
   deleteBook(db, book.id)
   assert.deepEqual(await titles('quoted'), [])
   assert.deepEqual(await titles('austerlitz'), [])
+})
+
+test('renaming an author or a tag moves the index with it', async () => {
+  const { app, db, cookie } = setup()
+  seed(db, { title: 'Austerlitz', authors: ['W. G. Sebald'], subjects: ['Memory'], genres: ['fiction'] })
+
+  const found = async (q: string) => {
+    const response = await get(app, cookie, `q=${encodeURIComponent(q)}`)
+    return (response.json() as BookListResponse).books.map((book) => book.title)
+  }
+
+  assert.deepEqual(await found('sebald'), ['Austerlitz'])
+  assert.deepEqual(await found('memory'), ['Austerlitz'])
+
+  /* nothing renames a person or a tag yet; the triggers are what make the
+     index exact for whoever adds that route (ADR-0046) */
+  db.prepare("update person set name = 'Winfried Georg Sebald'").run()
+  db.prepare("update tag set name = 'Memory Lane' where name = 'Memory'").run()
+
+  assert.deepEqual(await found('sebald'), ['Austerlitz'], 'the new name matches')
+  assert.deepEqual(await found('memory lane'), ['Austerlitz'])
+  assert.deepEqual(await found('winfried'), ['Austerlitz'])
 })
 
 test('format, genre and needsReview narrow the same query the count reports', async () => {
