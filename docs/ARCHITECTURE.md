@@ -317,6 +317,47 @@ are never collapsed into genres.
 
 Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives in the app.
 
+## Deployment (Docker)
+
+Two containers and a volume, because the API never served the app: **`api`** is Node running
+`server/index.ts` (the project has no emit step, so `tsx` runs the TypeScript), **`web`** is
+unprivileged nginx serving `dist/` at `/` and `/components` and proxying `/api`, and
+`library-data` is `DATA_DIR` — `library.db` plus the content-addressed `books/` and `covers/`.
+`TRUST_PROXY` is `true` in compose because the proxy is always there. Measured on the build host
+with cgroup limits (limits are the compose ones, not the host's):
+
+| | 512 MB / 1 core | 256 MB / 0.5 core | 128 MB / 0.25 core | 64 MB / 0.25 core |
+| --- | --- | --- | --- | --- |
+| `GET /api/books?limit=60` | 686 req/s | 274 req/s | 130 req/s | 147 req/s |
+| shelf + detail + cover + progress (browser mix) | 1045 req/s | 453 req/s | 201 req/s | 209 req/s |
+| single client: sign-in + shelf, EPUB, PDF | 667 ms · 1.1 s · 0.9 s | — | 1.2 s · 1.4 s · 1.4 s | 1.2 s · 1.9 s · 1.5 s |
+
+The app is CPU-bound long before it is memory-bound: no limit tested produced an error, an
+OOM kill or a lost request, and the heap stays ~50–95 MB (V8 grows into the ceiling it is
+given). What costs CPU, per request, read from the container's own `cpu.stat`:
+
+- `GET /api/books` first page: **1.8 ms** with 300 books, **7.1 ms** with 3,000. The page is a
+  keyset, but the header's `count`/`sum` and the genre chips scan the library (see
+  `listBooks`); that part is O(library).
+- `GET /api/books?q=…`: **8 ms** at 300 books, **136 ms** at 3,000 — a full `SCAN b` with a
+  correlated subquery, because `fold(b.title) like ?` cannot use an index. The client filters its
+  cached catalogue optimistically, so typing stays responsive, but every keystroke also spends a
+  fifth of a core-second on the server.
+- `POST /api/auth/login`: **130 ms**, mostly scrypt (N=2¹⁵, 32 MiB). Fine for one owner; a burst of
+  nine logins a second is a full core.
+- `GET` detail/cover/file, `PUT` progress, `POST` annotation: **0.45–0.65 ms** each.
+- Uploads stream: a single 180 MB EPUB was accepted in 6 s at 128 MB / 0.25 core with the heap
+  flat; three 30 MB uploads at once peaked the cgroup at its 128 MB ceiling in page cache and
+  survived, because the bytes never sit in the heap.
+- nginx: 1,064 req/s for the shell at **24 MB / 0.1 core**, 284 MB/s for the 2.1 MB pdf.js worker,
+  gzip taking the app bundle from 287 KB to 87 KB.
+
+One trap worth writing down: nginx's `mime.types` has no `.mjs`, and the vendored engine is ES
+modules with that extension. Served as `application/octet-stream` the browser refuses them and
+every book answers "the book could not be opened" while the network looks healthy — the smoke
+suite runs against Vite, which does know `.mjs`, so it cannot catch this. `docker/nginx.conf`
+declares the MIME table explicitly for exactly this reason.
+
 ## Known gaps
 
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites

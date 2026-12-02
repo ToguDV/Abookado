@@ -7,3 +7,4 @@ dist-preview
 .env
 data/
 .tmp/
+perf/results/

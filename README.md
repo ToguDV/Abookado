@@ -59,6 +59,35 @@ password with `npm run auth:create --reset`, which revokes every open session.
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
 `COOKIE_SECURE=true` and `TRUST_PROXY=true` once HTTPS is in front.
 
+### Docker
+
+`docker-compose.yml` describes the deployment the constraints describe: two containers, one
+volume.
+
+```bash
+docker compose up -d --build
+docker compose exec api npm run auth:create   # once: the single credential, typed blind
+
+# app at http://localhost:8080 · sheet at http://localhost:8080/components
+docker compose logs -f api
+```
+
+- **`api`** — `node --import tsx server/index.ts`, `NODE_ENV=production`, `/data` as the only
+  writable path, never the web bundle.
+- **`web`** — unprivileged nginx (`docker/nginx.conf`) serving `dist/` and proxying `/api` with
+  `proxy_request_buffering off`, so a 200 MB upload never becomes an nginx temp file. It also
+  sets `X-Forwarded-For`, which is why compose pins `TRUST_PROXY=true`.
+- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
+  content-addressed `books/` and `covers/`. Back it up with
+  `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
+
+The database is seeded from the volume, not the image: `npm run auth:create` runs inside the
+running API container. Both images are built in stages — the toolchain that compiles
+`better-sqlite3` never reaches the runtime — and the limits live in compose, so the same images
+run on a laptop and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`,
+`LIBRARY_PORT`; see [`.env.example`](./.env.example)). Measured behaviour under those limits is in
+[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker).
+
 ### The library screen
 
 The root screen (`/`) after sign-in: a **Continue reading** shelf of the books that are still open (most
@@ -447,6 +476,18 @@ public/
   sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031),
                           pdf.js warmed when a PDF is saved (ADR-0036)
   icons/                  generated PNGs (npm run icons)
+docker/
+  nginx.conf              the web tier: dist/ at /, the sheet at /components, /api proxied
+Dockerfile                two targets: api (Node + SQLite) and web (nginx + dist)
+docker-compose.yml        the deployment: api, web and the library-data volume
+perf/
+  fixtures.ts             the books the load tests import, built by server/test/fixtures.ts
+  load.mjs                request shapes, latency percentiles, one JSON line per run
+  import.mjs              seeds the catalogue through POST /api/books
+  upload.mjs              concurrent 30 MB imports, deleted again afterwards
+  browser.mjs             the real client against the container (MIME, ranges, worker install)
+  cpu-cost.sh             CPU per request, read from the container's own cgroup
+  run-phase.sh            recreate the stack under limits, then run scenarios
 scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   make-icons.mjs          draws the icons from palette.json, no dependency
