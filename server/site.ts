@@ -15,7 +15,7 @@ import type { Config } from './config.ts'
 export function cacheControlFor(url: string): string {
   const path = url.split('?')[0]
 
-  if (path.startsWith('/api/')) return 'no-store'
+  if (path === '/api' || path.startsWith('/api/')) return 'no-store'
   if (path.startsWith('/assets/')) return 'public, max-age=31536000, immutable'
   if (path.startsWith('/vendor/')) return 'public, max-age=86400'
   return 'no-cache'
@@ -42,5 +42,12 @@ export function registerSite(app: FastifyInstance, config: Config): void {
     /* the plugin would stamp `public, max-age=0` on every file; the policy comes
        from `cacheControlFor` instead, applied by the instance's `onSend` hook */
     cacheControl: false,
+    /* no static file is worth a `Range`, and `send` would advertise one: a client
+       that asked for bytes got a `206` whose body `compress` had re-encoded, with
+       a `Content-Range` counted in uncoded octets. Nothing here resumes a
+       download; the reader's ranges are the book file's own route (ADR-0049). */
+    acceptRanges: false,
+    /* a dotfile in a future build is a mistake, not a page */
+    dotfiles: 'deny',
   })
 }

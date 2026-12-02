@@ -346,12 +346,18 @@ rather than a ceiling. `perf/` is how to replace them.
 
 No phase produced an error, a 5xx, a dropped connection or an OOM kill, and the cgroup's peak
 stayed under the ceiling in all of them (82 MB of a 128 MB cap, 127 MB of 512 MB). The process
-itself — 30 MB idle, ~1 s boot — grows with the work, not the library.
+itself grows with the work, not the library.
 
 A real Chromium against the same 128 MB / 0.25 core stack: sign in and the shelf in 1.2 s, an EPUB
 opens in 1.1 s, and the 2 MB PDF paints its first page in 1.1 s over **eight** `206` responses. The
 service worker installs, so the precached engine is served correctly, and no request fails. That
 last check is `perf/browser.mjs`, and it is the one that found the deployment bug below.
+
+The container that now serves both surfaces: **326 MB image**, **~30 MB** of its 512 MB ceiling at
+boot (cgroup `memory.current`/`memory.peak`, page cache counted) and **44 MB** after a page load,
+**1.1 s** from `docker start` to `Server listening` (measured 2026-12-02 on a 12-core workstation,
+`--memory 512m`, empty volume). Its own healthcheck probes `/api` and `/`: a healthy API with an
+unserved client is a deployment that answers 404 for the app.
 
 What costs CPU, per request, read from the container's own `cpu.stat`:
 
@@ -366,25 +372,32 @@ What costs CPU, per request, read from the container's own `cpu.stat`:
 - Uploads stream: a single 180 MB EPUB was accepted in 6 s at 128 MB / 0.25 core with the heap
   flat; three 30 MB uploads at once peaked the cgroup at its 128 MB ceiling in page cache and
   survived, because the bytes never sit in the heap.
-- The static path, measured on a dev machine against the built bundle — not under the compose
-  limits, and not a VPS, so read it as a shape rather than a ceiling: **6,950 req/s** for the 2 KB
-  shell at twenty keep-alive connections, **4,680 req/s** for the 72 KB app bundle, **1,000 req/s**
-  for the 802 KB `pdf.mjs`; gzipped, **3,080 / 1,740 / 172 req/s**, with the bytes going 2,002 → 911,
-  71,722 → 24,055 and 802,160 → 164,704. Compression used to live in a container with its own CPU
-  budget; it now costs the core the API runs on, which is why the type table is narrow and a book is
-  never in it.
-- The container itself, this checkout's image, idle after boot: **326 MB image**, **91 MB** of its
-  512 MB ceiling with page cache counted, **1.1 s** from `docker start` to `Server listening`.
+- gzip: **0.60 ms** for a 16 KB shelf page (16 KiB → 1.1 KiB) and 6,950 → 3,080 req/s for the 2 KB
+  shell, measured with `node:http` keep-alive on the same workstation (2026-12-02). Compression used
+  to live in a container with its own CPU budget; it now costs the core the API runs on, which is why
+  the type table is narrow and a book is never in it.
 
-Two traps worth writing down. The MIME table is the server's own now, and the vendored engine is ES
-modules ending in `.mjs`: served as `application/octet-stream` the browser refuses them and every
+The static path on its own, same machine and date, against the built bundle — a shape, not a
+ceiling: **6,950 req/s** for the 2 KB shell at twenty keep-alive connections, **4,680 req/s** for the
+72 KB app bundle, **1,000 req/s** for the 802 KB `pdf.mjs`; gzipped, **3,080 / 1,740 / 172 req/s**,
+with the bytes going 2,002 → 911, 71,722 → 24,055 and 802,160 → 164,704.
+
+Three traps worth writing down. The MIME table is the server's own now, and the vendored engine is
+ES modules ending in `.mjs`: served as `application/octet-stream` the browser refuses them and every
 book answers "the book could not be opened" while the network looks healthy — and the smoke suite
 runs against Vite, which does know `.mjs`, so it cannot catch this. `mime` (behind
 `@fastify/static`) does map `.mjs` to JavaScript, `server/site.test.ts` pins the header, and
 `scripts/docker-smoke.sh` (run by CI against the built image) asserts it over HTTP. The second: the
 image runs a bundle, so a dependency imported only at runtime by a package the bundle keeps
 external is a boot error, not a build error — which is why that same smoke starts the container and
-signs in rather than only building it.
+signs in rather than only building it. The third: `compress` attaches itself per route when it
+boots, so a route declared on the instance before it is never compressed — the API's own routes boot
+as a plugin for that reason, and the shelf page is 1.1 KiB instead of 16 KiB on the wire.
+
+Two invariants the old proxy used to hold are now code, because they are easy to lose: a book's
+`Range` is never re-encoded (the file route sets `config: { compress: false }`, and no book type is in
+the compression table), and no static file advertises a range at all (`acceptRanges: false`) — a
+`206` whose body `compress` re-encoded would carry a `Content-Range` counted in uncoded octets.
 
 ## Known gaps
 
@@ -430,4 +443,9 @@ this list by number.
    merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
    than the library; paging past the bound drops a book from the copy (a book is written into it
    when it is saved for offline reading, so the Offline chip finds what the device holds).
+5. The worker's navigation cache is not scoped to the app. `public/sw.js` caches every navigation
+   first, so opening the component sheet once — `/components/`, same origin, same worker — leaves the
+   sheet stored under a key the installed app asks for; opened offline, the app shows the sheet. The
+   fix is one condition (only `/` is a navigable shell) and it is not in the Docker change that found
+   it. Found while reviewing ADR-0049; nothing else depends on it.
 

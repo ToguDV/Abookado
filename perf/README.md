@@ -47,9 +47,14 @@ node perf/upload.mjs --count 1 --dir .tmp/perf/books --label huge
 # the service worker's install — the only check that catches a wrong MIME type
 node perf/browser.mjs --label tiny
 
-# the built client, from the same process: the shell, then one hashed bundle
+# the built client, from the same process: the shell, one hashed bundle and the
+# engine module, each with and without gzip. These two lines drop the container
+# limits on purpose: they measure the static path, not the ceiling.
 ab -q -k -n 3000 -c 20 http://127.0.0.1:8787/
+ab -q -k -n 3000 -c 20 -H 'Accept-Encoding: gzip' http://127.0.0.1:8787/
 ab -q -k -n 2000 -c 20 "http://127.0.0.1:8787$(ls dist/assets/index-*.js | head -1 | sed 's|dist||')"
+ab -q -k -n 2000 -c 20 -H 'Accept-Encoding: gzip' "http://127.0.0.1:8787$(ls dist/assets/index-*.js | head -1 | sed 's|dist||')"
+ab -q -k -n 500 -c 20 -H 'Accept-Encoding: gzip' http://127.0.0.1:8787/vendor/foliate-js/vendor/pdfjs/pdf.mjs
 docker stats --no-stream
 ```
 

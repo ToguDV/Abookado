@@ -4,9 +4,9 @@
  *
  * Plain node:http, keep-alive, fixed wall-clock duration, per-client loops.
  * Prints throughput and latency percentiles, and appends one JSON line per run
- * to .tmp/perf/results/<run>.jsonl so a comparison survives the terminal.
+ * to perf/results/<run>.jsonl (git-ignored) so a comparison survives the terminal.
  *
- *   node .tmp/perf/load.mjs --base http://127.0.0.1:8787 --scenario shelf \
+ *   node perf/load.mjs --base http://127.0.0.1:8787 --scenario shelf \
  *     --clients 16 --seconds 20 --label "512m/1cpu" --user owner --password ...
  */
 import { createHash, randomUUID } from 'node:crypto'

@@ -1,18 +1,33 @@
 #!/usr/bin/env bash
 # What the deployment promises, checked against the running container: the shell,
-# the sheet, the asset MIME types the browser refuses to guess, the session door,
-# an import, a byte range, and the service worker's address.
+# the sheet, the asset MIME types the browser refuses to guess, a missing file
+# that must not answer with the shell, the session door, an import, a byte range,
+# and the service worker's address.
 #
 #   scripts/docker-smoke.sh                       # http://127.0.0.1:8787
 #   BASE_URL=http://box:8787 scripts/docker-smoke.sh
+#   BASE_URL=https://library.example.com COOKIE_SECURE=true scripts/docker-smoke.sh
 #   USERNAME=owner PASSWORD=... scripts/docker-smoke.sh
 #
 # It talks HTTP only: nothing here needs the repository, a Node install or a
 # package. CI runs it after `docker compose up`, which is why a wrong `.mjs`
-# content type — the one that silently breaks every book — cannot ship.
+# content type — the one that silently breaks every book — cannot ship. One
+# process serves both surfaces now, so this also checks the answers a proxy would
+# otherwise hide: the 404 that is not the shell, and the encoding of a range.
+#
+# It stops at the container. The hop in front of it (the owner's proxy, its TLS,
+# its body-size limit) is that proxy's own promise, not this script's.
 set -euo pipefail
 
 base=${BASE_URL:-http://127.0.0.1:${LIBRARY_PORT:-8787}}
+
+# The documented deployment sets COOKIE_SECURE=true behind HTTPS, and curl does
+# not replay a `Secure` cookie over plain HTTP: the session checks below would
+# answer 401 and report a broken deployment that is only a broken invocation.
+if [[ ${COOKIE_SECURE:-false} == "true" && $base != https://* ]]; then
+  echo "✖ COOKIE_SECURE=true needs https:// in BASE_URL, got $base"
+  exit 1
+fi
 username=${USERNAME:-owner}
 password=${PASSWORD:-docker-smoke-password}
 cookie=$(mktemp)
@@ -82,6 +97,10 @@ check "sw.js revalidates" no-cache "$(header cache-control "$base/sw.js")"
 check "manifest content-type" application/manifest+json "$(mediatype "$base/manifest.webmanifest")"
 asset=$(echo "$assets" | grep '/assets/' | head -1)
 check "hashed asset is immutable" "public, max-age=31536000, immutable" "$(header cache-control "$base$asset")"
+# a static file that answered a `Range` could answer a `206` whose body the server
+# re-encoded, with a `Content-Range` counted in uncoded octets; nothing here
+# resumes a download, so the range is ignored and the whole file comes back
+check "a static asset ignores Range" 200 "$(status -H 'range: bytes=0-9' "$base$asset")"
 check "the shell is gzipped" gzip "$(header content-encoding -H 'accept-encoding: gzip' "$base/")"
 check "the engine is gzipped" gzip "$(header content-encoding -H 'accept-encoding: gzip' "$base/vendor/foliate-js/view.js")"
 
@@ -132,7 +151,9 @@ check "the import is searchable" 1 "$found"
 content_type=$(header content-type -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
 range_status=$(status -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
 check "GET file with a range" 206 "$range_status"
-check "a range is not compressed" 206 "$(status -b "$cookie" -H 'accept-encoding: gzip' -H 'range: bytes=0-99' "$base/api/books/$book_id/file")"
+# the book route is the one place a range is real: with gzip offered, the body
+# must stay the ten bytes `Content-Range` names, so there is no `content-encoding`
+check "a book range carries no encoding" "" "$(header content-encoding -b "$cookie" -H 'accept-encoding: gzip' -H 'range: bytes=0-99' "$base/api/books/$book_id/file")"
 check "the range is the book's type" application/epub+zip "$content_type"
 
 check "DELETE the imported book" 204 "$(status -b "$cookie" -X DELETE "$base/api/books/$book_id")"

@@ -21,6 +21,12 @@ const SHELL =
   '<!-- the shell is long enough to compress -->'.repeat(60) +
   '</body></html>'
 
+/* a 1×1 PNG: the icons are the one static path with no cache exception of its own */
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 const dirs: string[] = []
 
 after(() => {
@@ -35,6 +41,7 @@ function site(options: { build?: boolean } = {}) {
   if (options.build !== false) {
     mkdirSync(join(webRoot, 'assets'), { recursive: true })
     mkdirSync(join(webRoot, 'components'), { recursive: true })
+    mkdirSync(join(webRoot, 'icons'), { recursive: true })
     mkdirSync(join(webRoot, 'vendor', 'foliate-js'), { recursive: true })
 
     writeFileSync(join(webRoot, 'index.html'), SHELL)
@@ -48,6 +55,9 @@ function site(options: { build?: boolean } = {}) {
     writeFileSync(join(webRoot, 'vendor', 'foliate-js', 'pdf.mjs'), 'export default 1\n')
     writeFileSync(join(webRoot, 'sw.js'), "self.addEventListener('install', () => {})\n")
     writeFileSync(join(webRoot, 'manifest.webmanifest'), '{"name":"Library"}')
+    writeFileSync(join(webRoot, 'icons', 'icon-192.png'), TINY_PNG)
+    /* a file a build should never publish; `dotfiles: 'deny'` keeps it off the wire */
+    writeFileSync(join(webRoot, '.env'), 'SESSION_SECRET=not-a-real-one\n')
   }
 
   const config = loadConfig({
@@ -108,6 +118,37 @@ test('a hashed asset is immutable, the worker and the manifest revalidate', asyn
   assert.equal(manifest.headers['cache-control'], 'no-cache')
   assert.equal(manifest.headers['content-type'], 'application/manifest+json')
 
+  const icon = await app.inject({ method: 'GET', url: '/icons/icon-192.png' })
+  assert.equal(icon.statusCode, 200)
+  assert.equal(icon.headers['content-type'], 'image/png')
+  assert.equal(icon.headers['cache-control'], 'no-cache')
+
+  await app.close()
+})
+
+test('a static file advertises no ranges, so nothing can re-encode a 206', async () => {
+  const { app } = site()
+
+  const ranged = await app.inject({
+    method: 'GET',
+    url: '/assets/index-abc123.js',
+    headers: { range: 'bytes=0-9', 'accept-encoding': 'gzip' },
+  })
+  assert.equal(ranged.statusCode, 200, 'a range it cannot honour is answered whole, not half')
+  assert.equal(ranged.headers['content-range'], undefined)
+  assert.equal(ranged.headers['accept-ranges'], undefined)
+  assert.equal(gunzipSync(ranged.rawPayload).toString('utf8'), 'export const app = 1\n')
+
+  await app.close()
+})
+
+test('a dotfile a build should never publish is refused', async () => {
+  const { app } = site()
+
+  const dotfile = await app.inject({ method: 'GET', url: '/.env' })
+  assert.notEqual(dotfile.statusCode, 200)
+  assert.doesNotMatch(dotfile.body, /SESSION_SECRET/)
+
   await app.close()
 })
 
@@ -115,10 +156,15 @@ test('a missing file is the API 404, never the shell', async () => {
   const { app } = site()
 
   for (const url of ['/assets/index-nope.js', '/vendor/foliate-js/gone.mjs', '/somewhere']) {
-    const response = await app.inject({ method: 'GET', url })
-    assert.equal(response.statusCode, 404, url)
-    assert.deepEqual(response.json(), { error: 'not_found' }, url)
-    assert.doesNotMatch(response.body, /id="root"/, url)
+    /* `accept: text/html` is the browser's own header and the one under which a
+       `try_files`-style fallback would answer the shell instead; both must 404 */
+    for (const headers of [{}, { accept: 'text/html' }]) {
+      const response = await app.inject({ method: 'GET', url, headers })
+      assert.equal(response.statusCode, 404, `${url} ${JSON.stringify(headers)}`)
+      assert.deepEqual(response.json(), { error: 'not_found' }, url)
+      assert.equal(response.headers['cache-control'], 'no-store', url)
+      assert.doesNotMatch(response.body, /id="root"/, url)
+    }
   }
 
   /* an unknown API path is a 404 too, not the static table's business */
@@ -151,6 +197,15 @@ test('the shell is gzipped when the client asks for it', async () => {
   assert.equal(plain.headers['content-encoding'], undefined)
   assert.match(plain.body, /id="root"/)
 
+  /* the 1 KiB floor is a buffered payload's rule: a small JSON answer stays as it is */
+  const health = await app.inject({
+    method: 'GET',
+    url: '/api/health',
+    headers: { 'accept-encoding': 'gzip' },
+  })
+  assert.equal(health.statusCode, 200)
+  assert.equal(health.headers['content-encoding'], undefined)
+
   await app.close()
 })
 
@@ -166,4 +221,17 @@ test('without a build the API answers and `/` is still a 404', async () => {
   assert.deepEqual(root.json(), { error: 'not_found' })
 
   await app.close()
+})
+
+test('in production a missing client is a boot failure, not a green healthcheck', () => {
+  const { webRoot } = site({ build: false })
+
+  assert.throws(
+    () =>
+      buildApp({
+        db: openDatabase(':memory:'),
+        config: loadConfig({ databasePath: ':memory:', webRoot, isProduction: true, cookieSecure: true }),
+      }),
+    /no built client/,
+  )
 })

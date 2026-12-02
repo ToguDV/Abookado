@@ -4,7 +4,7 @@
  * A byte is flipped per run so the digest is new (a replayed file would hit the
  * duplicate path and never touch the disk).
  *
- *   node .tmp/perf/upload.mjs --count 4 --label tiny-128m
+ *   node perf/upload.mjs --count 4 --label tiny-128m
  */
 import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'

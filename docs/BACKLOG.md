@@ -12,10 +12,11 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- |
+| 5 | Scope the worker's navigation cache to `/` (gap 5) | small | Opening the sheet once leaves the installed app showing the sheet when it is offline — one condition in `public/sw.js`, no ADR |
 
-Nothing. The four items that were here — the paged shelf, the sliding session, the two-device
-merge and the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and an
-empty list is a state worth being able to read.
+The four items that were here before — the paged shelf, the sliding session, the two-device merge and
+the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and a short list is a state
+worth being able to read. The one above arrived with the review of ADR-0049.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.

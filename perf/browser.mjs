@@ -5,7 +5,7 @@
  * the vendored engine — a 404 or wrong MIME there fails silently in a browser
  * and loudly here).
  *
- *   node .tmp/perf/browser.mjs --base http://127.0.0.1:8787 --label 128m-quarter-cpu
+ *   node perf/browser.mjs --base http://127.0.0.1:8787 --label 128m-quarter-cpu
  */
 import { chromium } from '@playwright/test'
 

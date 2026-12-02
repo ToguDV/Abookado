@@ -42,7 +42,9 @@ services:
       # Behind the proxy, set COOKIE_SECURE=true in `.env`.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # the proxy in front sets X-Forwarded-For, and the login throttle keys the
-      # address; this stays true because that proxy is the documented deployment
+      # address on it. That is only true while the proxy is the *only* way in,
+      # which is why the port below is published on loopback: a client that could
+      # reach it directly would pick its own throttle key with a header
       TRUST_PROXY: "true"
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
@@ -52,12 +54,21 @@ services:
     # are read from the image, so the ceiling covers one process, not two
     mem_limit: ${API_MEMORY:-512m}
     cpus: ${API_CPUS:-1.0}
-    # one port: your proxy talks to this, over plain HTTP on the loopback side
+    # loopback only, on purpose: the proxy reaches it, the LAN does not. A proxy
+    # in its own container joins the network below and talks to `library:8787`;
+    # a proxy on the host uses 127.0.0.1. Publishing on 0.0.0.0 would let anyone
+    # who reaches the port forge the address the login throttle counts (ADR-0049)
     ports:
-      - "${LIBRARY_PORT:-8787}:8787"
+      - "127.0.0.1:${LIBRARY_PORT:-8787}:8787"
     # `restart` looks at the process, not at the healthcheck: a wedged API stays
     # up and the proxy answers 502. Restarting it by hand is the answer here; an
     # autoheal sidecar would be a second container for a single-user box.
+
+networks:
+  # a stable name, so a proxy container can join it and address `library:8787`
+  # (README, Nginx Proxy Manager recipe)
+  default:
+    name: ${LIBRARY_NETWORK:-library}
 
 volumes:
   library-data:

@@ -145,6 +145,8 @@ test('imports an EPUB: metadata, subjects, cover and the file itself', async () 
   })
   assert.equal(cover.statusCode, 200)
   assert.equal(cover.headers['content-type'], 'image/png')
+  /* the route picks the policy and the instance's hook must not overwrite it */
+  assert.equal(cover.headers['cache-control'], 'private, max-age=86400')
   assert.ok(cover.rawPayload.equals(TINY_PNG))
 
   const notModified = await app.inject({
@@ -767,6 +769,18 @@ test('serves the imported file whole, by range and with an entity tag', async ()
   assert.equal(firstTen.headers['content-range'], `bytes 0-9/${epub.length}`)
   assert.equal(firstTen.headers['content-length'], '10')
   assert.ok(firstTen.rawPayload.equals(epub.subarray(0, 10)))
+
+  /* a client that offers gzip must still get ten bytes of the book, not ten octets
+     of a re-encoded stream with a `Content-Range` counted in uncoded ones */
+  const compressedRange = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=0-9', 'accept-encoding': 'gzip' },
+  })
+  assert.equal(compressedRange.statusCode, 206)
+  assert.equal(compressedRange.headers['content-encoding'], undefined)
+  assert.equal(compressedRange.headers['content-range'], `bytes 0-9/${epub.length}`)
+  assert.ok(compressedRange.rawPayload.equals(epub.subarray(0, 10)))
 
   const openEnded = await app.inject({
     method: 'GET',

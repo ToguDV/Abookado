@@ -63,8 +63,8 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 # resolves the project root one level up (/app) for `.env` and the default paths.
 COPY --from=build /app/build/server ./server
 # The client: the app shell at `/`, the sheet at `/components`, the vendored
-# engine, `sw.js` and the icons. Read-only for the process user.
-COPY --from=build /app/dist ./dist
+# engine, `sw.js` and the icons. Owned by the process user, like the code.
+COPY --chown=node:node --from=build /app/dist ./dist
 
 # The database and the content-addressed files live on a volume; the process
 # user must own it before the first boot creates `books/`, `covers/` and `tmp/`.
@@ -73,8 +73,11 @@ USER node
 VOLUME ["/data"]
 
 EXPOSE 8787
+# Both surfaces: a healthy API with no client is a container that answers 502s for
+# the app (the boot refuses that in production, this catches a `dist/` that is
+# unreadable instead).
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "const b='http://127.0.0.1:'+(process.env.PORT||8787);Promise.all([fetch(b+'/api/health'),fetch(b+'/')]).then(r=>process.exit(r.every(x=>x.ok)?0:1)).catch(()=>process.exit(1))"
 
 # One process, no wrapper between PID 1 and the SIGTERM handler that closes
 # Fastify and the database.

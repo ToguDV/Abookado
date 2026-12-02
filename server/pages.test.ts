@@ -522,11 +522,20 @@ test('a seeded library: the page is bounded, the request is one page of work', a
   const searchMs = performance.now() - searchStart
   const searchPage = search.json() as BookListResponse
 
+  /* the shelf is a JSON payload a phone downloads: gzip is part of the contract,
+     and it only reaches the API because its routes boot after `compress` */
+  const compressed = await app.inject({
+    method: 'GET',
+    url: '/api/books?limit=60',
+    headers: { cookie, 'accept-encoding': 'gzip' },
+  })
+
   console.log(
     `library-pages measurement (${books} books, seeded in ${Math.round(seedMs)} ms):\n` +
       `  first page     ${page.books.length} books, ${(pageBytes / 1024).toFixed(1)} KiB, ${firstMs.toFixed(1)} ms\n` +
       `  second page    ${(lastPage.json() as BookListResponse).books.length} books, ${lastPageMs.toFixed(1)} ms\n` +
       `  search         ${searchPage.total} hits, ${(search.rawPayload.length / 1024).toFixed(1)} KiB, ${searchMs.toFixed(1)} ms\n` +
+      `  page, gzipped  ${(compressed.rawPayload.length / 1024).toFixed(1)} KiB\n` +
       `  unbounded      ${everything.length} books, ${(wholeJson.length / 1024).toFixed(1)} KiB, ${wholeMs.toFixed(1)} ms`,
   )
 
@@ -541,5 +550,13 @@ test('a seeded library: the page is bounded, the request is one page of work', a
   assert.ok(
     pageBytes * 10 < wholeJson.length,
     `a page (${pageBytes} B) must be far smaller than the unbounded response (${wholeJson.length} B)`,
+  )
+
+  assert.equal(compressed.statusCode, 200)
+  assert.equal(compressed.headers['content-encoding'], 'gzip')
+  assert.equal(compressed.headers.vary, 'accept-encoding')
+  assert.ok(
+    compressed.rawPayload.length * 3 < pageBytes,
+    `sixty books gzip to ${compressed.rawPayload.length} B, from ${pageBytes} B`,
   )
 })
