@@ -66,14 +66,17 @@ volume.
 
 ```bash
 docker compose up -d --build
-docker compose exec api npm run auth:create   # once: the single credential, typed blind
+# once: the single credential, typed blind (the image ships no credential)
+docker compose exec api node server/scripts/create-user.js
 
 # app at http://localhost:8080 · sheet at http://localhost:8080/components
 docker compose logs -f api
 ```
 
-- **`api`** — `node --import tsx server/index.ts`, `NODE_ENV=production`, `/data` as the only
-  writable path, never the web bundle.
+- **`api`** — the esbuild bundle (`npm run build:server`), not the TypeScript sources: `node
+  server/index.js`, `NODE_ENV=production`, `/data` as the only writable path, no TypeScript loader
+  and none of the browser's dependencies in the tree. 301 MB image, ~0.7 s from `start` to
+  `healthy`, 37 MB idle.
 - **`web`** — unprivileged nginx (`docker/nginx.conf`) serving `dist/` and proxying `/api` with
   `proxy_request_buffering off`, so a 200 MB upload never becomes an nginx temp file. It also
   sets `X-Forwarded-For`, which is why compose pins `TRUST_PROXY=true`.
@@ -81,12 +84,17 @@ docker compose logs -f api
   content-addressed `books/` and `covers/`. Back it up with
   `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
 
-The database is seeded from the volume, not the image: `npm run auth:create` runs inside the
-running API container. Both images are built in stages — the toolchain that compiles
-`better-sqlite3` never reaches the runtime — and the limits live in compose, so the same images
-run on a laptop and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`,
-`LIBRARY_PORT`; see [`.env.example`](./.env.example)). Measured behaviour under those limits is in
+The database is seeded from the volume, not the image: the credential CLI runs inside the running
+API container. Both images are built in stages — the toolchain that compiles `better-sqlite3`
+never reaches the runtime, and the browser's dependencies stay out of the API image because one
+`package.json` serves both runtimes. The limits live in compose, so the same images run on a laptop
+and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`, `LIBRARY_PORT`; see
+[`.env.example`](./.env.example)). Measured behaviour under those limits is in
 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker).
+
+`scripts/docker-smoke.sh` is the deployment's own check — the two surfaces, the asset MIME types a
+browser refuses to guess, the session door, an import, a byte range — and CI runs it against the
+built images.
 
 ### The library screen
 
@@ -489,6 +497,7 @@ perf/
   cpu-cost.sh             CPU per request, read from the container's own cgroup
   run-phase.sh            recreate the stack under limits, then run scenarios
 scripts/
+  docker-smoke.sh         what the deployment promises, checked over HTTP against the containers
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   make-icons.mjs          draws the icons from palette.json, no dependency
   check-links.mjs         guard against relative links in Markdown pointing at nothing

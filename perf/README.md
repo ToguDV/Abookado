@@ -17,10 +17,10 @@ docker compose exec api npm run auth:create   # once, typed blind
 # the books the tests read: real EPUBs and PDFs built by server/test/fixtures.ts
 npx tsx perf/fixtures.ts
 
-# the seed needs the credential the tests log in with
-docker compose cp perf/seed.ts api:/app/seed.ts
-docker compose exec -T -e SEED_USER=owner -e SEED_PASSWORD=loadtest-password api \
-  node --import tsx /app/seed.ts
+# the credential the load tests sign in with: the CLI the image ships reads the
+# password blind, twice, so it goes through stdin
+printf 'owner\nloadtest-password\nloadtest-password\n' \
+  | docker compose exec -T api node server/scripts/create-user.js
 
 node perf/import.mjs                     # 300 books through POST /api/books
 node perf/fixtures.ts --many 2700 && node perf/import.mjs --dir .tmp/perf/books   # 3,000 books

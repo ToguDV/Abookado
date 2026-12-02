@@ -17,7 +17,8 @@
     "build": "npm run check:tokens && npm run typecheck && vite build",
     "preview": "vite preview",
     "check:tokens": "node scripts/check-tokens.mjs",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "build:server": "esbuild server/index.ts server/scripts/create-user.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
@@ -38,6 +39,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^10.0.7",
+    "esbuild": "^0.25.12",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.7.2",

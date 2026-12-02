@@ -22,9 +22,10 @@ for _ in $(seq 1 300); do
 done
 
 if [ "${RESET:-0}" = "1" ]; then
-  docker compose cp perf/seed.ts api:/app/seed.ts >/dev/null
-  docker compose exec -T -e SEED_USER=owner -e SEED_PASSWORD=loadtest-password api \
-    node --import tsx /app/seed.ts >/dev/null
+  # the image runs the bundle, so the credential comes from the CLI it ships;
+  # the password is read blind, twice, which is why it goes through stdin
+  printf 'owner\nloadtest-password\nloadtest-password\n' \
+    | docker compose exec -T api node server/scripts/create-user.js >/dev/null
   node perf/import.mjs | tail -1
 fi
 

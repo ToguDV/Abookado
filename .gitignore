@@ -8,3 +8,4 @@ dist-preview
 data/
 .tmp/
 perf/results/
+build
