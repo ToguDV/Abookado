@@ -150,7 +150,9 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 - **Cookie:** `HttpOnly`, `SameSite=Lax`, `Secure` when `COOKIE_SECURE`/production, `Path=/`.
 - **Login throttle:** 10 failures per IP per 15 minutes, `429` afterwards, counted in the
   `login_failure` table so ten failures survive a restart; expired rows are swept on the next
-  attempt and the table is capped, so a distributed burst cannot grow it without bound.
+  attempt and the table is capped, so a distributed burst cannot grow it without bound. A spent
+  budget still admits one attempt every ninety seconds (the window over the limit), so a shared
+  address cannot lock the owner out of their own library while an attacker buys nothing (ADR-0048).
 - **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
