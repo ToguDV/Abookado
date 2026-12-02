@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# One phase: optionally reset the library, recreate the stack with the given
+# One phase: optionally reset the library, recreate the container with the given
 # limits, then run scenarios.
-#   RESET=1 run-phase.sh <api_mem> <api_cpus> <web_mem> <web_cpus> <label> <clients> <seconds> <scenario...>
+#   RESET=1 run-phase.sh <mem> <cpus> <label> <clients> <seconds> <scenario...>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-mem=$1; cpus=$2; wmem=$3; wcpus=$4; label=$5; clients=$6; seconds=$7; shift 7
+mem=$1; cpus=$2; label=$3; clients=$4; seconds=$5; shift 5
 
-export API_MEMORY=$mem API_CPUS=$cpus WEB_MEMORY=$wmem WEB_CPUS=$wcpus
+export API_MEMORY=$mem API_CPUS=$cpus
 
 if [ "${RESET:-0}" = "1" ]; then
   docker compose down -v >/dev/null 2>&1
 fi
 
-echo "=== $label · api ${mem}/${cpus} cpu · web ${wmem}/${wcpus} cpu"
+echo "=== $label · api ${mem}/${cpus} cpu"
 docker compose up -d --no-build >/dev/null 2>&1
 
 for _ in $(seq 1 300); do
-  if curl -fsS -o /dev/null http://127.0.0.1:8080/api/health 2>/dev/null; then break; fi
+  if curl -fsS -o /dev/null http://127.0.0.1:8787/api/health 2>/dev/null; then break; fi
   sleep 0.1
 done
 
@@ -37,7 +37,7 @@ echo "idle: rss $(mem_now) MB, cgroup peak $(mem_peak) MB"
 
 for scenario in "$@"; do
   before=$(cpu_usec)
-  node perf/load.mjs --base http://127.0.0.1:8080 \
+  node perf/load.mjs --base http://127.0.0.1:8787 \
     --scenario "$scenario" --clients "$clients" --seconds "$seconds" --label "$label"
   after=$(cpu_usec)
   pct=$(awk -v d=$(( after - before )) -v s=$(( seconds + 2 )) 'BEGIN{printf "%.0f", d/(s*10000)}')

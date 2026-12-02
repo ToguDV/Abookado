@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Concurrent imports: N real 30 MB EPUBs, all at once, through nginx.
+ * Concurrent imports: N real 30 MB EPUBs, all at once, through the container.
  * A byte is flipped per run so the digest is new (a replayed file would hit the
  * duplicate path and never touch the disk).
  *
@@ -17,7 +17,7 @@ const args = Object.fromEntries(
   }, []),
 )
 
-const base = new URL(args.base ?? 'http://127.0.0.1:8080')
+const base = new URL(args.base ?? 'http://127.0.0.1:8787')
 const count = Number(args.count ?? 3)
 const label = args.label ?? 'upload'
 const dir = resolve(args.dir ?? '.tmp/perf/books')

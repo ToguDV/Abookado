@@ -29,7 +29,8 @@ runtimes:
 ```
 src/            component sheet, served at /components — design system, simulated reading
 app/            the application client, served at / — session gate, library, imports, reader
-server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped)
+server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped), which also
+                serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
                 the sheet is checked from its own registry (ADR-0035)
@@ -321,13 +322,18 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 
 ## Deployment (Docker)
 
-Two containers and a volume, because the API never served the app: **`api`** is Node running an
-esbuild bundle of `server/` + `shared/` (`npm run build:server`), **`web`** is unprivileged nginx
-serving `dist/` at `/` and `/components` and proxying `/api`, and `library-data` is `DATA_DIR` —
-`library.db` plus the content-addressed `books/` and `covers/`. `TRUST_PROXY` is `true` in compose
-because the proxy is always there. Measured on a 12-core build host under the compose limits, with
-a 3,300-book library and sixteen concurrent clients for fifteen seconds; through nginx, on the
-deployment this repository ships:
+One container and a volume (ADR-0049): **`api`** is Node running an esbuild bundle of `server/` +
+`shared/` (`npm run build:server`), and the same process serves the built client — `dist/` is copied
+into the image and answered by `@fastify/static`, gzipped by `@fastify/compress`. **`library-data`**
+is `DATA_DIR`: `library.db` plus the content-addressed `books/` and `covers/`. The reverse proxy is
+the box owner's (Nginx Proxy Manager, Caddy, Traefik); `TRUST_PROXY` is `true` in compose because
+one is expected in front, and `COOKIE_SECURE` is theirs to set once it speaks HTTPS.
+
+The table below was measured on a 12-core build host under the compose limits, with a 3,300-book
+library and sixteen concurrent clients for fifteen seconds, **through the nginx tier ADR-0049
+retires**. The API is the same image and the same code, so its cost per request stands; the
+per-second figures crossed one more hop than the current deployment has, which makes them a floor
+rather than a ceiling. `perf/` is how to replace them.
 
 | | 512 MB / 1 core | 128 MB / 0.25 core |
 | --- | --- | --- |
@@ -360,17 +366,25 @@ What costs CPU, per request, read from the container's own `cpu.stat`:
 - Uploads stream: a single 180 MB EPUB was accepted in 6 s at 128 MB / 0.25 core with the heap
   flat; three 30 MB uploads at once peaked the cgroup at its 128 MB ceiling in page cache and
   survived, because the bytes never sit in the heap.
-- nginx: 1,064 req/s for the shell at **24 MB / 0.1 core**, 284 MB/s for the 2.1 MB pdf.js worker,
-  gzip taking the app bundle from 287 KB to 87 KB.
+- The static path, measured on a dev machine against the built bundle — not under the compose
+  limits, and not a VPS, so read it as a shape rather than a ceiling: **6,950 req/s** for the 2 KB
+  shell at twenty keep-alive connections, **4,680 req/s** for the 72 KB app bundle, **1,000 req/s**
+  for the 802 KB `pdf.mjs`; gzipped, **3,080 / 1,740 / 172 req/s**, with the bytes going 2,002 → 911,
+  71,722 → 24,055 and 802,160 → 164,704. Compression used to live in a container with its own CPU
+  budget; it now costs the core the API runs on, which is why the type table is narrow and a book is
+  never in it.
+- The container itself, this checkout's image, idle after boot: **326 MB image**, **91 MB** of its
+  512 MB ceiling with page cache counted, **1.1 s** from `docker start` to `Server listening`.
 
-Two traps worth writing down. nginx's `mime.types` has no `.mjs`, and the vendored engine is ES
-modules with that extension: served as `application/octet-stream` the browser refuses them and every
-book answers "the book could not be opened" while the network looks healthy — the smoke suite runs
-against Vite, which does know `.mjs`, so it cannot catch this. `docker/nginx.conf` declares the MIME
-table explicitly, and `scripts/docker-smoke.sh` (run by CI against the built images) asserts the
-content types over HTTP. The second: the API image runs a bundle, so a dependency imported only at
-runtime by a package the bundle keeps external is a boot error, not a build error — which is why
-that same smoke starts the container and signs in rather than only building it.
+Two traps worth writing down. The MIME table is the server's own now, and the vendored engine is ES
+modules ending in `.mjs`: served as `application/octet-stream` the browser refuses them and every
+book answers "the book could not be opened" while the network looks healthy — and the smoke suite
+runs against Vite, which does know `.mjs`, so it cannot catch this. `mime` (behind
+`@fastify/static`) does map `.mjs` to JavaScript, `server/site.test.ts` pins the header, and
+`scripts/docker-smoke.sh` (run by CI against the built image) asserts it over HTTP. The second: the
+image runs a bundle, so a dependency imported only at runtime by a package the bundle keeps
+external is a boot error, not a build error — which is why that same smoke starts the container and
+signs in rather than only building it.
 
 ## Known gaps
 

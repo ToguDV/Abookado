@@ -2533,3 +2533,82 @@ key that still pays 130 ms per request is a CPU denial of service with extra ste
 - Tested through the route: a spent budget answers `429` with `Retry-After`, the probe is refused
   before it is due, a wrong probe is `401` and re-arms, a right one is `200` and clears the row, and
   the cadence survives a restart (`server/auth.test.ts`).
+
+---
+
+## ADR-0049 — One container serves both surfaces, and the proxy is the owner's
+
+**Status** Accepted · 2026-12-02
+
+**Context.** The compose shipped two services: `api` (Node, `/api` only) and `web` (unprivileged
+nginx serving `dist/` at `/` and `/components`, with `/api` proxied to the API). That split was
+honest about the shape of the app, but it made the project ship a reverse proxy, and a reverse
+proxy is the one thing a box owner already has: TLS, the domain, HTTP/2 and the real client address
+are terminated by whatever runs in front of the container — Nginx Proxy Manager in the maintainer's
+own deployment. A second proxy in the compose bought nothing and cost something: an image to build
+and pin, a service to keep in step with the API's port, and a hop that had to be configured
+(`proxy_request_buffering off`, `X-Forwarded-For`, a 200 MB `client_max_body_size`, an explicit MIME
+table where nginx's own had no `.mjs`).
+
+**Decision.**
+
+- **One image, one process, one port.** `dist/` is copied into the runtime stage and Fastify serves
+  it: `/` and `/components` from `@fastify/static`, `/api` from the routes that already existed,
+  gzip from `@fastify/compress`. Compose publishes `${LIBRARY_PORT}:8787` and nothing else; the
+  owner points their proxy at it.
+- **`WEB_ROOT` is a config value** (`/app/dist` in the image). `buildApp` mounts the client only when
+  `<webRoot>/index.html` exists, so a checkout that never ran `npm run build` — and `npm run dev`,
+  where Vite owns the client — answers `/api` only instead of starting with an empty site.
+- **The cache policy is one table** (`cacheControlFor` in `server/site.ts`): `no-store` for `/api/…`,
+  `public, max-age=31536000, immutable` for `/assets/` (Vite fingerprints those names), a day for
+  `/vendor/` (pinned by commit), `no-cache` for the two shells, the worker, the manifest and the
+  icons. It is applied by the instance's `onSend` hook, and the static plugin's own
+  `Cache-Control: public, max-age=0` is switched off (`cacheControl: false`) so the table wins.
+- **A missing file is the API's JSON 404, never the shell.** nginx's `try_files $uri /index.html`
+  is deliberately not reproduced: a typo in an asset path answering `200` with HTML is a script the
+  browser tries to parse as JavaScript, and the reader then fails on a file the network calls
+  healthy. An unknown path is a 404 for the same reason — the app has no client-side routes.
+  `/components` without the slash still redirects (`301`), which is a real user path.
+- **Compression is Node's, and bounded by type.** `@fastify/compress` gzips what pays for it —
+  HTML, JS, CSS, JSON, SVG — above 1 KiB, with request decompression off because multipart uploads
+  are the one thing that must not be touched. A book is never compressed: its content type is not
+  in the table, so a `Range` stays the byte range it claims and a 200 MB upload costs no CPU.
+- **The proxy still sets what the API cannot see.** `TRUST_PROXY=true` stays in compose (a proxy is
+  expected in front, and `X-Forwarded-For` is how the login throttle keys the address);
+  `COOKIE_SECURE` is the owner's to set once their proxy speaks HTTPS. The README carries the Nginx
+  Proxy Manager recipe, which is the deployment the maintainer runs.
+
+**Alternatives considered.**
+
+- **Keep nginx as the static tier.** It is what the project had, and it works. It also means the
+  compose ships a proxy beside the owner's proxy, two images to build and pin, and a second place
+  where cache headers, MIME types and upload limits live.
+- **Keep two containers, replace nginx with a Node static server.** Removes nginx, keeps the split —
+  and keeps two upstreams for the owner's proxy to know about (`/` on one port, `/api` on another)
+  for a separation only the container had. The split was never a load-bearing boundary: it was two
+  processes because the API never served the app.
+- **No static serving at all: publish only the API and let the proxy serve `dist/`.** The smallest
+  image, and the owner's proxy becomes responsible for the MIME table — including the `.mjs` entry
+  whose absence silently breaks every book (ADR-0015's patch, ADR-0021's engine). Moving that sharp
+  edge out of the repository and into each deployment is how it comes back as a bug report.
+- **Brotli instead of gzip.** Better ratio, more CPU on the one core the box has, and the client is
+  a single person on the same LAN or a phone. gzip already takes the 72 KB app bundle to 24 KB.
+
+**Consequences.**
+
+- The deployment is one image (326 MB) and one container: 91 MB of its 512 MB ceiling right after
+  boot with page cache counted, 1.1 s from `docker start` to `Server listening`. `docker compose
+  exec api node server/scripts/create-user.js` is unchanged; `docker/nginx.conf` is gone.
+- gzip now costs the same core the API runs on. Measured against the built bundle on a dev machine
+  (not under the compose limits, so a shape rather than a ceiling): the 2 KB shell answers 6,950
+  req/s with `identity` and 3,080 with `gzip`; the 72 KB bundle 4,680 → 1,740; the 802 KB `pdf.mjs`
+  1,000 → 172 — 802,160 bytes to 164,704. One person reading a book is nowhere near it.
+- The MIME table is `mime`'s (behind `@fastify/static`), which does map `.mjs` to
+  `application/javascript`. That is now pinned twice: `server/site.test.ts` (unit) and
+  `scripts/docker-smoke.sh` (over HTTP against the built image, which also gained checks for the 404
+  that must not be the shell, the gzip encoding, and a `Range` that stays uncompressed).
+- The numbers in `docs/ARCHITECTURE.md` were measured through the retired nginx tier. They are
+  labelled as such rather than deleted: the API's cost per request is unchanged, the per-second
+  figures are a floor now.
+- `perf/` lost its `web` memory and CPU arguments (`run-phase.sh` takes `<mem> <cpus>`), and its
+  scripts default to `:8787`.

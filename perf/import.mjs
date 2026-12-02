@@ -4,7 +4,7 @@
  * Sequential on purpose: the importer hashes and parses the file, and this is
  * the seed, not the measurement.
  *
- *   node .tmp/perf/import.mjs --base http://127.0.0.1:8080 --dir .tmp/perf/books
+ *   node .tmp/perf/import.mjs --base http://127.0.0.1:8787 --dir .tmp/perf/books
  */
 import { createReadStream, readdirSync, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
@@ -19,7 +19,7 @@ const args = Object.fromEntries(
     }, []),
 )
 
-const base = new URL(args.base ?? 'http://127.0.0.1:8080')
+const base = new URL(args.base ?? 'http://127.0.0.1:8787')
 const dir = resolve(args.dir ?? '.tmp/perf/books')
 const password = args.password ?? 'loadtest-password'
 

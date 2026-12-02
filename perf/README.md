@@ -6,13 +6,13 @@ this file is how to reproduce them.
 
 Nothing here is part of the app or its build: these scripts drive the HTTP surface from outside and
 never import the server. Node only (no k6, no ab beyond the two static checks below), and every
-request goes through `web` → `api`, the way a browser does.
+request goes to the container that serves both the built client and the API (ADR-0049), the way a
+browser does — through your reverse proxy if it is in front.
 
 ## 1. Build, start, seed
 
 ```bash
 docker compose up -d --build
-docker compose exec api npm run auth:create   # once, typed blind
 
 # the books the tests read: real EPUBs and PDFs built by server/test/fixtures.ts
 npx tsx perf/fixtures.ts
@@ -33,7 +33,7 @@ Reset the library with `docker compose down -v` and repeat from the top.
 
 ```bash
 # one phase: limits, then scenarios. Every run appends a JSON line to perf/results/.
-RESET=1 perf/run-phase.sh 128m 0.25 64m 0.5 tiny-128m-0.25cpu 16 15 \
+RESET=1 perf/run-phase.sh 128m 0.25 tiny-128m-0.25cpu 16 15 \
   health shelf search mix progress download pdfrange annotationWrite
 
 # CPU per request, read from the container's own cgroup (the number that matters on one core)
@@ -47,9 +47,9 @@ node perf/upload.mjs --count 1 --dir .tmp/perf/books --label huge
 # the service worker's install — the only check that catches a wrong MIME type
 node perf/browser.mjs --label tiny
 
-# the static tier on its own
-ab -q -k -n 3000 -c 20 http://127.0.0.1:8080/
-ab -q -k -n 2000 -c 20 "http://127.0.0.1:8080$(ls dist/assets/index-*.js | head -1 | sed 's|dist||')"
+# the built client, from the same process: the shell, then one hashed bundle
+ab -q -k -n 3000 -c 20 http://127.0.0.1:8787/
+ab -q -k -n 2000 -c 20 "http://127.0.0.1:8787$(ls dist/assets/index-*.js | head -1 | sed 's|dist||')"
 docker stats --no-stream
 ```
 

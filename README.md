@@ -61,40 +61,68 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 
 ### Docker
 
-`docker-compose.yml` describes the deployment the constraints describe: two containers, one
-volume.
+`docker-compose.yml` describes the deployment the constraints describe: one container, one volume,
+and your own reverse proxy in front of it (ADR-0049).
 
 ```bash
 docker compose up -d --build
 # once: the single credential, typed blind (the image ships no credential)
 docker compose exec api node server/scripts/create-user.js
 
-# app at http://localhost:8080 · sheet at http://localhost:8080/components
+# app at http://localhost:8787 · sheet at http://localhost:8787/components
 docker compose logs -f api
 ```
 
 - **`api`** — the esbuild bundle (`npm run build:server`), not the TypeScript sources: `node
   server/index.js`, `NODE_ENV=production`, `/data` as the only writable path, no TypeScript loader
-  and none of the browser's dependencies in the tree. 301 MB image, ~0.7 s from `start` to
-  `healthy`, 37 MB idle.
-- **`web`** — unprivileged nginx (`docker/nginx.conf`) serving `dist/` and proxying `/api` with
-  `proxy_request_buffering off`, so a 200 MB upload never becomes an nginx temp file. It also
-  sets `X-Forwarded-For`, which is why compose pins `TRUST_PROXY=true`.
+  and none of the browser's dependencies in the tree. It also serves the built client: `/` and
+  `/components` come from `dist/` in the image, `/api` from Fastify (ADR-0049). 1.1 s from
+  `docker start` to `Server listening`; 326 MB image.
 - **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
   content-addressed `books/` and `covers/`. Back it up with
   `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
 
-The database is seeded from the volume, not the image: the credential CLI runs inside the running
-API container. Both images are built in stages — the toolchain that compiles `better-sqlite3`
-never reaches the runtime, and the browser's dependencies stay out of the API image because one
-`package.json` serves both runtimes. The limits live in compose, so the same images run on a laptop
-and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`, `LIBRARY_PORT`; see
+There is no proxy in the compose on purpose. TLS, the domain and HTTP/2 belong to what already runs
+on the box; a second one in front of this one would be a container to build, pin and update for no
+behaviour. Point yours at the published port instead:
+
+**Nginx Proxy Manager** — *Hosts → Proxy Hosts → Add Proxy Host*:
+
+| Field | Value |
+| --- | --- |
+| Domain Names | `library.example.com` |
+| Forward Hostname / IP | the Docker host's address as NPM sees it (e.g. `192.168.1.10`) |
+| Forward Port | `8787` (`LIBRARY_PORT`) |
+| Websockets Support | off — nothing here upgrades |
+| Block Common Exploits | on |
+| SSL | request a certificate, **Force SSL** on, HTTP/2 on |
+
+Then set `COOKIE_SECURE=true` in `.env` and `docker compose up -d`. `TRUST_PROXY` is already `true`
+in the compose: NPM sets `X-Forwarded-For`, which is what lets the login throttle key the real
+client address instead of the proxy's.
+
+Two lines in *Advanced → Custom Nginx Configuration* keep the uploads the way the API expects them:
+
+```nginx
+client_max_body_size 210m;   # a book's ceiling, plus room for the multipart envelope
+proxy_request_buffering off; # stream to the container instead of spooling 200 MB to disk
+```
+
+The first is the one that bites: nginx's own default is 1 MB, so an import answers `413` from the
+proxy, not from the API. The second is the property the old nginx tier had — a big upload must cost
+the proxy no temporary file — and it is worth carrying to whatever proxy you use (`Caddy`'s
+`reverse_proxy` streams by default).
+
+The image is built in stages — the toolchain that compiles `better-sqlite3` never reaches the
+runtime, and the browser's dependencies stay out of it because one `package.json` serves both
+runtimes, while `dist/` is copied in as plain files. The limits live in compose, so the same image
+runs on a laptop and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `LIBRARY_PORT`; see
 [`.env.example`](./.env.example)). Measured behaviour under those limits is in
 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker).
 
 `scripts/docker-smoke.sh` is the deployment's own check — the two surfaces, the asset MIME types a
-browser refuses to guess, the session door, an import, a byte range — and CI runs it against the
-built images.
+browser refuses to guess, a 404 that must not be the shell, the session door, an import, a byte
+range — and CI runs it against the built image.
 
 ### The library screen
 
@@ -458,7 +486,8 @@ app/
   lib/format.ts           bytes, dates
 server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
-  app.ts                  the Fastify instance (cookies, hooks, error shape)
+  app.ts                  the Fastify instance (cookies, gzip, hooks, error shape)
+  site.ts                 the built client: cache policy, `.mjs` types, `/components` (ADR-0049)
   db.ts                   schema migrations, WAL, foreign keys
   auth/                   password (scrypt), sessions, throttle, guard, routes
   catalogue/              repository (SQL), storage (hash paths), routes, input cleaning
@@ -467,6 +496,7 @@ server/
   test/fixtures.ts        real EPUB/PDF/AZW3 bytes built for the suite
   auth.test.ts            node:test suite over fastify.inject
   books.test.ts           catalogue suite: upload, dedup, edit, cover, delete
+  site.test.ts            the app shell, the sheet, `.mjs` types, the 404 that is not the shell
   pages.test.ts           the paged shelf: cursor walk, search, filters, the measured cost
   create-user.test.ts     CLI prompts, short passwords, rotation and --reset
 shared/
@@ -485,9 +515,9 @@ public/
                           pdf.js warmed when a PDF is saved (ADR-0036)
   icons/                  generated PNGs (npm run icons)
 docker/
-  nginx.conf              the web tier: dist/ at /, the sheet at /components, /api proxied
-Dockerfile                two targets: api (Node + SQLite) and web (nginx + dist)
-docker-compose.yml        the deployment: api, web and the library-data volume
+  (gone)                  the proxy was the deployment's, not the project's (ADR-0049)
+Dockerfile                one target: api (Node + SQLite + the built client)
+docker-compose.yml        the deployment: api and the library-data volume
 perf/
   fixtures.ts             the books the load tests import, built by server/test/fixtures.ts
   load.mjs                request shapes, latency percentiles, one JSON line per run
