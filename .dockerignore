@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-preview
+.tmp
+.git
+.github
+# the real library never enters an image: it is a volume
+data
+.env
+*.local
+docs
+LICENSE
+README.md
+AGENTS.md
+build

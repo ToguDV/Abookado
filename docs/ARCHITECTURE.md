@@ -317,6 +317,59 @@ are never collapsed into genres.
 
 Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives in the app.
 
+## Deployment (Docker)
+
+Two containers and a volume, because the API never served the app: **`api`** is Node running an
+esbuild bundle of `server/` + `shared/` (`npm run build:server`), **`web`** is unprivileged nginx
+serving `dist/` at `/` and `/components` and proxying `/api`, and `library-data` is `DATA_DIR` —
+`library.db` plus the content-addressed `books/` and `covers/`. `TRUST_PROXY` is `true` in compose
+because the proxy is always there. Measured on a 12-core build host under the compose limits, with
+a 3,300-book library and sixteen concurrent clients for fifteen seconds; through nginx, on the
+deployment this repository ships:
+
+| | 512 MB / 1 core | 128 MB / 0.25 core |
+| --- | --- | --- |
+| `GET /api/health` | 4,720 req/s | 1,483 req/s |
+| `GET /api/books?limit=60` | 512 req/s · p50 30 ms | 112 req/s · p50 109 ms |
+| `GET /api/books?q=book` (every title matches) | 159 req/s · p50 98 ms | 37 req/s · p50 409 ms |
+| shelf + detail + cover + progress, one client's mix | 811 req/s | 169 req/s |
+| `GET /api/books/:id/file` (a whole EPUB) | 2,188 req/s | 384 req/s |
+| `PUT …/progress` | 1,885 req/s | — |
+
+No phase produced an error, a 5xx, a dropped connection or an OOM kill, and the cgroup's peak
+stayed under the ceiling in all of them (82 MB of a 128 MB cap, 127 MB of 512 MB). The process
+itself — 30 MB idle, ~1 s boot — grows with the work, not the library.
+
+A real Chromium against the same 128 MB / 0.25 core stack: sign in and the shelf in 1.2 s, an EPUB
+opens in 1.1 s, and the 2 MB PDF paints its first page in 1.1 s over **eight** `206` responses. The
+service worker installs, so the precached engine is served correctly, and no request fails. That
+last check is `perf/browser.mjs`, and it is the one that found the deployment bug below.
+
+What costs CPU, per request, read from the container's own `cpu.stat`:
+
+- `GET /api/books` first page: **1.8 ms** at 300 books, **~2–2.4 ms** at 3,300 with the search index
+  in place (ADR-0046). The page is a keyset; the header's `count`/`sum` is what still scans.
+- `GET /api/books?q=…`: **107 ms → ~6 ms** at 3,300 books once the needle is answered by
+  `book_search` instead of a `fold()`-per-row scan — and the needle in this table is the worst
+  case, because every title matches it (ADR-0046 measures the index itself).
+- `POST /api/auth/login`: **130 ms**, mostly scrypt (N=2¹⁵, 32 MiB). Fine for one owner; a burst of
+  nine logins a second is a full core.
+- `GET` detail/cover/file, `PUT` progress, `POST` annotation: **0.45–0.65 ms** each.
+- Uploads stream: a single 180 MB EPUB was accepted in 6 s at 128 MB / 0.25 core with the heap
+  flat; three 30 MB uploads at once peaked the cgroup at its 128 MB ceiling in page cache and
+  survived, because the bytes never sit in the heap.
+- nginx: 1,064 req/s for the shell at **24 MB / 0.1 core**, 284 MB/s for the 2.1 MB pdf.js worker,
+  gzip taking the app bundle from 287 KB to 87 KB.
+
+Two traps worth writing down. nginx's `mime.types` has no `.mjs`, and the vendored engine is ES
+modules with that extension: served as `application/octet-stream` the browser refuses them and every
+book answers "the book could not be opened" while the network looks healthy — the smoke suite runs
+against Vite, which does know `.mjs`, so it cannot catch this. `docker/nginx.conf` declares the MIME
+table explicitly, and `scripts/docker-smoke.sh` (run by CI against the built images) asserts the
+content types over HTTP. The second: the API image runs a bundle, so a dependency imported only at
+runtime by a package the bundle keeps external is a boot error, not a build error — which is why
+that same smoke starts the container and signs in rather than only building it.
+
 ## Known gaps
 
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites

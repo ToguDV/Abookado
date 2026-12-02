@@ -59,6 +59,43 @@ password with `npm run auth:create --reset`, which revokes every open session.
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
 `COOKIE_SECURE=true` and `TRUST_PROXY=true` once HTTPS is in front.
 
+### Docker
+
+`docker-compose.yml` describes the deployment the constraints describe: two containers, one
+volume.
+
+```bash
+docker compose up -d --build
+# once: the single credential, typed blind (the image ships no credential)
+docker compose exec api node server/scripts/create-user.js
+
+# app at http://localhost:8080 · sheet at http://localhost:8080/components
+docker compose logs -f api
+```
+
+- **`api`** — the esbuild bundle (`npm run build:server`), not the TypeScript sources: `node
+  server/index.js`, `NODE_ENV=production`, `/data` as the only writable path, no TypeScript loader
+  and none of the browser's dependencies in the tree. 301 MB image, ~0.7 s from `start` to
+  `healthy`, 37 MB idle.
+- **`web`** — unprivileged nginx (`docker/nginx.conf`) serving `dist/` and proxying `/api` with
+  `proxy_request_buffering off`, so a 200 MB upload never becomes an nginx temp file. It also
+  sets `X-Forwarded-For`, which is why compose pins `TRUST_PROXY=true`.
+- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
+  content-addressed `books/` and `covers/`. Back it up with
+  `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
+
+The database is seeded from the volume, not the image: the credential CLI runs inside the running
+API container. Both images are built in stages — the toolchain that compiles `better-sqlite3`
+never reaches the runtime, and the browser's dependencies stay out of the API image because one
+`package.json` serves both runtimes. The limits live in compose, so the same images run on a laptop
+and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`, `LIBRARY_PORT`; see
+[`.env.example`](./.env.example)). Measured behaviour under those limits is in
+[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker).
+
+`scripts/docker-smoke.sh` is the deployment's own check — the two surfaces, the asset MIME types a
+browser refuses to guess, the session door, an import, a byte range — and CI runs it against the
+built images.
+
 ### The library screen
 
 The root screen (`/`) after sign-in: a **Continue reading** shelf of the books that are still open (most
@@ -447,7 +484,20 @@ public/
   sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031),
                           pdf.js warmed when a PDF is saved (ADR-0036)
   icons/                  generated PNGs (npm run icons)
+docker/
+  nginx.conf              the web tier: dist/ at /, the sheet at /components, /api proxied
+Dockerfile                two targets: api (Node + SQLite) and web (nginx + dist)
+docker-compose.yml        the deployment: api, web and the library-data volume
+perf/
+  fixtures.ts             the books the load tests import, built by server/test/fixtures.ts
+  load.mjs                request shapes, latency percentiles, one JSON line per run
+  import.mjs              seeds the catalogue through POST /api/books
+  upload.mjs              concurrent 30 MB imports, deleted again afterwards
+  browser.mjs             the real client against the container (MIME, ranges, worker install)
+  cpu-cost.sh             CPU per request, read from the container's own cgroup
+  run-phase.sh            recreate the stack under limits, then run scenarios
 scripts/
+  docker-smoke.sh         what the deployment promises, checked over HTTP against the containers
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   make-icons.mjs          draws the icons from palette.json, no dependency
   check-links.mjs         guard against relative links in Markdown pointing at nothing

@@ -25,6 +25,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       docs: ${{ steps.filter.outputs.docs }}
+      docker: ${{ steps.filter.outputs.docker }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,13 +52,22 @@ jobs:
 
           code=false
           docs=false
+          docker=false
           # anything that can change the bundle, the tokens, the types or the tooling
           echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
+          # The deployment surface: the images, the proxy and the harness that drives
+          # them — plus every runtime source, because the image runs a bundle over a
+          # pruned dependency tree. A server change that needs a package (or a file
+          # the bundler cannot see) only fails when a container boots, and `build`
+          # cannot know: esbuild keeps the packages external by design.
+          echo "$files" | grep -Eq '^(Dockerfile|\.dockerignore|docker/|docker-compose\.yml|perf/|scripts/docker-smoke\.sh|server/|shared/|app/|src/|public/|e2e/|vite\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
+            && docker=true || true
           echo "$files" | grep -Eq '\.md$' && docs=true || true
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
+          echo "docker=$docker" >> "$GITHUB_OUTPUT"
 
   build:
     name: build
@@ -91,6 +101,11 @@ jobs:
 
       - name: Bundle
         run: npx vite build
+
+      # The API image runs this bundle instead of the TypeScript sources, so a
+      # server change that only breaks esbuild must fail here, not in the image.
+      - name: Server bundle
+        run: npm run build:server
 
   # The server suite never opens a browser and the browser suite never mocks
   # the server. This job is the only one that proves the app starts, imports a
@@ -132,6 +147,56 @@ jobs:
           name: smoke-results
           path: .tmp/smoke/results
           retention-days: 7
+
+  # The only job that runs the deployment: two images, a proxy in front of the
+  # API, and a real HTTP client on the other side. It exists because the smoke
+  # suite runs against Vite, which serves `.mjs` correctly by accident of being
+  # a dev server — nginx does not, and every book failed to open (ADR-0046's
+  # predecessor commit). Path-scoped: this costs a real image build.
+  docker:
+    name: docker
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the images
+        run: docker compose build
+
+      - name: Start the stack
+        run: docker compose up -d
+
+      - name: Wait for the API
+        run: |
+          set -u
+          for _ in $(seq 1 90); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:${LIBRARY_PORT:-8080}/api/health"; then
+              echo "the API answers"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the API never answered"
+          docker compose logs --no-color
+          exit 1
+
+      # The image carries no credential by design; the smoke signs in with this
+      # one, typed through stdin because the CLI reads it blind.
+      - name: Create the credential
+        run: |
+          printf 'owner\ndocker-smoke-password\ndocker-smoke-password\n' \
+            | docker compose exec -T api node server/scripts/create-user.js
+
+      - name: The deployment answers
+        run: scripts/docker-smoke.sh
+        env:
+          PASSWORD: docker-smoke-password
+
+      - name: Keep the logs
+        if: failure()
+        run: docker compose logs --no-color
 
   docs:
     name: docs
