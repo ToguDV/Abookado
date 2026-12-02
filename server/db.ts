@@ -329,6 +329,16 @@ export const MIGRATIONS = [
          ), '')
     from book b;
   `,
+  /* 12 — the annotation page had no index that could serve its order (ADR-0047).
+   * `annot_live` was `(book_id, created_at desc)`, and every index carries the
+   * rowid ascending, so `created_at desc, rowid desc` needed a temp b-tree for
+   * the last term and a deep page cost more than the first. The tiebreaker is
+   * the client-minted id: immutable, unique, and a key a page cursor can name.
+   */
+  `
+  drop index annot_live;
+  create index annot_live on annot(book_id, created_at desc, id desc) where deleted_at is null;
+  `,
 ]
 
 export function openDatabase(path: string): Db {

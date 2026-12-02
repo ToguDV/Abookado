@@ -125,21 +125,98 @@ export function saveProgress(
   return progress ? { progress, applied: result.changes > 0 } : null
 }
 
-export function listAnnotations(db: Db, bookId: number): ReaderAnnotation[] | null {
+/** The drawer's page and the reader's first paint: small enough to bound one answer. */
+export const ANNOTATION_PAGE_SIZE = 200
+/** A device replaying a queue cannot ask for more than this in one request. */
+export const ANNOTATION_PAGE_SIZE_MAX = 500
+
+/**
+ * Where a page ended: the pair the order is defined by. The tiebreaker is the
+ * annotation's own id — a client-minted v4 UUID, immutable and unique — not the
+ * rowid, which `VACUUM` may renumber under a cursor that is still out.
+ */
+export type AnnotationCursor = { bookId: number; createdAt: number; id: string }
+
+const ANNOTATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * Opaque on purpose, and the same shape as the shelf's: the order it points
+ * into is the server's business (ADR-0039, ADR-0047). The book travels in it so
+ * a cursor cannot page a book it was not minted for.
+ */
+export function encodeAnnotationCursor(cursor: AnnotationCursor): string {
+  return Buffer.from(`${cursor.bookId}:${cursor.createdAt}:${cursor.id}`, 'utf8').toString('base64url')
+}
+
+export function decodeAnnotationCursor(value: string): AnnotationCursor | null {
+  const match = /^(\d{1,15}):(\d{1,16}):([0-9a-f-]{36})$/.exec(
+    Buffer.from(value, 'base64url').toString('utf8'),
+  )
+  if (!match) return null
+
+  const bookId = Number(match[1])
+  const createdAt = Number(match[2])
+  const id = match[3]
+  if (!Number.isSafeInteger(bookId) || bookId < 1 || !Number.isSafeInteger(createdAt)) return null
+  if (!ANNOTATION_ID.test(id)) return null
+
+  return { bookId, createdAt, id }
+}
+
+export function annotationPageSize(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return ANNOTATION_PAGE_SIZE
+  return Math.min(ANNOTATION_PAGE_SIZE_MAX, Math.max(1, Math.trunc(limit)))
+}
+
+export type AnnotationPage = {
+  annotations: ReaderAnnotation[]
+  nextCursor: string | null
+}
+
+/**
+ * One page of a book's annotations, newest first. The cursor is a keyset over
+ * `(created_at, id)` — the same pair the order uses, because two annotations can
+ * share a capture time and a page boundary must not duplicate or skip one — and
+ * the comparison is a row value, which is what lets `annot_live` seek instead of
+ * scanning from the top: measured at 0.15 ms for the first page and for one
+ * nine thousand rows in (migration 12, ADR-0047).
+ */
+export function listAnnotations(
+  db: Db,
+  bookId: number,
+  options: { limit?: number; after?: AnnotationCursor | null } = {},
+): AnnotationPage | null {
   if (!bookExists(db, bookId)) return null
 
+  const limit = annotationPageSize(options.limit)
+  const after = options.after ?? null
+  const keyset = after ? 'and (created_at, id) < (?, ?)' : ''
+  const values = after ? [bookId, after.createdAt, after.id] : [bookId]
+
   /* a tombstone is not an annotation: it is the record that one is gone
-   * (ADR-0040), and nothing on the wire ever sees it */
+   * (ADR-0040), and nothing on the wire ever sees it. One row beyond the page
+   * answers "is there another" without a second count. */
   const rows = db
     .prepare(
       `select ${ANNOTATION_COLUMNS}
          from annot
-        where book_id = ? and deleted_at is null
-        order by created_at desc, rowid desc`,
+        where book_id = ? and deleted_at is null ${keyset}
+        order by created_at desc, id desc
+        limit ?`,
     )
-    .all(bookId) as AnnotationRow[]
+    .all(...values, limit + 1) as AnnotationRow[]
 
-  return rows.map(toAnnotation)
+  const hasMore = rows.length > limit
+  const pageRows = hasMore ? rows.slice(0, limit) : rows
+  const last = pageRows.at(-1)
+
+  return {
+    annotations: pageRows.map(toAnnotation),
+    nextCursor:
+      hasMore && last
+        ? encodeAnnotationCursor({ bookId, createdAt: last.created_at, id: last.id })
+        : null,
+  }
 }
 
 export type CreatedAnnotation =

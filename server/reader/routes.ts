@@ -12,8 +12,10 @@ import type { Config } from '../config.ts'
 import { cleanMultilineText, cleanText } from '../import/text.ts'
 import type { Db } from '../db.ts'
 import {
+  ANNOTATION_PAGE_SIZE_MAX,
   bookExists,
   createAnnotation,
+  decodeAnnotationCursor,
   deleteAnnotation,
   getProgress,
   listAnnotations,
@@ -53,6 +55,18 @@ const deleteAnnotationQuery = {
   additionalProperties: false,
   properties: {
     deletedAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
+  },
+} as const
+
+/* a page, not the whole list: the drawer and the reader's first paint need the
+ * newest rows, and a device replaying a queue must not be able to ask for an
+ * unbounded answer (ADR-0047) */
+const annotationListQuery = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    cursor: { type: 'string', maxLength: 100 },
+    limit: { type: 'integer', minimum: 1, maximum: ANNOTATION_PAGE_SIZE_MAX },
   },
 } as const
 
@@ -139,13 +153,23 @@ export function registerReaderRoutes(
     },
   )
 
-  app.get<{ Params: BookParams }>(
+  app.get<{ Params: BookParams; Querystring: { cursor?: string; limit?: number } }>(
     '/api/books/:id/annotations',
-    { preHandler: guard, schema: { params: bookParams } },
+    { preHandler: guard, schema: { params: bookParams, querystring: annotationListQuery } },
     async (request, reply) => {
-      const annotations = listAnnotations(db, request.params.id)
-      if (!annotations) return reply.code(404).send({ error: 'not_found' })
-      return { annotations }
+      /* a cursor this server did not mint points into an order that does not
+       * exist, which is a 400 rather than page two of nowhere */
+      const after = request.query.cursor ? decodeAnnotationCursor(request.query.cursor) : null
+      if (request.query.cursor && (!after || after.bookId !== request.params.id)) {
+        return reply.code(400).send({ error: 'invalid_request' })
+      }
+
+      const page = listAnnotations(db, request.params.id, {
+        limit: request.query.limit,
+        after,
+      })
+      if (!page) return reply.code(404).send({ error: 'not_found' })
+      return page
     },
   )
 

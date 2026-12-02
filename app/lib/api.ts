@@ -315,10 +315,38 @@ export function saveProgress(
   }))
 }
 
-export function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
-  return request<AnnotationListResponse>(`/api/books/${bookId}/annotations`).then(
-    (response) => response.annotations,
-  )
+/**
+ * Every annotation of a book. The route answers a page (ADR-0047) and the reader
+ * paints all of them, so the pages are walked here instead of in each caller: a
+ * book with five hundred notes is a handful of bounded answers, not one big one.
+ * A cursor that repeats itself ends the walk — the server never mints one, but a
+ * loop that cannot terminate is not a bug to discover in the field.
+ */
+/** The route's ceiling (`ANNOTATION_PAGE_SIZE_MAX` in `server/reader/repository.ts`). */
+const ANNOTATION_PAGE_LIMIT = 500
+
+export async function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
+  /* keyed by id, because the order is `(createdAt, id)` and a revived
+     annotation can move its capture time: deduping here means a walk that
+     overlaps a write still hands the reader one row per annotation */
+  const annotations = new Map<string, ReaderAnnotation>()
+  const cursors = new Set<string>()
+
+  let cursor: string | null = null
+  do {
+    /* the largest page the route allows: a book with a thousand notes is two
+       round trips instead of five */
+    const query: string = `?limit=${ANNOTATION_PAGE_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+    const page = await request<AnnotationListResponse>(`/api/books/${bookId}/annotations${query}`)
+    for (const annotation of page.annotations) annotations.set(annotation.id, annotation)
+    cursor = page.nextCursor
+    if (cursor) {
+      if (cursors.has(cursor)) break
+      cursors.add(cursor)
+    }
+  } while (cursor)
+
+  return [...annotations.values()]
 }
 
 export function createAnnotation(

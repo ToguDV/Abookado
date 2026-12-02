@@ -56,6 +56,12 @@ export type ReaderAnnotation = {
 
 export type AnnotationListResponse = {
   annotations: ReaderAnnotation[]
+  /**
+   * An opaque cursor for the next page, or `null` when this one is the last.
+   * The list used to be every row the book had; a device that replays an
+   * offline queue can make that a large answer (ADR-0047).
+   */
+  nextCursor: string | null
 }
 
 export type AnnotationResponse = {
