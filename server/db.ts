@@ -194,6 +194,115 @@ export const MIGRATIONS = [
   alter table book add column custom_cover_mime text;
   alter table book add column cover_version integer not null default 0;
   `,
+  /* 11 — search is an index, not a scan (ADR-0046). A needle used to be
+   * `fold(title) like '%…%'` plus two correlated subqueries: the fold function
+   * runs in JavaScript, so no index could ever answer it and every search read
+   * the whole library — 8 ms at 300 books, 136 ms at 3,000. `book_search` is an
+   * FTS5 index over the same fields, with the trigram tokenizer so a *substring*
+   * is what is matched (the folding rule and the hyphen spelling the client
+   * already applies stay the contract, ADR-0039). Triggers keep the index exact
+   * for every writer; the chip row gets an index for the same reason: 12 genres
+   * over 36,000 links was a 5 ms scan with a temp b-tree.
+   */
+  `
+  create index book_tag_tag on book_tag(tag_id);
+
+  create virtual table book_search using fts5(
+    title,
+    authors,
+    tags,
+    tags_spaced,
+    tokenize = 'trigram'
+  );
+
+  /* The triggers are the guarantee, not an optimisation: a row written straight
+     into book (a fixture, a migration, a future route) is searchable by title
+     without anyone remembering to refresh an index. book_author and
+     book_tag are the only other writers, and they cascade from the book. */
+  create trigger book_search_book_ai after insert on book begin
+    insert into book_search (rowid, title, authors, tags, tags_spaced)
+    values (new.id, fold(new.title), '', '', '');
+  end;
+
+  create trigger book_search_book_au after update of title on book begin
+    update book_search set title = fold(new.title) where rowid = new.id;
+  end;
+
+  create trigger book_search_book_ad after delete on book begin
+    delete from book_search where rowid = old.id;
+  end;
+
+  /* authors are joined with a newline: a phrase a person types never contains
+     one, so "lovelace grace" cannot match across two authors of one book */
+  create trigger book_search_author_ai after insert on book_author begin
+    update book_search set authors = (
+      select coalesce(group_concat(fold(p.name), char(10)), '')
+        from book_author ba join person p on p.id = ba.person_id
+       where ba.book_id = new.book_id
+    ) where rowid = new.book_id;
+  end;
+
+  create trigger book_search_author_ad after delete on book_author begin
+    update book_search set authors = (
+      select coalesce(group_concat(fold(p.name), char(10)), '')
+        from book_author ba join person p on p.id = ba.person_id
+       where ba.book_id = old.book_id
+    ) where rowid = old.book_id;
+  end;
+
+  /* both tag spellings are indexed: "science-fiction" and "science fiction" are
+     the same tag to a reader, and the file's own spelling is what is stored */
+  create trigger book_search_tag_ai after insert on book_tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = new.book_id
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = new.book_id
+      )
+     where rowid = new.book_id;
+  end;
+
+  create trigger book_search_tag_ad after delete on book_tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = old.book_id
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = old.book_id
+      )
+     where rowid = old.book_id;
+  end;
+
+  /* existing shelves: one pass, before any request can arrive */
+  insert into book_search (rowid, title, authors, tags, tags_spaced)
+  select b.id,
+         fold(b.title),
+         coalesce((
+           select group_concat(fold(p.name), char(10))
+             from book_author ba join person p on p.id = ba.person_id
+            where ba.book_id = b.id
+         ), ''),
+         coalesce((
+           select group_concat(fold(t.name), char(10))
+             from book_tag bt join tag t on t.id = bt.tag_id
+            where bt.book_id = b.id
+         ), ''),
+         coalesce((
+           select group_concat(replace(fold(t.name), '-', ' '), char(10))
+             from book_tag bt join tag t on t.id = bt.tag_id
+            where bt.book_id = b.id
+         ), '')
+    from book b;
+  `,
 ]
 
 export function openDatabase(path: string): Db {
