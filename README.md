@@ -61,40 +61,108 @@ Production runs the API with `NODE_ENV=production npm run start` behind a revers
 
 ### Docker
 
-`docker-compose.yml` describes the deployment the constraints describe: two containers, one
-volume.
+`docker-compose.yml` describes the deployment the constraints describe: one container, one volume,
+and your own reverse proxy in front of it (ADR-0049).
 
 ```bash
 docker compose up -d --build
 # once: the single credential, typed blind (the image ships no credential)
 docker compose exec api node server/scripts/create-user.js
 
-# app at http://localhost:8080 · sheet at http://localhost:8080/components
+# app at http://localhost:8787 · sheet at http://localhost:8787/components
 docker compose logs -f api
 ```
 
 - **`api`** — the esbuild bundle (`npm run build:server`), not the TypeScript sources: `node
   server/index.js`, `NODE_ENV=production`, `/data` as the only writable path, no TypeScript loader
-  and none of the browser's dependencies in the tree. 301 MB image, ~0.7 s from `start` to
-  `healthy`, 37 MB idle.
-- **`web`** — unprivileged nginx (`docker/nginx.conf`) serving `dist/` and proxying `/api` with
-  `proxy_request_buffering off`, so a 200 MB upload never becomes an nginx temp file. It also
-  sets `X-Forwarded-For`, which is why compose pins `TRUST_PROXY=true`.
+  and none of the browser's dependencies in the tree. It also serves the built client: `/` and
+  `/components` come from `dist/` in the image, `/api` from Fastify, gzip from `@fastify/compress`
+  (ADR-0049). 326 MB image, ~30 MB of its 512 MB ceiling at boot, 1.1 s from `docker start` to
+  `Server listening`.
 - **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
   content-addressed `books/` and `covers/`. Back it up with
   `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
 
-The database is seeded from the volume, not the image: the credential CLI runs inside the running
-API container. Both images are built in stages — the toolchain that compiles `better-sqlite3`
-never reaches the runtime, and the browser's dependencies stay out of the API image because one
-`package.json` serves both runtimes. The limits live in compose, so the same images run on a laptop
-and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `WEB_MEMORY`, `WEB_CPUS`, `LIBRARY_PORT`; see
-[`.env.example`](./.env.example)). Measured behaviour under those limits is in
-[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker).
+The port is **loopback** (`127.0.0.1:8787`) and the project's network has a stable name
+(`library`, or `LIBRARY_NETWORK`). That is not decoration: with `TRUST_PROXY=true` the address the
+login throttle counts comes from `X-Forwarded-For`, so the proxy has to be the only way in —
+published on every interface, anyone who reaches the port picks their own throttle key with a
+header.
+
+#### Your own proxy
+
+TLS, the domain and HTTP/2 belong to what already runs on the box; a second proxy in the compose
+would be a container to build, pin and update for no behaviour. Two shapes, depending on where yours
+runs.
+
+**Nginx Proxy Manager, in a container** (the usual case): join its network to this one, then proxy to
+the service name.
+
+```yaml
+# in NPM's compose.yaml, on the app service
+services:
+  app:
+    networks: [library]
+
+networks:
+  library:
+    external: true   # created by this project's `docker compose up`
+```
+
+| Field | Value |
+| --- | --- |
+| Domain Names | `library.example.com` |
+| Forward Hostname / IP | `library` — the service name on the shared network |
+| Forward Port | `8787` |
+| Websockets Support | off — nothing here upgrades |
+| Block Common Exploits | on |
+| SSL | request a certificate, **Force SSL** on, HTTP/2 on |
+
+**A proxy on the host** (native nginx/Caddy, or NPM with host networking) uses
+`http://127.0.0.1:8787` and needs nothing else.
+
+Then set `COOKIE_SECURE=true` in `.env` and `docker compose up -d`. `TRUST_PROXY` is already `true`
+in the compose, and the real client address is what the throttle counts instead of the proxy's.
+
+One line in *Advanced → Custom Nginx Configuration* is worth carrying:
+
+```nginx
+proxy_request_buffering off;   # stream to the container instead of spooling 200 MB to disk
+```
+
+The body-size limit is usually fine already: NPM ships `client_max_body_size 2000m` in its `http`
+block. Plain nginx defaults to 1 MB, and then an import answers `413` from the proxy before the API
+ever sees it — set it to at least `MAX_UPLOAD_MB`.
+
+#### Upgrading from the two-container stack
+
+Before this change the compose ran `api` + `web` (nginx) and published **8080**. The `web` service
+does not exist any more, and `docker compose up` does not remove a service that vanished from the
+file: it stays behind as an orphan, holding its port and happily serving the old client.
+
+```bash
+docker compose down --remove-orphans   # takes the old `web` with it
+# and delete WEB_MEMORY / WEB_CPUS from .env, plus LIBRARY_PORT=8080 if you set one
+git pull
+docker compose up -d --build
+```
+
+Then repoint the proxy host at the port or the network above, and set `COOKIE_SECURE=true`. A device
+with the worker installed picks the new build up on its next navigation: `sw.js` and both shells are
+`no-cache`, and the hashed assets have new names.
+
+The image is built in stages — the toolchain that compiles `better-sqlite3` never reaches the
+runtime, and the browser's dependencies stay out of it because one `package.json` serves both
+runtimes, while `dist/` is copied in as plain files. The limits live in compose, so the same image
+runs on a laptop and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `LIBRARY_PORT`, `LIBRARY_NETWORK`;
+see [`.env.example`](./.env.example)). Measured behaviour under those limits is in
+[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md#deployment-docker) — the API's numbers under the
+ceiling, the static path on a workstation.
 
 `scripts/docker-smoke.sh` is the deployment's own check — the two surfaces, the asset MIME types a
-browser refuses to guess, the session door, an import, a byte range — and CI runs it against the
-built images.
+browser refuses to guess, a 404 that must not be the shell, the session door, an import, a byte
+range that carries no encoding — and CI runs it against the built image. It stops at the container:
+whatever sits in front of it is that proxy's own promise.
 
 ### The library screen
 
@@ -458,7 +526,8 @@ app/
   lib/format.ts           bytes, dates
 server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
-  app.ts                  the Fastify instance (cookies, hooks, error shape)
+  app.ts                  the Fastify instance (cookies, gzip, hooks, error shape)
+  site.ts                 the built client: cache policy, `.mjs` types, `/components` (ADR-0049)
   db.ts                   schema migrations, WAL, foreign keys
   auth/                   password (scrypt), sessions, throttle, guard, routes
   catalogue/              repository (SQL), storage (hash paths), routes, input cleaning
@@ -467,6 +536,7 @@ server/
   test/fixtures.ts        real EPUB/PDF/AZW3 bytes built for the suite
   auth.test.ts            node:test suite over fastify.inject
   books.test.ts           catalogue suite: upload, dedup, edit, cover, delete
+  site.test.ts            the app shell, the sheet, `.mjs` types, the 404 that is not the shell
   pages.test.ts           the paged shelf: cursor walk, search, filters, the measured cost
   create-user.test.ts     CLI prompts, short passwords, rotation and --reset
 shared/
@@ -484,10 +554,8 @@ public/
   sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031),
                           pdf.js warmed when a PDF is saved (ADR-0036)
   icons/                  generated PNGs (npm run icons)
-docker/
-  nginx.conf              the web tier: dist/ at /, the sheet at /components, /api proxied
-Dockerfile                two targets: api (Node + SQLite) and web (nginx + dist)
-docker-compose.yml        the deployment: api, web and the library-data volume
+Dockerfile                one target: api (Node + SQLite + the built client)
+docker-compose.yml        the deployment: api, the library-data volume, the `library` network
 perf/
   fixtures.ts             the books the load tests import, built by server/test/fixtures.ts
   load.mjs                request shapes, latency percentiles, one JSON line per run

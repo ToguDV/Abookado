@@ -13,6 +13,12 @@ export type Config = {
   databasePath: string
   /** Root for uploaded files: `books/` and `covers/` live under it. */
   dataDir: string
+  /**
+   * Where the built client lives (`dist/`, `npm run build`). The API serves it
+   * at `/` and `/components`; a checkout that never built one answers `/api`
+   * only, which is the development default (Vite owns the client there).
+   */
+  webRoot: string
   maxUploadBytes: number
   /** A cover is a picture, not a book: its own ceiling, enforced per request. */
   maxCoverBytes: number
@@ -58,6 +64,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     port: positiveInt('PORT', 8787),
     databasePath: resolve(projectRoot, process.env.DATABASE_PATH ?? 'data/library.db'),
     dataDir: resolve(projectRoot, process.env.DATA_DIR ?? 'data'),
+    webRoot: resolve(projectRoot, process.env.WEB_ROOT ?? 'dist'),
     maxUploadBytes: positiveInt('MAX_UPLOAD_MB', 200) * 1024 * 1024,
     maxCoverBytes: positiveInt('MAX_COVER_MB', 8) * 1024 * 1024,
     sessionTtlMs: positiveInt('SESSION_TTL_HOURS', 24 * 7) * 60 * 60 * 1000,

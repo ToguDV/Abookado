@@ -1,14 +1,20 @@
-# The deployment the project documents: one small box, two containers, one
-# volume. Compose reads `.env` for the values below with a `?` or a default.
+# The deployment the project documents: one container, one volume, and the
+# reverse proxy you already run in front of it. Compose reads `.env` for the
+# values below with a `?` or a default.
 #
 #   docker compose up -d --build
 #   docker compose exec api node server/scripts/create-user.js   # once, first boot
 #   docker compose logs -f api
 #
-# The API image runs a bundle, not the TypeScript sources, so `npm start` and
+# There is no nginx here on purpose (ADR-0049): this image serves the built app
+# at `/`, the sheet at `/components` and `/api` from one Node process, and the
+# TLS terminator — Nginx Proxy Manager, Caddy, Traefik — is the box owner's.
+# Point yours at this container's published port; the README has the NPM recipe.
+#
+# The image runs a bundle, not the TypeScript sources, so `npm start` and
 # `npm run auth:create` (both `tsx`) are for a checkout, not for the container.
 #
-# Limits are here, not in the image: the same images must run on a 1 GB box and
+# Limits are here, not in the image: the same image must run on a 1 GB box and
 # on a laptop. Override them from `.env` (API_MEMORY=256m API_CPUS=0.5 ...).
 
 name: library
@@ -26,39 +32,43 @@ services:
       PORT: "8787"
       DATA_DIR: /data
       DATABASE_PATH: /data/library.db
+      # the built client, baked into the image: the app at `/`, the sheet at
+      # `/components` (ADR-0049)
+      WEB_ROOT: /app/dist
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
       MAX_COVER_MB: ${MAX_COVER_MB:-8}
-      # the cookie is Secure only when the browser speaks HTTPS to `web`; this
-      # default is for `docker compose up` on localhost and nothing else
+      # the cookie is Secure only when the browser speaks HTTPS to your proxy;
+      # this default is for `docker compose up` on localhost and nothing else.
+      # Behind the proxy, set COOKIE_SECURE=true in `.env`.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      # nginx is in front and sets X-Forwarded-For
+      # the proxy in front sets X-Forwarded-For, and the login throttle keys the
+      # address on it. That is only true while the proxy is the *only* way in,
+      # which is why the port below is published on loopback: a client that could
+      # reach it directly would pick its own throttle key with a header
       TRUST_PROXY: "true"
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - library-data:/data
     # a 2 GB / 1 core VPS is the documented target (docs/ARCHITECTURE.md);
-    # sqlite plus a page of books lives far below this
+    # sqlite plus a page of books lives far below this, and the static files
+    # are read from the image, so the ceiling covers one process, not two
     mem_limit: ${API_MEMORY:-512m}
     cpus: ${API_CPUS:-1.0}
-    # `restart` looks at the process, not at the healthcheck: a wedged API stays
-    # up and `web` answers 502. Restarting it by hand is the answer here; an
-    # autoheal sidecar would be a third container for a single-user box.
-
-  web:
-    build:
-      context: .
-      target: web
-    image: library-web
-    restart: unless-stopped
-    depends_on:
-      api:
-        condition: service_healthy
+    # loopback only, on purpose: the proxy reaches it, the LAN does not. A proxy
+    # in its own container joins the network below and talks to `library:8787`;
+    # a proxy on the host uses 127.0.0.1. Publishing on 0.0.0.0 would let anyone
+    # who reaches the port forge the address the login throttle counts (ADR-0049)
     ports:
-      # plain HTTP on this port: set COOKIE_SECURE=true (and put TLS in front
-      # of `web`) before exposing the box to anything but localhost
-      - "${LIBRARY_PORT:-8080}:8080"
-    mem_limit: ${WEB_MEMORY:-64m}
-    cpus: ${WEB_CPUS:-0.5}
+      - "127.0.0.1:${LIBRARY_PORT:-8787}:8787"
+    # `restart` looks at the process, not at the healthcheck: a wedged API stays
+    # up and the proxy answers 502. Restarting it by hand is the answer here; an
+    # autoheal sidecar would be a second container for a single-user box.
+
+networks:
+  # a stable name, so a proxy container can join it and address `library:8787`
+  # (README, Nginx Proxy Manager recipe)
+  default:
+    name: ${LIBRARY_NETWORK:-library}
 
 volumes:
   library-data:

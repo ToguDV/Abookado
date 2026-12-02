@@ -347,7 +347,15 @@ export function registerBookRoutes(
 
   app.get<{ Params: IdParams; Querystring: FileQuery }>(
     '/api/books/:id/file',
-    { preHandler: guard, schema: { params: idParams, querystring: fileQuery } },
+    {
+      preHandler: guard,
+      schema: { params: idParams, querystring: fileQuery },
+      /* belt and braces: this route serves byte ranges, and a compressed `206`
+         would carry a `Content-Range` counted in uncoded octets. The book types
+         are already outside the compression table; this makes the guarantee
+         independent of the table (ADR-0049). */
+      config: { compress: false },
+    },
     async (request, reply) => {
       const file = getFile(db, request.params.id)
       if (!file) return reply.code(404).send({ error: 'not_found' })

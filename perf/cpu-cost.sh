@@ -5,11 +5,11 @@ cd "$(dirname "$0")/.."
 label=$1; clients=$2; seconds=$3; shift 3
 
 cpu_usec() { docker compose exec -T api sh -c 'awk "/^usage_usec/{print \$2}" /sys/fs/cgroup/cpu.stat'; }
-reqs() { tail -1 ".tmp/perf/results/${label}.jsonl" | sed -E 's/.*"requests":([0-9]+).*/\1/'; }
+reqs() { tail -1 "perf/results/${label}.jsonl" | sed -E 's/.*"requests":([0-9]+).*/\1/'; }
 
 for scenario in "$@"; do
   before=$(cpu_usec)
-  node .tmp/perf/load.mjs --scenario "$scenario" --clients "$clients" --seconds "$seconds" --label "$label" >/dev/null
+  node perf/load.mjs --scenario "$scenario" --clients "$clients" --seconds "$seconds" --label "$label" >/dev/null
   after=$(cpu_usec)
   n=$(reqs)
   awk -v d=$(( after - before )) -v r="$n" -v s="$scenario" \

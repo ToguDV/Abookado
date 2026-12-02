@@ -5,7 +5,7 @@
  * the vendored engine — a 404 or wrong MIME there fails silently in a browser
  * and loudly here).
  *
- *   node .tmp/perf/browser.mjs --base http://127.0.0.1:8080 --label 128m-quarter-cpu
+ *   node perf/browser.mjs --base http://127.0.0.1:8787 --label 128m-quarter-cpu
  */
 import { chromium } from '@playwright/test'
 
@@ -16,7 +16,7 @@ const args = Object.fromEntries(
   }, []),
 )
 
-const base = args.base ?? 'http://127.0.0.1:8080'
+const base = args.base ?? 'http://127.0.0.1:8787'
 const label = args.label ?? 'browser'
 const password = args.password ?? 'loadtest-password'
 
