@@ -45,11 +45,15 @@ check() {
 }
 
 status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
+# The value of the first named response header, or an empty string. It reads the
+# whole header block on purpose: an `awk ... exit` closes the pipe early, `tr`
+# then dies on SIGPIPE, and under `pipefail` that is a failed check on a header
+# that was right (this bit CI once, and only on the slower runner).
 header() {
   local name=$1
   shift
   curl -sS -o /dev/null -D - "$@" 2>/dev/null | tr -d '\r' \
-    | awk -F': ' -v name="$name" 'tolower($0) ~ "^" name ":" { print $2; exit }'
+    | awk -F': ' -v name="$name" 'tolower($0) ~ "^" name ":" && value == "" { value = $2 } END { print value }'
 }
 # @fastify/send appends `; charset=utf-8` to the JavaScript types, which is valid
 # and which the browser accepts as a module; nginx did not, so the check compares
@@ -68,7 +72,10 @@ check "GET /components/" 200 "$(status "$base/components/")"
 check "GET /components redirects" 301 "$(status "$base/components")"
 check "the API is not cached" no-store "$(header cache-control "$base/api/health")"
 check "the shell is revalidated" no-cache "$(header cache-control "$base/")"
-curl -sS "$base/" | grep -q 'id="root"' \
+# no pipe and no `grep -q`: the body is captured first, so nothing can die on a
+# SIGPIPE halfway through a 2 KB read
+shell=$(curl -sS "$base/")
+[[ $shell == *'id="root"'* ]] \
   && printf '  ✓ %-46s %s\n' "the app shell is the app" "root" \
   || { printf '  ✗ %-46s\n' "the app shell is not the app"; failures=$((failures + 1)); }
 
@@ -77,7 +84,8 @@ curl -sS "$base/" | grep -q 'id="root"' \
 # and the reader fails on a file the network calls healthy.
 check "GET /no-such-page is a 404" 404 "$(status "$base/no-such-page")"
 check "GET /assets/no-such.js is a 404" 404 "$(status "$base/assets/no-such.js")"
-curl -sS "$base/assets/no-such.js" | grep -q '"error":"not_found"' \
+missing=$(curl -sS "$base/assets/no-such.js")
+[[ $missing == *'"error":"not_found"'* ]] \
   && printf '  ✓ %-46s %s\n' "a missing asset is not the shell" "json" \
   || { printf '  ✗ %-46s\n' "a missing asset is not the shell"; failures=$((failures + 1)); }
 
