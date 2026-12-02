@@ -339,6 +339,14 @@ export const MIGRATIONS = [
   drop index annot_live;
   create index annot_live on annot(book_id, created_at desc, id desc) where deleted_at is null;
   `,
+  /* 13 — a spent budget admits a probe, it does not lock the door (ADR-0048).
+   * `probe_at` is when the next attempt may reach the scrypt check: without it a
+   * burst of failures from one address — a shared NAT, or someone who dislikes
+   * the owner — kept the right password out for the whole window. NULL means
+   * "never probed since this row's window opened". */
+  `
+  alter table login_failure add column probe_at integer;
+  `,
 ]
 
 export function openDatabase(path: string): Db {

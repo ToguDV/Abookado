@@ -9,13 +9,18 @@ import type { Db } from '../db.ts'
  */
 const DEFAULT_MAX_ROWS = 1000
 
+/** What the route may do with this attempt, and what to say when it may not. */
+export type Admission = { admitted: true } | { admitted: false; retryAfter: number }
+
 /**
  * Login throttling, in the database so ten failures per address survive a
  * restart (ADR-0041). One row per key, swept by `reset_at`, so the table holds
  * at most the addresses that failed inside the window that is still open.
  *
- * The failure is still the safe one: this counts attempts, it never locks the
- * owner out, and a lost row only relaxes the limit.
+ * A spent budget does not lock the door (ADR-0048): the key is admitted again
+ * every `probeMs`, so the one owner can always sign in, and an attacker buys
+ * the same total number of guesses at a rate the box can afford — a probe is
+ * one scrypt call, the most expensive thing this server does.
  */
 export class LoginThrottle {
   private lastSweep = 0
@@ -40,39 +45,64 @@ export class LoginThrottle {
   }
 
   /**
-   * Seconds until the key may try again, or 0 when it may try now. This is the
-   * read path every attempt goes through, so it is also where a closed window
-   * is swept: a row left behind by a burst nobody continues does not wait for
-   * the next failure to go.
+   * How long a spent budget waits before it lets one attempt through. The
+   * window's budget spread over the window: ten failures in fifteen minutes
+   * becomes a probe every ninety seconds, which still makes a brute force on
+   * one core pointless and keeps the owner's worst case under two minutes.
    */
-  retryAfter(key: string): number {
+  private get probeMs(): number {
+    return Math.max(1000, Math.floor(this.options.windowMs / this.options.limit))
+  }
+
+  /**
+   * May this attempt reach the password check? This is the read path every
+   * attempt goes through, so it is also where a closed window is swept: a row
+   * left behind by a burst nobody continues does not wait for the next failure.
+   */
+  admit(key: string): Admission {
     const now = this.now()
     this.sweepIfDue(now)
 
     const entry = this.read(key)
-    if (!entry) return 0
+    if (!entry) return { admitted: true }
 
     if (entry.resetAt <= now) {
       this.reset(key)
-      return 0
+      return { admitted: true }
     }
-    if (entry.count < this.options.limit) return 0
+    if (entry.count < this.options.limit) return { admitted: true }
 
-    return Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
+    /* the budget is spent: one probe per `probeMs`, so the door is never shut
+       for the whole window — and never open for a burst of guesses either */
+    if (entry.probeAt !== null && now < entry.probeAt) {
+      return { admitted: false, retryAfter: Math.max(1, Math.ceil((entry.probeAt - now) / 1000)) }
+    }
+
+    return { admitted: true }
   }
 
   /** One statement, always: the failure path adds no second write. */
   fail(key: string): void {
     const now = this.now()
-    /* start a window, extend a live one, or restart a stale one */
+    /* start a window, extend a live one, or restart a stale one; the count
+       stops at the limit so a probe cannot inflate it, and `probe_at` is when
+       the next one is due */
     this.db
       .prepare(
-        `insert into login_failure (key, count, reset_at) values (@key, 1, @resetAt)
+        `insert into login_failure (key, count, reset_at, probe_at)
+         values (@key, 1, @resetAt, @probeAt)
          on conflict(key) do update set
-           count    = case when reset_at <= @now then 1 else count + 1 end,
-           reset_at = case when reset_at <= @now then @resetAt else reset_at end`,
+           count    = case when reset_at <= @now then 1 else min(count + 1, @limit) end,
+           reset_at = case when reset_at <= @now then @resetAt else reset_at end,
+           probe_at = @probeAt`,
       )
-      .run({ key, now, resetAt: now + this.options.windowMs })
+      .run({
+        key,
+        now,
+        resetAt: now + this.options.windowMs,
+        probeAt: now + this.probeMs,
+        limit: this.options.limit,
+      })
 
     this.sinceSweep += 1
   }
@@ -81,12 +111,12 @@ export class LoginThrottle {
     this.db.prepare('delete from login_failure where key = ?').run(key)
   }
 
-  private read(key: string): { count: number; resetAt: number } | null {
-    const row = this.db.prepare('select count, reset_at from login_failure where key = ?').get(key) as
-      | { count: number; reset_at: number }
-      | undefined
+  private read(key: string): { count: number; resetAt: number; probeAt: number | null } | null {
+    const row = this.db
+      .prepare('select count, reset_at, probe_at from login_failure where key = ?')
+      .get(key) as { count: number; reset_at: number; probe_at: number | null } | undefined
 
-    return row ? { count: row.count, resetAt: row.reset_at } : null
+    return row ? { count: row.count, resetAt: row.reset_at, probeAt: row.probe_at } : null
   }
 
   /**

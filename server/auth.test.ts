@@ -15,6 +15,11 @@ import { buildEpub } from './test/fixtures.ts'
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
 
+/** A real wait, for the one assertion that needs a probe to come due. */
+async function wait(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 const dirs: string[] = []
 after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
@@ -199,8 +204,11 @@ test('an expired session is rejected and removed', async () => {
   await app.close()
 })
 
-test('too many failures answer 429 with retry-after, and success resets the counter', async () => {
-  const { app } = setup({ loginMaxFailures: 3 })
+test('a spent budget answers 429 with retry-after, admits a probe, and success resets it', async () => {
+  /* three failures per three seconds: a probe is due every second (window /
+     limit, with a one-second floor), short enough to wait for in a test and the
+     same rule as production's ninety seconds */
+  const { app } = setup({ loginMaxFailures: 3, loginWindowMs: 3000 })
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     assert.equal((await login(app, 'wrong')).statusCode, 401)
@@ -210,7 +218,15 @@ test('too many failures answer 429 with retry-after, and success resets the coun
   assert.equal(blocked.statusCode, 429)
   assert.equal(blocked.json().error, 'too_many_attempts')
   assert.ok(Number(blocked.headers['retry-after']) > 0)
-  assert.equal((await login(app)).statusCode, 429)
+  assert.equal((await login(app)).statusCode, 429, 'the probe is not due yet')
+
+  /* the door is not shut for the window: the next probe reaches the check, and
+     the right password is what opens it (ADR-0048) */
+  await wait(1100)
+  assert.equal((await login(app)).statusCode, 200, 'the owner is never locked out')
+
+  /* the success cleared the row, so the budget starts over */
+  assert.equal((await login(app, 'wrong')).statusCode, 401)
 
   const fresh = setup({ loginMaxFailures: 3 })
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -435,7 +451,7 @@ test('ten failures per address survive a restart and keep answering 429', async 
   assert.equal(stillBlocked.statusCode, 429)
   assert.equal(stillBlocked.json().error, 'too_many_attempts')
   assert.ok(Number(stillBlocked.headers['retry-after']) > 0, 'Retry-After survives the boot')
-  assert.equal((await login(second)).statusCode, 429, 'the right password is throttled too')
+  assert.equal((await login(second)).statusCode, 429, 'the probe is not due yet')
 
   const rows = restarted.prepare('select key, count from login_failure').all() as {
     key: string
@@ -443,6 +459,21 @@ test('ten failures per address survive a restart and keep answering 429', async 
   }[]
   assert.equal(rows.length, 1)
   assert.equal(rows[0].count, 3)
+
+  /* a spent budget admits one probe every window / limit, which is what keeps a
+     burst of failures from locking the owner out of their own library — and the
+     probe is what a wrong password still cannot get past (ADR-0048) */
+  clock.now += Math.ceil((15 * 60_000) / 3)
+  assert.equal((await login(second, 'wrong')).statusCode, 401, 'the probe reaches the check')
+  assert.equal((await login(second)).statusCode, 429, 'and the next one is not due yet')
+  clock.now += Math.ceil((15 * 60_000) / 3)
+  assert.equal((await login(second)).statusCode, 200, 'the right password gets in')
+  assert.equal(
+    (restarted.prepare('select count(*) as count from login_failure').get() as { count: number })
+      .count,
+    0,
+    'a successful probe clears the row',
+  )
 
   /* once the window is over the address may try again */
   clock.now += 16 * 60_000
@@ -513,11 +544,11 @@ test('a distributed burst stays under the row cap, dropping the soonest to expir
     maxRows: 20,
   })
 
-  /* the route's order: retryAfter (the read path, where the sweep lives) then fail */
+  /* the route's order: admit (the read path, where the sweep lives) then fail */
   for (let attempt = 0; attempt < 50; attempt += 1) {
     clock.now += 1000
     const key = `10.0.0.${attempt}`
-    assert.equal(throttle.retryAfter(key), 0)
+    assert.equal(throttle.admit(key).admitted, true)
     throttle.fail(key)
   }
 

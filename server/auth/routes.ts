@@ -38,13 +38,13 @@ export function registerAuthRoutes(
     { schema: loginSchema },
     async (request, reply) => {
       const key = request.ip
-      const retryAfter = throttle.retryAfter(key)
+      const admission = throttle.admit(key)
 
-      if (retryAfter > 0) {
+      if (!admission.admitted) {
         return reply
           .code(429)
-          .header('retry-after', String(retryAfter))
-          .send({ error: 'too_many_attempts', retryAfter })
+          .header('retry-after', String(admission.retryAfter))
+          .send({ error: 'too_many_attempts', retryAfter: admission.retryAfter })
       }
 
       const result = authenticate(db, request.body.username, request.body.password, {
