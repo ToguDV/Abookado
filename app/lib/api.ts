@@ -322,23 +322,31 @@ export function saveProgress(
  * A cursor that repeats itself ends the walk — the server never mints one, but a
  * loop that cannot terminate is not a bug to discover in the field.
  */
+/** The route's ceiling (`ANNOTATION_PAGE_SIZE_MAX` in `server/reader/repository.ts`). */
+const ANNOTATION_PAGE_LIMIT = 500
+
 export async function listAnnotations(bookId: number): Promise<ReaderAnnotation[]> {
-  const annotations: ReaderAnnotation[] = []
-  const seen = new Set<string>()
+  /* keyed by id, because the order is `(createdAt, id)` and a revived
+     annotation can move its capture time: deduping here means a walk that
+     overlaps a write still hands the reader one row per annotation */
+  const annotations = new Map<string, ReaderAnnotation>()
+  const cursors = new Set<string>()
 
   let cursor: string | null = null
   do {
-    const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    /* the largest page the route allows: a book with a thousand notes is two
+       round trips instead of five */
+    const query: string = `?limit=${ANNOTATION_PAGE_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
     const page = await request<AnnotationListResponse>(`/api/books/${bookId}/annotations${query}`)
-    annotations.push(...page.annotations)
+    for (const annotation of page.annotations) annotations.set(annotation.id, annotation)
     cursor = page.nextCursor
     if (cursor) {
-      if (seen.has(cursor)) break
-      seen.add(cursor)
+      if (cursors.has(cursor)) break
+      cursors.add(cursor)
     }
   } while (cursor)
 
-  return annotations
+  return [...annotations.values()]
 }
 
 export function createAnnotation(

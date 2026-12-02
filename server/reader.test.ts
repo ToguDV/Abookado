@@ -761,6 +761,8 @@ test('the annotation list is a page, and the cursor walks it exactly once', asyn
     checkOrder(row.createdAt)
   }
 
+  let secondPageCursor: string | null = null
+  let secondPageFirstId: string | null = null
   while (cursor) {
     const next: string = cursor
     const response: Awaited<ReturnType<typeof app.inject>> = await app.inject({
@@ -771,6 +773,10 @@ test('the annotation list is a page, and the cursor walks it exactly once', asyn
     assert.equal(response.statusCode, 200)
     const page = response.json() as AnnotationListResponse
     assert.ok(page.annotations.length <= 200)
+    if (pages === 1) {
+      secondPageCursor = next
+      secondPageFirstId = page.annotations[0].id
+    }
     for (const row of page.annotations) {
       seen.push(row.id)
       checkOrder(row.createdAt)
@@ -779,6 +785,7 @@ test('the annotation list is a page, and the cursor walks it exactly once', asyn
     pages += 1
     assert.ok(pages < 10, 'the walk terminates')
   }
+  assert.ok(secondPageCursor && secondPageFirstId, 'the walk saw two pages')
 
   assert.equal(seen.length, total, 'every annotation is on exactly one page')
   assert.equal(new Set(seen).size, total, 'no row is repeated across a page boundary')
@@ -807,26 +814,37 @@ test('the annotation list is a page, and the cursor walks it exactly once', asyn
   })
   assert.equal(tooBig.statusCode, 400, 'a page cannot be asked to be unbounded')
 
-  /* a tombstone between two pages neither resurrects nor skips a row */
-  const doomed = firstPage.annotations[0]
+  /* a tombstone between two pages neither resurrects nor skips a row: the row
+     deleted here is the first one the *second* page served, so it would be back
+     if the filter were wrong */
   const removed = await app.inject({
     method: 'DELETE',
-    url: `/api/books/${book.id}/annotations/${doomed.id}`,
+    url: `/api/books/${book.id}/annotations/${secondPageFirstId}`,
     headers: { cookie },
   })
   assert.equal(removed.statusCode, 204)
 
   const resumed = await app.inject({
     method: 'GET',
-    url: `/api/books/${book.id}/annotations?cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+    url: `/api/books/${book.id}/annotations?cursor=${encodeURIComponent(secondPageCursor!)}`,
     headers: { cookie },
   })
   const resumedPage = resumed.json() as AnnotationListResponse
   assert.ok(
-    !resumedPage.annotations.some((row) => row.id === doomed.id),
-    'a deleted row does not come back on the next page',
+    !resumedPage.annotations.some((row) => row.id === secondPageFirstId),
+    'a deleted row does not come back on the page it belonged to',
   )
   assert.equal(resumedPage.annotations.length, 200, 'and it does not shorten the page')
+  assert.notEqual(resumedPage.annotations[0].id, secondPageFirstId, 'the page moved on')
+
+  /* a cursor is minted for one book: it cannot page another (ADR-0047) */
+  const elsewhere = await addBook(app, cookie, 'Another Book')
+  const crossing = await app.inject({
+    method: 'GET',
+    url: `/api/books/${elsewhere.id}/annotations?cursor=${encodeURIComponent(secondPageCursor!)}`,
+    headers: { cookie },
+  })
+  assert.equal(crossing.statusCode, 400, 'a cursor from another book is refused')
 
   await app.close()
 })
@@ -919,9 +937,9 @@ test('the annotation list payload carries every field, newest first', async () =
     },
   ])
 
-  /* `created_at desc, rowid desc`: two rows sharing a millisecond keep the
-   * later one first, and both sit above the older annotations. The id is a
-   * uuid now, so it orders nothing (ADR-0037). */
+  /* `created_at desc, id desc`: two rows sharing a millisecond are ordered by
+   * their id, which is the immutable key a page cursor can name — the rowid is
+   * an internal number `VACUUM` may renumber (ADR-0047). */
   const tieAt = bookmark.createdAt + 1_000
   const insert = db.prepare(
     `insert into annot (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at)
@@ -933,7 +951,7 @@ test('the annotation list payload carries every field, newest first', async () =
   insert.run(secondTie, book.id, 'bookmark', 'epubcfi(/6/12!/4/2)', null, null, 'opal', tieAt, tieAt)
 
   /* The row inserted last, with the oldest timestamp: `created_at` decides the
-   * order and the row only breaks ties, so it has to sort last. */
+   * order and the tiebreaker never applies across timestamps, so it sorts last. */
   const staleAt = highlight.createdAt - 5_000
   const staleCfi = 'epubcfi(/6/2!/4/2)'
   const staleId = randomUUID()
@@ -943,8 +961,8 @@ test('the annotation list payload carries every field, newest first', async () =
   const tiedAnnotations = (tied.json() as AnnotationListResponse).annotations
   assert.deepEqual(
     tiedAnnotations.map((item) => item.id),
-    [secondTie, firstTie, bookmark.id, note.id, highlight.id, staleId],
-    'created_at desc decides the order; the row only breaks ties',
+    [[firstTie, secondTie].sort().reverse(), bookmark.id, note.id, highlight.id].flat().concat(staleId),
+    'created_at desc decides the order; the id only breaks ties, descending',
   )
   assert.deepEqual(tiedAnnotations[5], {
     id: staleId,

@@ -2434,19 +2434,28 @@ parsed on the device.
 
 **Decision.**
 
-- **A page, with a keyset cursor over `(created_at, rowid)`.** Those two columns are the order the
-  route already used (`created_at desc, rowid desc`) — the rowid is the tiebreaker, because two
-  annotations can share a capture time and an offset would duplicate or skip one at a boundary. The
-  `annot_live` partial index already orders by that pair (rowid is every index's last key), so a
-  page costs the same wherever it starts; no new index and no migration.
+- **A page, with a keyset cursor over `(created_at, id)`.** Two annotations can share a capture
+  time, so the order needs a tiebreaker, and the annotation's own id is the one to name: a
+  client-minted v4 UUID is immutable and unique, where the rowid is an internal number `VACUUM`
+  renumbers — a cursor outliving one would skip or repeat rows. The comparison is a row value
+  (`(created_at, id) < (?, ?)`), which is what lets SQLite *seek*; the `or` form it replaces
+  scanned from the top of the book. Migration 12 rebuilds `annot_live` as
+  `(book_id, created_at desc, id desc) where deleted_at is null`, and with it a page costs
+  0.15 ms whether it is the first or nine thousand rows in — measured before (0.27 → 0.90 ms with
+  depth, plus a temp B-tree for the last term of the order) and after.
 - **200 by default, 500 at most, and `limit=9999` is a 400.** The page is for the drawer and the
   reader's first paint; an answer nobody bounded is how a single book becomes a memory problem.
+  The client asks for the ceiling, so ten thousand annotations are twenty round trips and not
+  fifty.
 - **The client walks the pages, not the components.** `app/lib/api.ts#listAnnotations` keeps its
   signature (`Promise<ReaderAnnotation[]>`) and loops over `nextCursor`, so `ReaderScreen` and the
-  offline copy neither know nor care. A cursor that repeats itself ends the walk: the server never
-  mints one, and a loop that cannot terminate must not be discovered in the field.
+  offline copy neither know nor care. Rows are collected in a `Map` by id: a walk that overlaps a
+  revival — which moves a capture time, and with it the row's place in the order — still hands the
+  reader one row per annotation. A cursor that repeats itself ends the walk: the server never mints
+  one, and a loop that cannot terminate must not be discovered in the field.
 - **A cursor this server did not mint is a `400`**, exactly as the shelf's is (ADR-0039) — page two
-  of an order that does not exist is not an empty page.
+  of an order that does not exist is not an empty page. The cursor carries the book it was minted
+  for, so a cursor from another book is a `400` too rather than page two of a different order.
 - **Tombstones stay invisible and do not disturb a walk.** The `deleted_at is null` filter is
   unchanged (ADR-0040), so a row deleted between two pages is simply absent from the second: it is
   never resurrected and it never shortens a page with a gap.
@@ -2464,10 +2473,12 @@ parsed on the device.
 **Consequences.**
 
 - The same 10,000-annotation book answers in **3.2 ms and 44 KB** (200 rows) instead of 32–46 ms
-  and 2.2 MB; the device still ends up with all 10,000 rows, ten times over a bounded answer.
+  and 2.2 MB; the device still ends up with all 10,000 rows, fifty bounded answers of 200 (twenty
+  at the 500 ceiling the client asks for).
 - The wire type gained `nextCursor` on `AnnotationListResponse`, and the route gained `cursor` and
   `limit` — a client that ignores the cursor sees the newest 200, which is what a stale shell gets
   for free rather than a broken screen.
 - `server/reader.test.ts` walks 460 annotations including capture-time ties across page boundaries,
-  asserts every row appears exactly once, that a tombstone between pages neither resurrects nor
-  shortens, and that a foreign cursor and a too-large limit are both `400` (95 tests green).
+  asserts every row appears exactly once, that a tombstone on the page it belonged to neither
+  resurrects nor shortens it, and that a malformed cursor, a cursor from another book and a
+  too-large limit are all `400`.

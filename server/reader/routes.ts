@@ -160,7 +160,7 @@ export function registerReaderRoutes(
       /* a cursor this server did not mint points into an order that does not
        * exist, which is a 400 rather than page two of nowhere */
       const after = request.query.cursor ? decodeAnnotationCursor(request.query.cursor) : null
-      if (request.query.cursor && !after) {
+      if (request.query.cursor && (!after || after.bookId !== request.params.id)) {
         return reply.code(400).send({ error: 'invalid_request' })
       }
 
