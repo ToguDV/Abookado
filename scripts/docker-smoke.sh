@@ -78,45 +78,46 @@ check "GET /api/auth/me" 200 "$(status -b "$cookie" "$base/api/auth/me")"
 # --- an import, end to end -------------------------------------------------
 # A real EPUB, built here with `zip` so this file stays dependency-free: the
 # mimetype entry is stored first and uncompressed, which is what makes it one.
-if command -v zip >/dev/null; then
-  title="Deployment Smoke $(date +%s)"
-  mkdir -p "$work/META-INF" "$work/OEBPS"
-  printf 'application/epub+zip' > "$work/mimetype"
-  cat > "$work/META-INF/container.xml" <<'XML'
+if ! command -v zip >/dev/null; then
+  echo "✖ zip is required: the import, range and delete checks are the point"
+  exit 1
+fi
+
+title="Deployment Smoke $(date +%s)"
+mkdir -p "$work/META-INF" "$work/OEBPS"
+printf 'application/epub+zip' > "$work/mimetype"
+cat > "$work/META-INF/container.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
 </container>
 XML
-  cat > "$work/OEBPS/content.opf" <<XML
+cat > "$work/OEBPS/content.opf" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>$title</dc:title><dc:creator>Deployment</dc:creator><dc:subject>Testing</dc:subject>
-  </metadata>
-  <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml"/></manifest>
-  <spine/>
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>$title</dc:title><dc:creator>Deployment</dc:creator><dc:subject>Testing</dc:subject>
+</metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine/>
 </package>
 XML
-  (cd "$work" && zip -q -0 -X book.epub mimetype && zip -q -9 -X book.epub META-INF/container.xml OEBPS/content.opf)
+(cd "$work" && zip -q -0 -X book.epub mimetype && zip -q -9 -X book.epub META-INF/container.xml OEBPS/content.opf)
 
-  uploaded=$(curl -s -b "$cookie" -F "file=@$work/book.epub" -o "$work/upload.json" -w '%{http_code}' "$base/api/books")
-  check "POST /api/books" 201 "$uploaded"
+uploaded=$(curl -s -b "$cookie" -F "file=@$work/book.epub" -o "$work/upload.json" -w '%{http_code}' "$base/api/books")
+check "POST /api/books" 201 "$uploaded"
 
-  book_id=$(sed -E 's/.*"id":([0-9]+).*/\1/' "$work/upload.json")
-  needle=$(printf '%s' "$title" | sed 's/ /%20/g')
-  found=$(curl -s -b "$cookie" "$base/api/books?q=$needle" | grep -c "\"id\":$book_id" || true)
-  check "the import is searchable" 1 "$found"
+book_id=$(sed -E 's/.*"id":([0-9]+).*/\1/' "$work/upload.json")
+needle=$(printf '%s' "$title" | sed 's/ /%20/g')
+found=$(curl -s -b "$cookie" "$base/api/books?q=$needle" | grep -c "\"id\":$book_id" || true)
+check "the import is searchable" 1 "$found"
 
-  content_type=$(header content-type -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
-  range_status=$(status -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
-  check "GET file with a range" 206 "$range_status"
-  check "the range is the book's type" application/epub+zip "$content_type"
+content_type=$(header content-type -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
+range_status=$(status -b "$cookie" -H 'range: bytes=0-99' "$base/api/books/$book_id/file")
+check "GET file with a range" 206 "$range_status"
+check "the range is the book's type" application/epub+zip "$content_type"
 
-  check "DELETE the imported book" 204 "$(status -b "$cookie" -X DELETE "$base/api/books/$book_id")"
-else
-  printf '  - upload checks skipped: `zip` is not installed\n'
-fi
+check "DELETE the imported book" 204 "$(status -b "$cookie" -X DELETE "$base/api/books/$book_id")"
 
 if [[ $failures -gt 0 ]]; then
   echo "✖ $failures check(s) failed"

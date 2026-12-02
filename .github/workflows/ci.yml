@@ -56,8 +56,12 @@ jobs:
           # anything that can change the bundle, the tokens, the types or the tooling
           echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
-          # the deployment surface: the images, the proxy, the harness that drives them
-          echo "$files" | grep -Eq '^(Dockerfile|\.dockerignore|docker/|docker-compose\.yml|perf/|scripts/docker-smoke\.sh|package\.json|package-lock\.json|\.github/workflows/)' \
+          # The deployment surface: the images, the proxy and the harness that drives
+          # them — plus every runtime source, because the image runs a bundle over a
+          # pruned dependency tree. A server change that needs a package (or a file
+          # the bundler cannot see) only fails when a container boots, and `build`
+          # cannot know: esbuild keeps the packages external by design.
+          echo "$files" | grep -Eq '^(Dockerfile|\.dockerignore|docker/|docker-compose\.yml|perf/|scripts/docker-smoke\.sh|server/|shared/|app/|src/|public/|e2e/|vite\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
             && docker=true || true
           echo "$files" | grep -Eq '\.md$' && docs=true || true
 

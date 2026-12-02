@@ -2,8 +2,11 @@
 # volume. Compose reads `.env` for the values below with a `?` or a default.
 #
 #   docker compose up -d --build
-#   docker compose exec api npm run auth:create      # once, at first boot
+#   docker compose exec api node server/scripts/create-user.js   # once, first boot
 #   docker compose logs -f api
+#
+# The API image runs a bundle, not the TypeScript sources, so `npm start` and
+# `npm run auth:create` (both `tsx`) are for a checkout, not for the container.
 #
 # Limits are here, not in the image: the same images must run on a 1 GB box and
 # on a laptop. Override them from `.env` (API_MEMORY=256m API_CPUS=0.5 ...).
@@ -25,7 +28,8 @@ services:
       DATABASE_PATH: /data/library.db
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
       MAX_COVER_MB: ${MAX_COVER_MB:-8}
-      # the cookie is Secure only when the browser speaks HTTPS to `web`
+      # the cookie is Secure only when the browser speaks HTTPS to `web`; this
+      # default is for `docker compose up` on localhost and nothing else
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # nginx is in front and sets X-Forwarded-For
       TRUST_PROXY: "true"
@@ -36,6 +40,9 @@ services:
     # sqlite plus a page of books lives far below this
     mem_limit: ${API_MEMORY:-512m}
     cpus: ${API_CPUS:-1.0}
+    # `restart` looks at the process, not at the healthcheck: a wedged API stays
+    # up and `web` answers 502. Restarting it by hand is the answer here; an
+    # autoheal sidecar would be a third container for a single-user box.
 
   web:
     build:
@@ -47,6 +54,8 @@ services:
       api:
         condition: service_healthy
     ports:
+      # plain HTTP on this port: set COOKIE_SECURE=true (and put TLS in front
+      # of `web`) before exposing the box to anything but localhost
       - "${LIBRARY_PORT:-8080}:8080"
     mem_limit: ${WEB_MEMORY:-64m}
     cpus: ${WEB_CPUS:-0.5}
