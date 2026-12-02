@@ -13,7 +13,7 @@ import {
 import { buildApp } from './app.ts'
 import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
-import { insertBook } from './catalogue/repository.ts'
+import { deleteBook, insertBook, updateBook } from './catalogue/repository.ts'
 import { loadConfig } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
 
@@ -240,9 +240,86 @@ test('search folds diacritics and case, and hits title, authors, subjects and ge
   assert.deepEqual(await titles('body mind'), ['The Whole Self'])
   assert.deepEqual(await titles('body-mind'), ['The Whole Self'])
 
-  /* a wildcard in the needle is a character, not a permission */
+  /* a wildcard in the needle is a character, not a permission — on the short
+     path (a LIKE) and on the trigram path, where a phrase is what is matched */
   assert.deepEqual(await titles('%'), [])
   assert.deepEqual(await titles('_'), [])
+
+  seed(db, { title: 'At 100% Scale', subjects: ['Under_Score'] })
+  assert.deepEqual(await titles('100%'), ['At 100% Scale'])
+  assert.deepEqual(await titles('nder_sc'), ['At 100% Scale'])
+  assert.deepEqual(await titles('0% S'), ['At 100% Scale'])
+
+  /* two emoji are two characters, not four UTF-16 units: the trigram index has
+     nothing to answer, so the fallback has to catch it */
+  seed(db, { title: 'Two 🜁🜂 Signs' })
+  assert.deepEqual(await titles('🜁🜂'), ['Two 🜁🜂 Signs'])
+})
+
+test('the search index follows an edit and a delete, and stays a substring', async () => {
+  const { app, db, cookie } = setup()
+
+  const book = seed(db, {
+    title: 'The Emigrants',
+    authors: ['W. G. Sebald'],
+    subjects: ['Memory'],
+    genres: ['fiction'],
+  })
+
+  const titles = async (q: string) => {
+    const response = await get(app, cookie, `q=${encodeURIComponent(q)}`)
+    assert.equal(response.statusCode, 200)
+    return (response.json() as BookListResponse).books.map((entry) => entry.title)
+  }
+
+  assert.deepEqual(await titles('migrants'), ['The Emigrants'], 'a substring, not a prefix')
+
+  /* the index is written by the repository, so an edit has to move it too */
+  updateBook(db, book.id, { title: 'Austerlitz' })
+  assert.deepEqual(await titles('emigrants'), [])
+  assert.deepEqual(await titles('austerlitz'), ['Austerlitz'])
+
+  updateBook(db, book.id, { authors: ['Grace Hopper'] })
+  assert.deepEqual(await titles('sebald'), [])
+  assert.deepEqual(await titles('hopper'), ['Austerlitz'])
+
+  updateBook(db, book.id, { subjects: ['Holocaust'] })
+  assert.deepEqual(await titles('memory'), [])
+  assert.deepEqual(await titles('holocaust'), ['Austerlitz'])
+
+  /* a needle shorter than the trigram the index is built from still answers */
+  assert.deepEqual(await titles('au'), ['Austerlitz'])
+
+  /* and the query language is not the reader's: a quote is a character */
+  updateBook(db, book.id, { title: 'The "Quoted" Book' })
+  assert.deepEqual(await titles('"quoted"'), ['The "Quoted" Book'])
+
+  /* a delete takes the index row with it */
+  deleteBook(db, book.id)
+  assert.deepEqual(await titles('quoted'), [])
+  assert.deepEqual(await titles('austerlitz'), [])
+})
+
+test('renaming an author or a tag moves the index with it', async () => {
+  const { app, db, cookie } = setup()
+  seed(db, { title: 'Austerlitz', authors: ['W. G. Sebald'], subjects: ['Memory'], genres: ['fiction'] })
+
+  const found = async (q: string) => {
+    const response = await get(app, cookie, `q=${encodeURIComponent(q)}`)
+    return (response.json() as BookListResponse).books.map((book) => book.title)
+  }
+
+  assert.deepEqual(await found('sebald'), ['Austerlitz'])
+  assert.deepEqual(await found('memory'), ['Austerlitz'])
+
+  /* nothing renames a person or a tag yet; the triggers are what make the
+     index exact for whoever adds that route (ADR-0046) */
+  db.prepare("update person set name = 'Winfried Georg Sebald'").run()
+  db.prepare("update tag set name = 'Memory Lane' where name = 'Memory'").run()
+
+  assert.deepEqual(await found('sebald'), ['Austerlitz'], 'the new name matches')
+  assert.deepEqual(await found('memory lane'), ['Austerlitz'])
+  assert.deepEqual(await found('winfried'), ['Austerlitz'])
 })
 
 test('format, genre and needsReview narrow the same query the count reports', async () => {

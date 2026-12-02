@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import Database from 'better-sqlite3'
 import { resolve } from 'node:path'
+import { openDatabase } from '../server/db.ts'
 import { buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
 
@@ -1263,9 +1264,13 @@ test('two offline devices converge on one position and one set', async ({
  * the web server is never reused, but a CI retry re-runs the whole serial group
  * against the same database: a second batch of seventy rows would make the
  * library total a lie and the "Load more" count unprovable.
+ *
+ * It writes through `openDatabase`, not a bare handle: the search index is kept
+ * by triggers that call the `fold` rule, and that function exists on a
+ * connection opened the app's way (ADR-0046).
  */
 function seedFiller(count: number): number {
-  const db = new Database(resolve(smoke.databasePath))
+  const db = openDatabase(resolve(smoke.databasePath))
   db.pragma('busy_timeout = 5000')
 
   const insert = db.prepare(

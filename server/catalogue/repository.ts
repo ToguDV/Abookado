@@ -223,6 +223,18 @@ function likePattern(value: string): string {
   return `%${foldForSearch(value).replace(/[\\%_]/g, (char) => `\\${char}`)}%`
 }
 
+/** Shortest needle the trigram index can answer; below it, LIKE over the same rows. */
+const FTS_MIN_NEEDLE = 3
+
+/**
+ * An FTS5 phrase, which is what `includes` means on the client: quoted so a
+ * space stays part of the substring instead of becoming an AND, and with the
+ * one character the query language reserves doubled.
+ */
+function ftsPhrase(folded: string): string {
+  return `"${folded.replaceAll('"', '""')}"`
+}
+
 function pageSize(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit)) return PAGE_SIZE_DEFAULT
   return Math.min(PAGE_SIZE_MAX, Math.max(1, Math.trunc(limit)))
@@ -238,26 +250,32 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
   const filters: string[] = []
   const filterValues: unknown[] = []
 
-  const needle = query.q?.trim() ?? ''
-  if (needle) {
-    const pattern = likePattern(needle)
-    filters.push(`(
-      fold(b.title) like ? escape '\\'
-      or exists (
-        select 1 from book_author ba
-          join person pe on pe.id = ba.person_id
-         where ba.book_id = b.id
-           and fold(pe.name) like ? escape '\\'
-      )
-      or exists (
-        select 1 from book_tag bt
-          join tag t on t.id = bt.tag_id
-         where bt.book_id = b.id
-           and (fold(t.name) like ? escape '\\'
-                or replace(fold(t.name), '-', ' ') like ? escape '\\')
-      )
-    )`)
-    filterValues.push(pattern, pattern, pattern, pattern)
+  /* A needle is answered by `book_search` (migration 11): the folded title,
+   * authors and both tag spellings materialised once, indexed with the trigram
+   * tokenizer so the cost is the rows that match and not the rows that exist.
+   * The predicate it replaces folded every title, author and tag per request
+   * through the JavaScript `fold`, so no index could ever be used (ADR-0046). */
+  const folded = foldForSearch(query.q ?? '')
+  if (folded) {
+    /* code points, not UTF-16 units: the tokenizer counts characters, so two
+     * emoji are two characters and belong in the fallback */
+    if ([...folded].length < FTS_MIN_NEEDLE) {
+      /* a trigram index cannot answer fewer than three characters. This is
+       * still a scan of the library — the win is that the comparison happens
+       * against pre-folded columns instead of a JavaScript `fold` per row */
+      const pattern = likePattern(folded)
+      filters.push(`b.id in (
+        select rowid from book_search
+         where title like ? escape '\\'
+            or authors like ? escape '\\'
+            or tags like ? escape '\\'
+            or tags_spaced like ? escape '\\'
+      )`)
+      filterValues.push(pattern, pattern, pattern, pattern)
+    } else {
+      filters.push('b.id in (select rowid from book_search where book_search match ?)')
+      filterValues.push(ftsPhrase(folded))
+    }
   }
 
   if (query.format) {
@@ -339,24 +357,28 @@ export function listBooks(db: Db, query: BookQuery = {}): BookListResponse {
   }
 
   /* the count and the bytes are the filtered set, never the page: the header
-   * above the shelf says how big the library is, not how much of it is loaded */
+   * above the shelf says how big the library is, not how much of it is loaded.
+   * No join to `progress`: no filter reads it (the rail returns above), and it
+   * was a primary-key probe per book on every shelf load. */
   const totals = db
     .prepare(
       `select count(*) as total, coalesce(sum(b.size), 0) as bytes
          from book b
-         left join progress p on p.book_id = b.id
         ${filters.length > 0 ? `where ${filters.join(' and ')}` : ''}`,
     )
     .get(...filterValues) as { total: number; bytes: number }
 
   /* the chip row is the library's genres, not the page's: a chip that only
-   * appears after loading page two would be a discovery trap */
+   * appears after loading page two would be a discovery trap. Twelve genres
+   * over every link in the catalogue: `exists` walks the tag table and probes
+   * `book_tag(tag_id)` (migration 11) instead of scanning the links and sorting
+   * them into a temp b-tree */
   const carried = db
     .prepare(
-      `select distinct t.name
+      `select t.name
          from tag t
-         join book_tag bt on bt.tag_id = t.id
-        where t.kind = 'genre'`,
+        where t.kind = 'genre'
+          and exists (select 1 from book_tag bt where bt.tag_id = t.id)`,
     )
     .all() as Array<{ name: string }>
   const carriedSet = new Set(carried.map((row) => row.name))

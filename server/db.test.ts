@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import Database from 'better-sqlite3'
+import { listBooks } from './catalogue/repository.ts'
 import { MIGRATIONS, openDatabase } from './db.ts'
 
 /**
@@ -234,6 +235,62 @@ test('a version-6 library gains the tombstone column and keeps its rows live', (
     ).count,
     0,
   )
+
+  db.close()
+})
+
+/**
+ * The search index is a backfill, not only a trigger: a library that already
+ * has books when migration 11 runs must come out searchable. A fresh
+ * `:memory:` database never exercises that path — every other test in the
+ * suite starts from zero rows (ADR-0046).
+ */
+test('a version-10 library becomes searchable when the index is backfilled', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  /* a shipped library: ten migrations, no index, real rows on both sides */
+  const before = new Database(path)
+  for (const migration of MIGRATIONS.slice(0, 10)) before.exec(migration)
+  before.pragma('user_version = 10')
+
+  const now = Date.UTC(2026, 0, 2)
+  before
+    .prepare(
+      `insert into book (id, title, format, path, size, hash, original_name, title_source, added_at, updated_at)
+       values (1, 'The Emigrants', 'epub', 'books/old.epub', 42, 'hash', 'old.epub', 'file', ?, ?)`,
+    )
+    .run(now, now)
+  before.prepare('insert into person (id, name, sort_name, created_at) values (1, ?, ?, ?)')
+    .run('W. G. Sebald', 'Sebald, W. G.', now)
+  before.prepare('insert into book_author (book_id, person_id, position) values (1, 1, 0)').run()
+  before.prepare("insert into tag (id, name, kind) values (1, 'Body-Mind-Spirit', 'subject')").run()
+  before.prepare("insert into tag (id, name, kind) values (2, 'biography', 'genre')").run()
+  before.prepare('insert into book_tag (book_id, tag_id) values (1, 1)').run()
+  before.prepare('insert into book_tag (book_id, tag_id) values (1, 2)').run()
+  before.close()
+
+  const db = openDatabase(path)
+  assert.equal(db.pragma('user_version', { simple: true }), MIGRATIONS.length)
+
+  /* the backfill wrote the row the triggers would have written */
+  const row = db
+    .prepare('select title, authors, tags, tags_spaced from book_search where rowid = 1')
+    .get() as { title: string; authors: string; tags: string; tags_spaced: string } | undefined
+  assert.ok(row, 'the existing book got an index row')
+  assert.equal(row.title, 'the emigrants')
+  assert.equal(row.authors, 'w. g. sebald')
+  assert.match(row.tags, /body-mind-spirit/)
+  assert.match(row.tags_spaced, /body mind spirit/)
+
+  /* and the route that reads the index agrees, on every field it promises */
+  const found = (q: string) =>
+    listBooks(db, { q }).books.map((book) => book.title)
+  assert.deepEqual(found('migrants'), ['The Emigrants'])
+  assert.deepEqual(found('sebald'), ['The Emigrants'])
+  assert.deepEqual(found('body mind'), ['The Emigrants'])
+  assert.deepEqual(found('biography'), ['The Emigrants'])
 
   db.close()
 })

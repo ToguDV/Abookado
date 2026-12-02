@@ -352,10 +352,11 @@ this list by number.
    a PDF's is page one painted in the client (ADR-0045) and an AZW3's is drawn, because a MOBI
    cover is an image index inside an EXTH record rather than a file to read.
 
-4. The library pages, and the rest is the price of the page: the count and the genre facet scan
-   the library on every request, and search folds each row in JavaScript because no index answers
-   a substring. At 3000 books that is ~3 ms for a warm page and ~60 ms for a search on one core
-   (measured in `server/pages.test.ts`, ADR-0039); a stored folded column is the next lever. The
+4. The library pages, and search is an index: `book_search` holds one FTS5 trigram row per book
+   over the folded title, authors and both tag spellings, and the genre chips probe
+   `book_tag(tag_id)` (ADR-0046). What is still O(library) on a shelf load is the header's
+   `count`/`sum` — ~0.2 ms at 3,000 books — and the first page's keyset is O(page) by
+   construction. The
    `localStorage` catalogue snapshot keeps the newest 1000 of every book this device has seen,
    merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
    than the library; paging past the bound drops a book from the copy (a book is written into it
