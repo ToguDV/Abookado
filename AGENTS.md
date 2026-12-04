@@ -240,6 +240,12 @@ A component is not done until all five steps are in:
   `setEnd: parameter 1 is not of type 'Node'`.
 - **EPUB and PDF share one reader surface.** `folio-view` (paginator) renders both; PDF content
   is a canvas plus a text layer, so typography overrides do not apply to PDF — only zoom.
+- **A phone announces a selection without a mouse event.** A mouse drag ends in `mouseup`; a long
+  press leaves the word selected and reports it through `selectionchange` on the frame's document
+  alone, which is why the palette listens to both. The touch is tracked from
+  `pointerdown`/`touchstart` and the read is debounced, so a handle dragged across a paragraph
+  lands once; a touch does not take the menu's focus, because the finger may still be on a
+  selection handle.
 - **Positions:** EPUB stores the range CFI from `relocate`; PDF/fixed-layout stores the base page
   CFI. Annotations are the other way round: a highlight or a note stores the range it was selected
   from in either format, and only a bookmark stores the page (ADR-0034).
