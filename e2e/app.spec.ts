@@ -86,19 +86,15 @@ async function selectPageText(page: Page) {
 }
 
 /**
- * A selection over the first words of a paragraph, left the way a person leaves
- * one: a DOM range plus the `mouseup` the reader listens for in the book's own
- * document. The visible section is the one whose frame sits inside the
- * viewport; a book lays every section it has loaded side by side.
+ * The section on screen. A book lays every section it has loaded side by side,
+ * so the one to select in is the one with the most of itself inside the
+ * viewport, not merely the last one that overlaps a pixel of it.
  */
-async function selectBookText(page: Page) {
+async function visibleBookFrame(page: Page): Promise<Frame> {
   const viewport = page.viewportSize() ?? { width: 1280, height: 800 }
   let visible: Frame | null = null
   let onScreen = 0
 
-  /* a book lays its sections side by side: the one to select in is the one
-   * with the most of itself inside the viewport, not merely the last one that
-   * overlaps a pixel of it */
   for (const frame of page.frames().filter((candidate) => candidate.url().startsWith('blob:'))) {
     const box = await (await frame.frameElement()).boundingBox()
     if (!box) continue
@@ -113,6 +109,16 @@ async function selectBookText(page: Page) {
   if (!visible) throw new Error('no book frame is on screen')
 
   await expect.poll(() => visible!.locator('p').count()).toBeGreaterThan(0)
+  return visible
+}
+
+/**
+ * A selection over the first words of a paragraph, left the way a person leaves
+ * one: a DOM range plus the `mouseup` the reader listens for in the book's own
+ * document.
+ */
+async function selectBookText(page: Page) {
+  const visible = await visibleBookFrame(page)
   await visible.evaluate(() => {
     const paragraph = document.querySelector('p')
     const text = paragraph?.firstChild
@@ -237,6 +243,46 @@ test('an EPUB is imported, read and remembered', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Chapter 3' })).toBeVisible()
   await page.getByRole('button', { name: 'Chapter 3' }).click()
   await expect.poll(() => readerText(page)).toContain('Chapter 3')
+})
+
+/**
+ * On a phone a long press selects a word and ends there: no `mouseup` is
+ * dispatched for the gesture, and the browser reports the selection through
+ * `selectionchange` alone. The palette used to hang off `mouseup` only, so a
+ * highlight could not be started at all on the device most reading happens on.
+ */
+test('a touch selection opens the palette without a mouseup', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  const frame = await visibleBookFrame(page)
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+
+    const text = document.querySelector('p')?.firstChild
+    if (!text?.textContent) throw new Error('the first paragraph has no text')
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, Math.min(24, text.textContent.length))
+
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+
+  const palette = page.getByRole('toolbar', { name: 'Add annotation' })
+  await expect(palette).toBeVisible()
+
+  /* a tap on the page closes it, and that gesture leaves no mousedown either */
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+  })
+  await expect(palette).toHaveCount(0)
 })
 
 test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highlight', async ({

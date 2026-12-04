@@ -198,6 +198,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const viewRef = useRef<FoliateView | null>(null)
   const closeRef = useRef(onClose)
   const selectionMenuRef = useRef<HTMLDivElement>(null)
+  /* set by whoever read the selection: a settled mouse drag may hand the menu
+   * focus, a finger still holding a selection handle may not */
+  const selectionFocusRef = useRef(false)
 
   const [book, setBook] = useState<BookDetail | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -575,6 +578,43 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         const onLoad = (event: Event) => {
           const { doc, index } = (event as CustomEvent<{ doc: Document; index: number }>).detail
 
+          /* A drag ends in `mouseup`, and a phone's long press never does: the
+           * word is selected by the browser and announced through
+           * `selectionchange` alone. Tracking the touch is what lets both
+           * paths read the same selection, and what keeps a touch from taking
+           * the focus a mouse gets. */
+          let touchSelecting = false
+          let settle: number | undefined
+
+          const readSelection = (focus: boolean) => {
+            const selected = doc.getSelection()
+            if (!selected || selected.isCollapsed || selected.rangeCount === 0) return
+
+            const range = selected.getRangeAt(0)
+            const excerpt = selected.toString().replace(/\s+/g, ' ').trim().slice(0, 4000)
+            if (excerpt.length < 2) return
+
+            let cfi: string
+            try {
+              cfi = mounted.getCFI(index, range)
+            } catch {
+              return
+            }
+
+            const rect = range.getBoundingClientRect()
+            const frame = doc.defaultView?.frameElement as HTMLElement | null
+            const frameRect = frame?.getBoundingClientRect()
+
+            selectionFocusRef.current = focus
+            setSelection({
+              cfi,
+              excerpt,
+              left: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
+              top: (frameRect?.top ?? 0) + rect.top,
+              bottom: (frameRect?.top ?? 0) + rect.bottom,
+            })
+          }
+
           doc.addEventListener('keydown', (key) => {
             if (key.key === 'ArrowLeft') {
               key.preventDefault()
@@ -591,39 +631,37 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           /* The palette is a portal in this window and the text lives in the
            * frame's, so a click in the book never reaches the document-level
            * dismissal: without this the menu stayed over the page it was opened
-           * from, and nothing but Escape or a page turn took it away. Pressing
-           * down also starts a new drag, whose selection reopens it on mouseup. */
+           * from, and nothing but Escape or a page turn took it away. A
+           * pointerdown starts a new drag, whose selection reopens it on
+           * mouseup — and on a phone, where neither mouse event is promised,
+           * it is the tap on the page that closes it. */
+          doc.addEventListener('pointerdown', (event) => {
+            touchSelecting = (event as PointerEvent).pointerType !== 'mouse'
+            setSelection(null)
+          })
+          /* a frame in an older WebKit has no pointer events to trust */
+          doc.addEventListener('touchstart', () => (touchSelecting = true), { passive: true })
           doc.addEventListener('mousedown', () => setSelection(null))
 
           doc.addEventListener('mouseup', () => {
+            /* a touch has its own path below, and takes no focus */
+            if (touchSelecting) return
             /* the selection is final after the mouseup has bubbled */
-            window.setTimeout(() => {
-              const selected = doc.getSelection()
-              if (!selected || selected.isCollapsed || selected.rangeCount === 0) return
+            window.setTimeout(() => readSelection(true), 10)
+          })
 
-              const range = selected.getRangeAt(0)
-              const excerpt = selected.toString().replace(/\s+/g, ' ').trim().slice(0, 4000)
-              if (excerpt.length < 2) return
+          doc.addEventListener('touchend', () => {
+            /* the selection is final after the finger has left */
+            window.clearTimeout(settle)
+            settle = window.setTimeout(() => readSelection(false), 10)
+          })
 
-              let cfi: string
-              try {
-                cfi = mounted.getCFI(index, range)
-              } catch {
-                return
-              }
-
-              const rect = range.getBoundingClientRect()
-              const frame = doc.defaultView?.frameElement as HTMLElement | null
-              const frameRect = frame?.getBoundingClientRect()
-
-              setSelection({
-                cfi,
-                excerpt,
-                left: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
-                top: (frameRect?.top ?? 0) + rect.top,
-                bottom: (frameRect?.top ?? 0) + rect.bottom,
-              })
-            }, 10)
+          doc.addEventListener('selectionchange', () => {
+            if (!touchSelecting) return
+            /* moving a handle fires a burst: the palette follows the last one,
+             * and waits for it, without taking the selection out of the hand */
+            window.clearTimeout(settle)
+            settle = window.setTimeout(() => readSelection(false), 250)
           })
         }
 
@@ -759,11 +797,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     )
   }, [textSettings, zoom, fixedLayout])
 
-  /* keep the selection menu focused and dismissible */
+  /* keep the selection menu dismissible, and focused when a mouse left it */
   useEffect(() => {
     if (!selection) return
     const menu = selectionMenuRef.current
-    menu?.querySelector<HTMLButtonElement>('button')?.focus()
+    if (selectionFocusRef.current) {
+      selectionFocusRef.current = false
+      menu?.querySelector<HTMLButtonElement>('button')?.focus()
+    }
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
