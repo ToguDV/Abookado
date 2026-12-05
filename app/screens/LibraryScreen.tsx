@@ -15,7 +15,7 @@ import { ConfirmDialog } from '../../src/components/ConfirmDialog'
 import { EmptyState } from '../../src/components/EmptyState'
 import { FilterChips } from '../../src/components/FilterChips'
 import { SearchField } from '../../src/components/SearchField'
-import { Shelf, ShelfBoard } from '../../src/components/Shelf'
+import { Shelf } from '../../src/components/Shelf'
 import { Skeleton } from '../../src/components/Skeleton'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
@@ -47,7 +47,7 @@ function SkeletonShelf() {
     <div aria-hidden>
       {Array.from({ length: 2 }, (_, row) => (
         <div key={row}>
-          <div className="flex items-end gap-1.5 overflow-hidden pt-4">
+          <div className="flex items-end gap-3.5 overflow-hidden pt-4">
             {Array.from({ length: 24 }, (_, index) => (
               <Skeleton
                 key={index}
@@ -56,7 +56,10 @@ function SkeletonShelf() {
               />
             ))}
           </div>
-          <ShelfBoard />
+          <div>
+            <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+            <div className="h-[9px] bg-plank shadow-shelf" />
+          </div>
         </div>
       ))}
     </div>
