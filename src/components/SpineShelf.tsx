@@ -4,6 +4,7 @@ import type { LibraryBook } from '../lib/books'
 import { tones } from '../lib/books'
 import { cn } from '../lib/cn'
 import { CoverArt } from './CoverArt'
+import { ShelfBoard } from './Shelf'
 
 function Spine({
   book,
@@ -116,10 +117,7 @@ export function SpineShelf({
         </div>
       </div>
 
-      <div aria-hidden>
-        <div className="h-[2px] bg-line/70" />
-        <div className="h-[7px] bg-plank/90 shadow-plank" />
-      </div>
+      <ShelfBoard />
 
       <div className="mt-5 flex h-9 items-center justify-center gap-3">
         <span className="font-display text-title-sm tracking-snug text-ink">{active?.title}</span>
