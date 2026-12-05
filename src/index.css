@@ -24,9 +24,12 @@
     --wash: 230 236 220;
     --danger: 138 83 68;
 
-    /* objects */
+    /* objects: the shelf board is a board, so it has three faces — the top,
+       shaded by the books and the shelf above; the lit front, which is the
+       palette's Dark Vanilla; and the underside in shadow */
     --plank: 215 203 178;
-    --plank-top: 235 228 211;
+    --plank-top: 196 182 154;
+    --plank-shade: 168 151 122;
     --scrim: 43 49 39;
 
     /* text selection and focus ring: derived from accent, no stray hex */
@@ -68,8 +71,9 @@
     --wash: 42 51 41;
     --danger: 227 183 166;
 
-    --plank: 66 60 46;
-    --plank-top: 86 79 60;
+    --plank: 84 74 54;
+    --plank-top: 53 47 36;
+    --plank-shade: 34 30 23;
     --scrim: 5 8 5;
   }
 

@@ -95,6 +95,7 @@ export default {
         danger: 'rgb(var(--danger) / <alpha-value>)',
         plank: 'rgb(var(--plank) / <alpha-value>)',
         'plank-top': 'rgb(var(--plank-top) / <alpha-value>)',
+        'plank-shade': 'rgb(var(--plank-shade) / <alpha-value>)',
         scrim: 'rgb(var(--scrim) / <alpha-value>)',
       },
       fontFamily: {
@@ -134,8 +135,8 @@ export default {
         gutter: 'inset 1px 0 0 rgba(43,49,39,0.12), inset -1px 0 0 rgba(255,255,255,0.7)',
         'spine-line': 'inset 1px 0 0 rgba(43,49,39,0.12)',
         'shelf-top': 'inset 0 1px 0 rgba(255,255,255,0.35)',
+        'shelf-recess': 'inset 0 3px 4px -3px rgba(20,26,20,0.5)',
         shelf: '0 16px 20px -18px rgba(20,26,20,0.7)',
-        plank: '0 18px 22px -20px rgba(20,26,20,0.8)',
       },
       transitionDuration: {
         fast: '200ms',
