@@ -7,13 +7,8 @@ import { BookCover } from './BookCover'
 /** The stagger of the rail, in px so the row packer can turn it into a width. */
 const heights = [144, 160, 138, 154, 166, 142, 150, 158]
 
-/** Gap between two covers (`gap-1.5`), in px: the packer needs the number too.
- *
- * Tight on purpose. Books on a shelf are packed shoulder to shoulder; a wide
- * gap plus the jacket's own drop shadow reads as cards standing on a table,
- * not as a shelf.
- */
-const COVER_GAP = 6
+/** Gap between two covers (`gap-3.5`), in px: the packer needs the number too. */
+const COVER_GAP = 14
 
 /** A book on a shelf: the sheet's identity plus the jacket the file carries, when it has one. */
 export type ShelfBook = LibraryBook & { coverSrc?: string }
@@ -55,24 +50,12 @@ function packRows(books: ShelfBook[], width: number): Placed[][] {
   return rows.length > 0 ? rows : [[]]
 }
 
-/**
- * The board every row stands on. Three bands, because that is what makes it a
- * board rather than a rule: the top surface in the books' shade, the front face
- * under a lit arris, and the underside in shadow, which casts the drop that
- * lifts the whole shelf off the wall. Dark Vanilla (`--plank`) is the face,
- * where the light lands; the other two are its shade and its underside.
- */
-export function ShelfBoard({ className }: { className?: string }) {
+/** The board every row stands on. */
+function Plank() {
   return (
-    <div aria-hidden className={cn('relative -mt-0.5', className)}>
-      {/* the top surface: shaded by the books standing on it, and in front of
-          them by those 2 px, so a jacket sits behind the board's lip */}
-      <div className="h-1.5 bg-plank-top shadow-shelf-recess" />
-      {/* the front face. No highlight on the arris: a light hairline between the
-          two faces reads as a gap between two boards, not as one board's edge */}
-      <div className="h-3.5 bg-plank" />
-      {/* the underside, in shadow, and the drop it casts on the wall */}
-      <div className="h-0.5 bg-plank-shade shadow-shelf" />
+    <div aria-hidden className="mt-0">
+      <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+      <div className="h-[9px] bg-plank shadow-shelf" />
     </div>
   )
 }
@@ -161,16 +144,16 @@ export function Shelf({
               <div className="flex items-end pt-4" style={{ gap: COVER_GAP }}>
                 {row.map(cover)}
               </div>
-              <ShelfBoard />
+              <Plank />
             </div>
           ))}
         </div>
       ) : (
         <>
-          <div className="no-scrollbar flex items-end gap-1.5 overflow-x-auto px-0.5 pb-0 pt-2">
+          <div className="no-scrollbar flex items-end gap-3.5 overflow-x-auto px-0.5 pb-0 pt-2">
             {books.map((book, index) => cover({ book, index }))}
           </div>
-          <ShelfBoard />
+          <Plank />
         </>
       )}
     </section>

@@ -307,9 +307,8 @@ curl -b cookies.txt -X POST -H 'content-type: application/json' \
 | `on-accent` | `#FAF8F1` | `#151B15` | Text over `accent` |
 | `danger` | `#8A5344` | `#E3B7A6` | Errors, destructive actions |
 | `wash` | `#E6ECDC` | `#2A3329` | Control hover |
-| `plank` | `#D7CBB2` | `#544A36` | Shelf front (lit face, Dark Vanilla) |
-| `plank-top` | `#C4B69A` | `#352F24` | Shelf top surface, in the books' shade |
-| `plank-shade` | `#A8977A` | `#221E17` | Shelf underside |
+| `plank` | `#D7CBB2` | `#423C2E` | Shelf front |
+| `plank-top` | `#EBE4D3` | `#564F3C` | Shelf top edge |
 | `scrim` | `#2B3127` | `#050805` | Modal veil |
 
 ## Palette
@@ -381,7 +380,7 @@ Other tokens in the same file:
   `Drawer` (`animate-rise` and `animate-fade` already existed).
 - "Object" colors, fixed in both themes: `cover-paper`, `cover-edge`, `cover-accent`,
   `tint-ink`, `vanilla-ink`, `vanilla-ink-dark`.
-- `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-recess/shelf`.
+- `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-top/shelf/plank`.
 - `aspect-paper` (1 / 1.414) and `aspect-cover` (2 / 3).
 - `max-w-sheet` (1240px) and `max-w-panel` (560px).
 
@@ -434,8 +433,7 @@ the metadata, edit and delete. The grid of jackets (`BookCard`) is gone, not kep
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
 | `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress` (the reading rail, painted above the jacket), `interactive`, `onClick` |
 | `CoverArt` | `components/CoverArt.tsx` | `book` (the generated jacket; no reading state) |
-| `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction`, `rows` (wrap into rows, one board each) |
-| `ShelfBoard` | `components/Shelf.tsx` | `className` (the board under every row of `Shelf` and `SpineShelf`, and under the loading skeleton: one board, not three copies) |
+| `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction`, `rows` (wrap into rows, one plank each) |
 | `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |
 | `ProgressRing` | `components/Progress.tsx` | `value`, `size`, `strokeWidth` |

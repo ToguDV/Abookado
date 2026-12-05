@@ -21,7 +21,6 @@ import { Select } from '../components/Select'
 import { RangeSlider, Slider } from '../components/Slider'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { Skeleton } from '../components/Skeleton'
-import { ShelfBoard } from '../components/Shelf'
 import { Spinner } from '../components/Spinner'
 import { Switch } from '../components/Switch'
 import { SidebarNav } from '../components/SidebarNav'
@@ -207,12 +206,15 @@ export function SkeletonSpecimen() {
       </div>
 
       <div>
-        <div className="flex items-end gap-1.5">
+        <div className="flex items-end gap-3.5">
           <Skeleton variant="cover" className="h-[144px] w-[96px] shrink-0" />
           <Skeleton variant="cover" className="h-[160px] w-[107px] shrink-0" />
           <Skeleton variant="cover" className="h-[138px] w-[92px] shrink-0" />
         </div>
-        <ShelfBoard />
+        <div aria-hidden>
+          <div className="h-[2px] bg-plank-top shadow-shelf-top" />
+          <div className="h-[9px] bg-plank shadow-shelf" />
+        </div>
       </div>
     </div>
   )
