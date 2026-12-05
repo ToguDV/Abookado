@@ -448,4 +448,25 @@ this list by number.
    sheet stored under a key the installed app asks for; opened offline, the app shows the sheet. The
    fix is one condition (only `/` is a navigable shell) and it is not in the Docker change that found
    it. Found while reviewing ADR-0049; nothing else depends on it.
+6. The touch palette is not hardened against the engine's own page handling. A selection is read on
+   `selectionchange` and `touchend`, but the vendored paginator also handles `touchend`: it schedules
+   `snap()` in a `requestAnimationFrame`, which emits a `relocate`, and the reader clears the palette
+   on every relocate. Chromium runs the engine's frame before the reader's 10 ms read; WebKit can run
+   the read first, so on a WebKit browser the palette can open while the finger is down and be torn
+   down when it lifts (5 of 20 touch lifts in a harness that measured the two callbacks, against 20 of
+   20 the other way in Chromium). The same
+   pending read outlives a real page turn and can reopen the palette with the previous page's CFI,
+   and a colour tapped inside the 250 ms `selectionchange` debounce saves the range from before the
+   last handle move. The smoke suite cannot see any of this: the touch test dispatches `pointerdown`
+   and `selectionchange` but never `touchstart`/`touchend`, so a break in that branch ships green.
+   Two smaller consequences of the same policy: with the palette unfocused (the touch and pen paths),
+   Escape reaches the frame's key handler and closes the reader instead of the palette, and the
+   no-focus rule itself has no assertion. Found reviewing the touch fix (#46); nothing else depends
+   on it.
+7. The palette's anchor ignores the fixed-layout renderer's CSS scale. `readSelection` maps a range as
+   `frameRect.left + rect.left`; for a pre-paginated EPUB the iframe carries `transform: scale(zoom)`
+   and the range rect stays in unscaled pixels, so the palette is displaced by the zoom factor (up to
+   a page width) at any zoom but 100%. PDF pages are exempt because pdf.js scales the iframe itself
+   (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
+   Found reviewing the touch fix (#46).
 
