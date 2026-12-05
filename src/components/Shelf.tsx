@@ -68,8 +68,9 @@ export function ShelfBoard({ className }: { className?: string }) {
       {/* the top surface: shaded by the books standing on it, and in front of
           them by those 2 px, so a jacket sits behind the board's lip */}
       <div className="h-1.5 bg-plank-top shadow-shelf-recess" />
-      {/* the front face, under the lit arris */}
-      <div className="h-3.5 bg-plank shadow-shelf-top" />
+      {/* the front face. No highlight on the arris: a light hairline between the
+          two faces reads as a gap between two boards, not as one board's edge */}
+      <div className="h-3.5 bg-plank" />
       {/* the underside, in shadow, and the drop it casts on the wall */}
       <div className="h-0.5 bg-plank-shade shadow-shelf" />
     </div>

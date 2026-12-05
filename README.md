@@ -381,7 +381,7 @@ Other tokens in the same file:
   `Drawer` (`animate-rise` and `animate-fade` already existed).
 - "Object" colors, fixed in both themes: `cover-paper`, `cover-edge`, `cover-accent`,
   `tint-ink`, `vanilla-ink`, `vanilla-ink-dark`.
-- `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-top/shelf-recess/shelf`.
+- `shadow-soft/lift/book` plus details `tab/knob/key/page/page-dark/gutter/spine-line/shelf-recess/shelf`.
 - `aspect-paper` (1 / 1.414) and `aspect-cover` (2 / 3).
 - `max-w-sheet` (1240px) and `max-w-panel` (560px).
 
