@@ -109,15 +109,16 @@ npm run dev:server     # only the API, watch mode
 npm run start          # API only (NODE_ENV=production on the VPS)
 npm run test           # server suite, node:test + fastify.inject
 npm run test:smoke     # browser suite, Playwright against the real app and API
-npm run typecheck      # tsc for src/ + app/, server/ + shared/, and e2e/
+npm run typecheck      # tsc for src/ + app/, server/ + shared/, e2e/, and the desktop shell
 npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
 npm run icons          # redraws public/icons/*.png from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
+npm run desktop:bundle # esbuild: electron/ → dist-electron/main.cjs + preload.cjs
 npm run desktop:dev    # vite + api + the window in one command (hot reload)
-npm run desktop:build  # deb + AppImage into src-tauri/target/release/bundle/
-npm run desktop:check  # cargo fmt --check, clippy -D warnings, cargo test
-npm run desktop:smoke  # the built binary against a real API (needs a display; skips without one)
+npm run desktop:build  # deb + AppImage into dist-packages/
+npm run desktop:check  # tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts
+npm run desktop:smoke  # the bundled app against a real API (needs a display; skips without one)
 # `DEV_LOGIN=user:password` in `.env` skips the sign-in form in dev only: the
 # dev server injects it into the served HTML, never into a build (vite.config.ts)
 ```
@@ -184,9 +185,11 @@ Violating any of these is a review reject, not a style preference.
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
 | `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts` |
 | `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
-| `e2e/desktop.ts` | the shell end to end: throwaway library, real API, built binary, one window |
-| `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, embedded in the binary; the deployment's `dist/` must not gain it |
-| `src-tauri/` | the Tauri 2 shell: `config.rs` (the address rules + `desktop.json`), `window.rs` (two windows, navigation and download policy), `menu.rs` (reload, zoom, full screen, change server), `capabilities/` (setup window only — ADR-0050) |
+| `e2e/desktop.ts` | the shell end to end: throwaway library, real API, the bundled app, one window |
+| `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, packed inside the app; the deployment's `dist/` must not gain it |
+| `electron/` | the shell process: `main.ts` (boot, single instance, the three IPC channels), `config.ts` (the address rules + `desktop.json`), `probe.ts` (`/api/health`), `windows.ts` (the two windows, navigation, permissions, downloads), `policy.ts` (the pure rules they obey), `appProtocol.ts` + `assets.ts` (`app://library/`, its CSP and MIME), `menu.ts`, `state.ts` (the rectangle), `preload.ts` (the bridge the setup window alone gets — ADR-0051) |
+| `electron-builder.yml` | deb + appimage into `dist-packages/`, appId `dev.library.desktop`, one 512 px icon |
+| `shared/desktop.ts` | the shell's wire types and IPC channel names, compiled by the shell and by its screen (no DOM, no node) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
 
@@ -307,16 +310,19 @@ Do not, unless explicitly asked:
 - register the service worker in `npm run dev` (`VITE_ENABLE_SW` is the smoke suite's switch)
 - re-vendor the engine without re-applying the `pdf.js` patch, deleting `*.map`, and updating
   `public/vendor/foliate-js/VENDORED.md`
-- grant the desktop shell's **library window** any capability: it loads the owner's server, so a
-  capability naming a remote origin hands that page the IPC (ADR-0050). The shell's own state is
-  the address; a second setting in it is a decision, not a prop
+- give the desktop shell's **library window** a preload, `nodeIntegration`, `sandbox: false`
+  or a granted permission: it loads the owner's server, so any one of those hands that page the
+  shell's IPC (ADR-0050, ADR-0051). The three channels are answered for the setup window's
+  `webContents` only, and the shell's own state is the address; a second setting in it is a
+  decision, not a prop
 
 ## Definition of done
 
-`npm run build` green (which means `check:tokens` and all three typechecks are green), `npm test`
+`npm run build` green (which means `check:tokens` and all four typechecks are green), `npm test`
 green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` or the reader
-changed, `npm run desktop:check` green when `src-tauri/` changed (and `npm run desktop:assets`
-still builds when `desktop/` or a component it uses changed), the component appears as a specimen
+changed, `npm run desktop:check` green when `electron/` or `shared/desktop.ts` changed (and
+`npm run desktop:assets` still builds when `desktop/` or a component it uses changed; packaging is
+not part of this — CI builds the two bundles, never the deb), the component appears as a specimen
 with its states, light and dark both correct, keyboard reachable, the README table updated, and no
 new arbitrary values.
 

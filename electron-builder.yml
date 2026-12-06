@@ -1,0 +1,74 @@
+appId: dev.library.desktop
+productName: Library
+copyright: MIT
+
+directories:
+  output: dist-packages
+  buildResources: electron/assets
+
+# The two bundles and nothing else: `electron/` is compiled by
+# `npm run desktop:bundle` before this runs, and the bundle's only external
+# require is `electron` itself, handed to it by the runtime.
+#
+# `!node_modules` is not decoration. electron-builder adds every production
+# dependency of `package.json` on top of whatever `files` says, and those are the
+# *server's*: Fastify, `better-sqlite3` rebuilt for Electron's ABI, two esbuild
+# binaries under `app.asar.unpacked`. A window over the owner's server loads none
+# of it, and shipping it turns a 326 KB asar into a 49 MB one that is 94% dead
+# weight.
+files:
+  - dist-electron/**/*
+  - dist-desktop/**/*
+  - package.json
+  - '!node_modules/**/*'
+
+# Nothing to rebuild: there is no native module in this app, and the next
+# dependency someone adds to `package.json` must be a server dependency, not a
+# toolchain requirement for building an installer.
+npmRebuild: false
+
+# Electron takes a window's WM_CLASS — and therefore its app_id — from
+# `desktopName`, falling back to `package.json`'s `name`, which here is
+# `library-ui`, the web UI's own package. That fallback is what a launcher cannot
+# match to a `library-desktop.desktop`, so the packaged package.json is told the
+# name of the executable the desktop entry launches. Injected at build time
+# because `package.json` is the repo's own manifest, shared with the server.
+extraMetadata:
+  desktopName: library-desktop
+
+asar: true
+
+linux:
+  target:
+    - deb
+    - appimage
+  # A reading app: freedesktop's Office is where Calibre files itself too.
+  category: Office
+  executableName: library-desktop
+  icon: electron/assets/icon.png
+  synopsis: Your personal library, in its own window
+  description: >-
+    A desktop window over the library server you already run. The shelf, the
+    reader, progress and notes are the server's: this app holds an address and
+    nothing else.
+  # The version belongs in the file name: two builds of an unpackaged deb are
+  # otherwise the same name in the same download directory.
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  # The `.desktop` file takes its name from `desktopName` (so it matches the
+  # executable and the window's class) instead of from the executable name
+  # alone. Both are `library-desktop` today; saying so is what keeps them one
+  # name when either moves.
+  syncDesktopName: true
+
+# `Section` in the control file is `packageCategory` in electron-builder 26: there is
+# no `section` key, and the schema rejects the file outright rather than ignoring it.
+# A reading app over an HTTP server files itself under web, not under office.
+# `Maintainer` is mandatory deb metadata and `package.json` carries no author, so it
+# is stated here instead of inventing one for every target.
+deb:
+  packageCategory: web
+  maintainer: Andrey Villegas <timeofgetup@gmail.com>
+  # The control file's `Package` would otherwise be `library-ui`, the name of the
+  # web client's own npm package, which is not what an owner types into apt and
+  # not what the binary or the desktop entry are called. One name everywhere.
+  packageName: library-desktop

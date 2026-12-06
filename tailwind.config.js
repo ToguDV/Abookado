@@ -61,7 +61,7 @@ const leading = {
 }
 
 export default {
-  /* `desktop/` is the Tauri shell's own screen: same tokens, its own bundle
+  /* `desktop/` is the shell's own screen: same tokens, its own bundle
      (`vite.desktop.config.ts`), and it is in `check:tokens` like the rest */
   content: ['./index.html', './app/**/*.{ts,tsx,html}', './src/**/*.{ts,tsx}', './desktop/**/*.{ts,tsx,html}'],
   darkMode: 'class',

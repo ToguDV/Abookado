@@ -45,7 +45,7 @@ npm run auth:create   # the single credential (typed blind, twice)
 npm run dev           # app at http://localhost:5173 · sheet at /components
 npm test              # server suite: node:test against fastify.inject
 npm run test:smoke    # browser suite: the real app and API, plus the sheet at /components
-npm run build         # check:tokens && typecheck (client + server + e2e) && vite build
+npm run build         # check:tokens && typecheck (client + server + e2e + shell) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 npm run icons         # redraws public/icons/*.png from src/lib/palette.json
 npm run desktop:dev   # the desktop shell, in a window, against your own server
@@ -233,29 +233,32 @@ yesterday's source. It needs HTTPS in production, which the reverse proxy alread
 
 ### Desktop app
 
-The same library in its own window: a Tauri 2 shell (`src-tauri/`) that opens the server you already
+The same library in its own window: an Electron app (`electron/`) that opens the server you already
 run, so the shelf, the reader, your progress and your notes stay the server's — the window is a
-client, not a copy (ADR-0050).
+client, not a copy (ADR-0050, ADR-0051).
 
 ```bash
 npm run desktop:dev     # vite + api + the window, one command (hot reload)
-npm run desktop:build   # deb + AppImage in src-tauri/target/release/bundle/
-npm run desktop:check   # cargo fmt, clippy -D warnings, cargo test
+npm run desktop:build   # deb + AppImage in dist-packages/
+npm run desktop:check   # shell types, then the address, probe, policy and asset tests
 npm run desktop:assets  # only the first-run screen, into dist-desktop/
-npm run desktop:smoke   # the built binary against a real server (needs a display)
+npm run desktop:bundle  # esbuild: dist-electron/main.cjs and preload.cjs
+npm run desktop:smoke   # the bundled app against a real server (needs a display)
 ```
 
-`desktop:dev` starts the dev server if one is not already answering, waits for the API, and points
-the window at Vite — closing the window stops the whole tree. With `DEV_LOGIN=owner:password` in
-`.env` it also skips the sign-in form: the dev server injects the credential into the served HTML
-and never into a build, and the smoke suite clears it because the login screen is part of what it
-proves (see `.env.example`).
+`desktop:dev` starts the dev server if one is not already answering, waits for the API, rebuilds
+`electron/` on save and points the window at Vite — closing the window stops the whole tree. With
+`DEV_LOGIN=owner:password` in `.env` it also skips the sign-in form: the dev server injects the
+credential into the served HTML and never into a build, and the smoke suite clears it because the
+login screen is part of what it proves (see `.env.example`).
 
-The first run asks for one address and saves it as `desktop.json` in the platform config directory;
-`LIBRARY_URL` overrides it for a run. Linux only for now: `deb` and `AppImage`, against WebKitGTK
-4.1. What the window will and will not do — the navigation and download policy, the menu, and why
-Tauri refuses its IPC — is in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) § *Desktop shell*;
-why it is shaped that way is ADR-0050.
+The first run asks for one address and saves it as `desktop.json` in `~/.config/Library` — the
+app's own profile, which is also where Chromium keeps the session cookie and the worker cache;
+`LIBRARY_URL` overrides the address for a run and is never written back. Linux only for now: `deb`
+and `AppImage`. What the window will and will not do — the navigation and download policy, the
+menu, and why the library window gets no preload — is in
+[`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) § *Desktop shell*; why it is shaped that way is
+ADR-0050, and why it is Electron is ADR-0051.
 
 ### Catalogue API
 
@@ -524,16 +527,23 @@ The generic kit demos live in `catalog/GenericSpecimens.tsx`.
 ```
 index.html                application entry, served at /
 desktop/                  the desktop shell's own screen: first run, and nothing else
-desktop/index.html        built by vite.desktop.config.ts into dist-desktop/, embedded in the binary
+desktop/index.html        built by vite.desktop.config.ts into dist-desktop/, loaded from app://
 desktop/ConnectScreen.tsx the address prompt: probe, warning, connect
-desktop/lib/bridge.ts     the three commands the shell exposes, typed once
-src-tauri/
-  tauri.conf.json         product name, identifier, window CSP, bundle targets (ADR-0050)
-  capabilities/           names the setup window only: the library window is remote, no IPC
-  src/config.rs           the address: http(s), origin root, desktop.json, LIBRARY_URL
-  src/window.rs           the two windows, navigation and download policy
-  src/menu.rs             reload, zoom, full screen, change server, open in browser
-  icons/                  generated once by `npx tauri icon` from public/icons
+desktop/lib/bridge.ts     window.libraryDesktop: the three calls the preload exposes
+electron/
+  main.ts                 boot: one instance, the address, the three IPC channels
+  config.ts               the address rules: http(s), origin root, desktop.json, LIBRARY_URL
+  probe.ts                GET /api/health before an address may open a window
+  windows.ts              the two windows: navigation, window-open, permissions, downloads
+  policy.ts               allows(), the external handoff, the download name and its (n)
+  appProtocol.ts          app://library/: the setup document, its MIME and its CSP header
+  assets.ts               app:// path → file under dist-desktop/, traversal refused
+  state.ts                window.json: the rectangle; the zoom stays in memory
+  menu.ts                 reload, reload from server, zoom, full screen, change server, quit
+  preload.ts              contextBridge → window.libraryDesktop, the setup window only
+  assets/icon.png         the 512 px icon electron-builder draws the Linux sizes from
+electron-builder.yml      deb + AppImage, appId dev.library.desktop, into dist-packages/
+tsconfig.electron.json    the shell's own tsc project: ES2023, node types
 components/
   index.html              sheet entry, served at /components
 src/
@@ -581,12 +591,13 @@ shared/
   auth.ts                 wire types imported by app/ and server/
   books.ts                catalogue wire types, the genre set, the finished fraction
   search.ts               the one folding rule the client filter and the SQL search share
+  desktop.ts              the shell's wire types and IPC channel names, shared with its screen
 e2e/
   env.ts                  the smoke suite's ports, credential and throwaway directory
   seed.ts                 wipes .tmp/smoke and writes the owner credential
   app.spec.ts             sign in, import, read EPUB and PDF, remember the position, read offline
   sheet.spec.ts           the sheet from its registry: every specimen, one overlay's keyboard, dark
-  desktop.ts              the shell end to end: a throwaway library, the real API, the built binary
+  desktop.ts              the shell end to end: a throwaway library, the real API, the bundled app
 playwright.config.ts      two real servers, one Chromium project, trace on failure
 vite.desktop.config.ts    the shell's screen only, so the deployment's dist/ gains no page
 public/
@@ -609,6 +620,8 @@ scripts/
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
   make-icons.mjs          draws the icons from palette.json, no dependency
   check-links.mjs         guard against relative links in Markdown pointing at nothing
+  electron-build.mjs      bundles electron/ into dist-electron/ (main + preload, CJS)
+  desktop-dev.mjs         the shell's dev loop: vite + api + bundle + window, one command
 docs/
   ARCHITECTURE.md         product, constraints, planned stack, data model, known gaps
   DECISIONS.md            append-only ADRs, each with its evidence
@@ -629,7 +642,7 @@ against its base and decides; `build`, `smoke`, `desktop` and `docs` are guarded
 | `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
-| `desktop` | `src-tauri/`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Tauri toolchain on WebKitGTK 4.1: `npm ci` → `npm run desktop:assets` → `cargo fmt --check` → `cargo clippy -D warnings` → `cargo test` (the address rules and the config file) → `tauri build --no-bundle`. No window: a displayless runner could not open one, and `cargo test` is where the shell's logic is provable |
+| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged: `desktop:build` is a local command, not a job |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
 its required check, and a PR waiting on a check that will never appear is stuck forever — so the

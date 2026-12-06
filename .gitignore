@@ -10,5 +10,5 @@ data/
 perf/results/
 build
 dist-desktop
-src-tauri/target
-src-tauri/gen
+dist-electron
+dist-packages
