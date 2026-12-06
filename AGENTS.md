@@ -114,10 +114,12 @@ npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
 npm run icons          # redraws public/icons/*.png from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
-npm run desktop:dev    # build that screen, then `tauri dev`
+npm run desktop:dev    # vite + api + the window in one command (hot reload)
 npm run desktop:build  # deb + AppImage into src-tauri/target/release/bundle/
 npm run desktop:check  # cargo fmt --check, clippy -D warnings, cargo test
 npm run desktop:smoke  # the built binary against a real API (needs a display; skips without one)
+# `DEV_LOGIN=user:password` in `.env` skips the sign-in form in dev only: the
+# dev server injects it into the served HTML, never into a build (vite.config.ts)
 ```
 
 `npm run build` fails on purpose if hand-written type, motion, layer or colour values creep back

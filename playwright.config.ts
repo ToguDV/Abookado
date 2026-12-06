@@ -59,7 +59,10 @@ export default defineConfig({
       url: webOrigin,
       /* the worker is what the offline spec needs, and `npm run dev` never
          registers it: Vite's module graph must not be served from a cache */
-      env: { API_URL: apiOrigin, VITE_ENABLE_SW: '1' },
+      /* `DEV_LOGIN: ''` on purpose: a developer's `.env` may carry a dev
+         credential that signs the app in automatically, and this suite signs in
+         by hand — the login screen is part of what it proves */
+      env: { API_URL: apiOrigin, VITE_ENABLE_SW: '1', DEV_LOGIN: '' },
       reuseExistingServer: false,
       timeout: 60_000,
       stdout: 'pipe',

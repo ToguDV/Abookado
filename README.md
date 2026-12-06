@@ -238,12 +238,18 @@ run, so the shelf, the reader, your progress and your notes stay the server's â€
 client, not a copy (ADR-0050).
 
 ```bash
-npm run desktop:dev     # build the shell's screen, then `tauri dev`
+npm run desktop:dev     # vite + api + the window, one command (hot reload)
 npm run desktop:build   # deb + AppImage in src-tauri/target/release/bundle/
 npm run desktop:check   # cargo fmt, clippy -D warnings, cargo test
 npm run desktop:assets  # only the first-run screen, into dist-desktop/
 npm run desktop:smoke   # the built binary against a real server (needs a display)
 ```
+
+`desktop:dev` starts the dev server if one is not already answering, waits for the API, and points
+the window at Vite â€” closing the window stops the whole tree. With `DEV_LOGIN=owner:password` in
+`.env` it also skips the sign-in form: the dev server injects the credential into the served HTML
+and never into a build, and the smoke suite clears it because the login screen is part of what it
+proves (see `.env.example`).
 
 The first run asks for one address and saves it as `desktop.json` in the platform config directory;
 `LIBRARY_URL` overrides it for a run. Linux only for now: `deb` and `AppImage`, against WebKitGTK

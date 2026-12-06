@@ -25,6 +25,22 @@ type SessionContextValue = {
 
 const SessionContext = createContext<SessionContextValue | null>(null)
 
+/**
+ * The credential `DEV_LOGIN` put in the dev server's HTML (`vite.config.ts`).
+ *
+ * Development only, twice over: `import.meta.env.DEV` is `false` in every
+ * build, so this function is dead code that a bundle drops, and the script it
+ * reads is served by Vite and never by the API. A release bundle therefore
+ * cannot sign in with it, and a production server never sees it.
+ */
+function devCredential(): { username: string; password: string } | null {
+  if (!import.meta.env.DEV) return null
+  const injected = (window as Window & { __devLogin?: Record<string, unknown> }).__devLogin
+  const username = typeof injected?.username === 'string' ? injected.username.trim() : ''
+  const password = typeof injected?.password === 'string' ? injected.password : ''
+  return username && password ? { username, password } : null
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SessionStatus>('loading')
   const [user, setUser] = useState<SessionUser | null>(null)
@@ -35,19 +51,38 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true
 
-    getSession()
-      .then((session) => {
+    async function boot() {
+      try {
+        const session = await getSession()
         if (!active) return
         if (session) {
           rememberSession(session.user)
           setUser(session.user)
           setStatus('authenticated')
-        } else {
-          forgetSession()
-          setStatus('anonymous')
+          return
         }
-      })
-      .catch((failure: unknown) => {
+        forgetSession()
+
+        /* in a dev loop the door is not the point: sign in with `DEV_LOGIN` if
+         * the dev server injected one, and fall back to the form when it is
+         * refused (a rotated credential, or a server without that owner) */
+        const dev = devCredential()
+        if (dev) {
+          try {
+            const signedIn = await login(dev)
+            if (!active) return
+            rememberSession(signedIn.user)
+            setUser(signedIn.user)
+            setStatus('authenticated')
+            return
+          } catch {
+            /* the form below is the fallback, and it will say why */
+          }
+        }
+
+        if (!active) return
+        setStatus('anonymous')
+      } catch (failure) {
         if (!active) return
         /* With no network there is nothing to ask. The cookie is still there and
          * the name was kept with it, so the shell opens the library; every call
@@ -61,8 +96,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         setError(loginErrorMessage(failure))
         setStatus('anonymous')
-      })
+      }
+    }
 
+    void boot()
     return () => {
       active = false
     }
