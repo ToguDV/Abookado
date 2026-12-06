@@ -9,7 +9,9 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ROOT = new URL('..', import.meta.url).pathname
-const TARGETS = ['src', 'app', 'index.html', 'components/index.html']
+/* `desktop/` is the Tauri shell's screen, `dist-desktop/` its build: a shell
+   with its own type scale would be a second visual system */
+const TARGETS = ['src', 'app', 'desktop', 'index.html', 'components/index.html']
 
 const RULES = [
   [/\btext-\[[^\]]*(px|cq|rem|em)[^\]]*\]/g, 'arbitrary text size → use a token (text-eyebrow, text-body…)'],

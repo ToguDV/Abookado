@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Only the setup window may speak to the app. The library window loads the owner's server, which is remote content: Tauri refuses its IPC unless a capability names that origin, and none does (ADR-0050).",
+  "windows": ["setup"],
+  "permissions": ["core:default"]
+}

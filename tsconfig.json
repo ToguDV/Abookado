@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "app", "shared"]
+  "include": ["src", "app", "desktop", "shared"]
 }

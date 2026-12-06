@@ -1,0 +1,36 @@
+[package]
+name = "library-desktop"
+version = "0.1.0"
+description = "A window over the owner's library server"
+authors = ["ToguDV"]
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+repository = "https://github.com/ToguDV/Library"
+
+[lib]
+# The Tauri template's split: `lib` so the pure logic (an address, a probe, a
+# config file) is testable with `cargo test`, which never needs a display.
+name = "library_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+# One GET per address the owner tries. No cookies, no book bytes: the webview
+# owns the session, and this only asks `/api/health` whether something is there.
+reqwest = { version = "0.12", default-features = false, features = [
+  "rustls-tls-native-roots",
+  "json",
+] }
+open = "5"
+
+[dev-dependencies]
+tempfile = "3"

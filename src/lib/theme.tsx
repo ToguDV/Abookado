@@ -58,6 +58,20 @@ function initialTheme(): Theme {
   return storedTheme() ?? systemTheme()
 }
 
+/**
+ * Puts the stored (or system) theme on `<html>` before the first render.
+ *
+ * The two HTML entries do this from an inline script, because it has to run
+ * before the stylesheet is applied. The desktop shell cannot: its CSP has no
+ * room for an inline script, and its window paints from a single module, so it
+ * calls this instead of holding its own copy of the key and the rule.
+ */
+export function bootstrapTheme(): Theme {
+  const theme = initialTheme()
+  applyTheme(theme)
+  return theme
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(initialTheme)
   /** True once the person picked a theme, so the system cannot override it. */

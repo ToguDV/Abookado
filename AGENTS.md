@@ -113,10 +113,16 @@ npm run typecheck      # tsc for src/ + app/, server/ + shared/, and e2e/
 npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
 npm run icons          # redraws public/icons/*.png from the palette (committed output)
+npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
+npm run desktop:dev    # build that screen, then `tauri dev`
+npm run desktop:build  # deb + AppImage into src-tauri/target/release/bundle/
+npm run desktop:check  # cargo fmt --check, clippy -D warnings, cargo test
+npm run desktop:smoke  # the built binary against a real API (needs a display; skips without one)
 ```
 
 `npm run build` fails on purpose if hand-written type, motion, layer or colour values creep back
-into components. The guard scans `src/`, `app/`, `index.html` and `components/index.html`.
+into components. The guard scans `src/`, `app/`, `desktop/`, `index.html` and
+`components/index.html`.
 Never bypass the guard by relaxing the script — add a token instead.
 
 ## Hard invariants
@@ -176,6 +182,9 @@ Violating any of these is a review reject, not a style preference.
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
 | `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts` |
 | `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
+| `e2e/desktop.ts` | the shell end to end: throwaway library, real API, built binary, one window |
+| `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, embedded in the binary; the deployment's `dist/` must not gain it |
+| `src-tauri/` | the Tauri 2 shell: `config.rs` (the address rules + `desktop.json`), `window.rs` (two windows, navigation and download policy), `menu.rs` (reload, zoom, full screen, change server), `capabilities/` (setup window only — ADR-0050) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
 
@@ -296,13 +305,18 @@ Do not, unless explicitly asked:
 - register the service worker in `npm run dev` (`VITE_ENABLE_SW` is the smoke suite's switch)
 - re-vendor the engine without re-applying the `pdf.js` patch, deleting `*.map`, and updating
   `public/vendor/foliate-js/VENDORED.md`
+- grant the desktop shell's **library window** any capability: it loads the owner's server, so a
+  capability naming a remote origin hands that page the IPC (ADR-0050). The shell's own state is
+  the address; a second setting in it is a decision, not a prop
 
 ## Definition of done
 
 `npm run build` green (which means `check:tokens` and all three typechecks are green), `npm test`
 green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` or the reader
-changed, the component appears as a specimen with its states, light and dark both correct, keyboard
-reachable, the README table updated, and no new arbitrary values.
+changed, `npm run desktop:check` green when `src-tauri/` changed (and `npm run desktop:assets`
+still builds when `desktop/` or a component it uses changed), the component appears as a specimen
+with its states, light and dark both correct, keyboard reachable, the README table updated, and no
+new arbitrary values.
 
 ## Doc map
 

@@ -6,8 +6,9 @@ One page. If this file grows past two, it is documenting things that belong in c
 ## Product
 
 A personal virtual library. One user (the owner) signs in, browses a catalogue organised by
-metadata, uploads new books, and reads them in the browser or the installed PWA. Progress,
-annotations and the books themselves live on the server and stay in sync across devices.
+metadata, uploads new books, and reads them in the browser, in the installed PWA or in the desktop
+app. Progress, annotations and the books themselves live on the server and stay in sync across
+devices.
 
 Formats in the actual library: **EPUB** (5 of 10 files), **PDF** (4), **AZW3** (1).
 
@@ -32,6 +33,8 @@ app/            the application client, served at / — session gate, library, i
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped), which also
                 serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
+desktop/        the desktop shell's own screen: the address prompt, and nothing else (ADR-0050)
+src-tauri/      the Tauri 2 shell: one window over the owner's origin, Linux bundles
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
                 the sheet is checked from its own registry (ADR-0035)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
@@ -50,6 +53,7 @@ the project: the application answers `/`, the sheet answers `/components` (ADR-0
 | Reading engine | `foliate-js` (client-side) | see below |
 | Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
 | PWA | hand-written worker + manifest, explicit per-book offline in IndexedDB | no Workbox, no build step; the shell and a saved book survive a dead network (ADR-0012, ADR-0031) |
+| Desktop shell | Tauri 2 on WebKitGTK | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050) |
 
 ## The reader
 
@@ -258,6 +262,26 @@ Rules that are not optional:
   delete is a tombstone carrying the moment it was captured, so a queued create replayed afterwards
   cannot resurrect what the other device removed. Neither difference reaches the client as a
   conflict prompt: the server orders the writes and the next list read is the merge (ADR-0040).
+
+## Desktop shell (shipped)
+
+`src-tauri/` is a Tauri 2 window over the owner's server, **not** a second library: the origin is
+the app, and the shelf inside the window is the same client the browser gets, from the same `dist/`
+build (ADR-0050). The binary holds one validated origin (`desktop.json`, or `LIBRARY_URL` for a
+run), the first-run screen from `desktop/`, three commands (read the state, probe a candidate
+address, connect) and a menu: reload, reload from server, zoom in / out / actual size, toggle full
+screen, change server, open in browser, quit. Window size and place persist; the zoom does not.
+
+The library window is **remote content**, so Tauri refuses its IPC — `capabilities/default.json`
+names the setup window only, and the page the server sends cannot reach a command, a file or a
+shell. What remains is navigation policy: same origin replaces the document, `blob:`/`data:` are
+how the engine is handed a chapter (ADR-0021), and any other address leaves for the system browser
+instead of replacing the reader. A new window is denied and opened externally, and a download is
+accepted with the name `Content-Disposition` gave it.
+
+Linux only: `deb` and `AppImage` against WebKitGTK 4.1 (gap 9). `e2e/desktop.ts` is its check — a
+real API, a throwaway library, the built binary and a window — because Playwright drives a browser
+and this is a native webview.
 
 ## Data model
 
@@ -470,3 +494,12 @@ this list by number.
    (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
    Found reviewing the touch fix (#46).
 
+8. The desktop shell has no failure page. wry reports no failed load, so an origin whose shell is
+   not in the worker's cache — a first run against an address that is down, or a certificate
+   WebKitGTK refuses — leaves WebKit's own error page in the window, and the way out is the menu
+   (*Change server…*, Reload). Once the worker has the shell, an offline open is the PWA's offline
+   open (ADR-0031), which is why this is narrow. The zoom is also the one setting the shell keeps
+   in memory. Found while building ADR-0050.
+9. The desktop shell ships for Linux only. macOS and Windows need their own bundle targets, the
+   `npx tauri icon` output they require, and a CI matrix; nothing in `src-tauri/` assumes Linux, so
+   the work is packaging, not design. Found while building ADR-0050.
