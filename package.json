@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k -n web,api -c cyan,magenta \"npm:dev:web\" \"npm:dev:server\"",
     "dev:web": "vite",
@@ -13,7 +14,7 @@
     "test": "tsx --test server/*.test.ts",
     "test:smoke": "playwright test",
     "smoke:seed": "tsx e2e/seed.ts",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.e2e.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.e2e.json && tsc -p tsconfig.electron.json",
     "build": "npm run check:tokens && npm run typecheck && vite build",
     "preview": "vite preview",
     "check:tokens": "node scripts/check-tokens.mjs",
@@ -21,8 +22,9 @@
     "build:server": "esbuild server/index.ts server/scripts/create-user.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning",
     "desktop:assets": "vite build --config vite.desktop.config.ts",
     "desktop:dev": "node scripts/desktop-dev.mjs",
-    "desktop:build": "npm run desktop:assets && tauri build",
-    "desktop:check": "cargo fmt --check --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
+    "desktop:bundle": "node scripts/electron-build.mjs",
+    "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage",
+    "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
     "desktop:smoke": "tsx e2e/desktop.ts"
   },
   "dependencies": {
@@ -30,7 +32,6 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/multipart": "^10.1.9",
     "@fastify/static": "^8.3.0",
-    "@tauri-apps/api": "^2.13.0",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.8",
     "lucide-react": "^1.78.0",
@@ -40,7 +41,6 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@tauri-apps/cli": "^2.13.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.1.0",
@@ -48,6 +48,8 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^10.0.7",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.12",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",

@@ -70,8 +70,11 @@ jobs:
           echo "$files" | grep -Eq '\.md$' && docs=true || true
           # The shell has its own runtime, its own bundle and its own screen — which
           # is assembled from `src/` and `tailwind.config.js`, so a token or a
-          # component change has to rebuild it as well (ADR-0050).
-          echo "$files" | grep -Eq '^(src-tauri/|desktop/|src/|tailwind\.config\.js|postcss\.config\.js|vite\.desktop\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
+          # component change has to rebuild it as well. `electron/` is the shell
+          # process, `shared/desktop.ts` the types it shares with its screen, and
+          # `electron-builder.yml` the package the job is here to build (ADR-0050,
+          # ADR-0051).
+          echo "$files" | grep -Eq '^(electron/|shared/desktop\.ts|electron-builder\.yml|desktop/|src/|tailwind\.config\.js|postcss\.config\.js|vite\.desktop\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
             && desktop=true || true
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
@@ -158,12 +161,14 @@ jobs:
           path: .tmp/smoke/results
           retention-days: 7
 
-  # The desktop shell is a second runtime in a second language, and it is only
-  # provable from a real toolchain: the address rules, the config file and the
-  # whole Rust build. Path-scoped because a Rust toolchain on a Markdown PR is
-  # minutes of nothing. No window here: a runner has no display, so the shell's
-  # behaviour is covered by `cargo test` and `e2e/desktop.ts` runs on a machine
-  # that has one (ADR-0050).
+  # The desktop shell is a second runtime with its own bundle, its own screen and
+  # its own window policies, and it is only provable by building it and opening
+  # it: the address rules, the config file, the navigation and download policy,
+  # and the packaged window. Path-scoped because downloading Electron on a
+  # Markdown PR is minutes of nothing. The window really opens here, because a
+  # display can be virtual: Xvfb gives Chromium an X server without a monitor and
+  # `xwininfo` reads the title back, so what used to be a local-only ritual now
+  # fails a pull request (ADR-0050, ADR-0051).
   desktop:
     name: desktop
     needs: changes
@@ -178,42 +183,91 @@ jobs:
           node-version: 22
           cache: npm
 
-      # WebKitGTK 4.1 is what Tauri 2 links against on Linux; the rest is what
-      # `cargo compile` and the bundler's tools need.
+      # An Electron window is a Chromium window, and Chromium resolves these by
+      # soname at load time: the GTK stack, the X libraries, mesa's buffer
+      # allocator and an ALSA stub. `xvfb` is the display a window can be created
+      # on without a monitor, and `x11-utils` is the `xwininfo` the smoke reads
+      # the window title with.
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache the target directory
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
+            xvfb x11-utils \
+            libnss3 libnspr4 libgbm1 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libxshmfence1 libx11-xcb1 libxss1 \
+            libpango-1.0-0 libcairo2
+          # Ubuntu 24.04 renamed a block of libraries for the 64-bit `time_t`
+          # (`libasound2` → `libasound2t64`), and the runner image follows the
+          # release. Both spellings are tried so a name can never be what fails
+          # the job; the check below is what reports a library that is really
+          # missing, by the library's own name.
+          for name in \
+            libatk1.0-0t64 libatk1.0-0 \
+            libatk-bridge2.0-0t64 libatk-bridge2.0-0 \
+            libatspi2.0-0t64 libatspi2.0-0 \
+            libcups2t64 libcups2 \
+            libgtk-3-0t64 libgtk-3-0 \
+            libasound2t64 libasound2; do
+            sudo apt-get install -y --no-install-recommends "$name" || true
+          done
 
       - name: Install
         run: npm ci
 
-      # The binary embeds the shell's screen at compile time, so it is built first.
+      # `electron` is a launcher, not a binary: version 45 has no postinstall,
+      # so `npm ci` leaves `node_modules/electron/dist/` empty and the window has
+      # nothing to run. Its own installer is what fetches the runtime, and it is
+      # a no-op the second time.
+      - name: Electron binary
+        run: node node_modules/electron/install.js
+
+      # Chromium's sandbox ships as an unprivileged helper: without its owner and
+      # setuid bit, a runner whose kernel restricts unprivileged user namespaces
+      # refuses to start the window and the smoke reports it as "the shell is
+      # broken". This is the one place the bit is ours to set, and it is set on
+      # the copy npm just installed for this run.
+      - name: Chromium sandbox helper
+        run: |
+          helper=node_modules/electron/dist/chrome-sandbox
+          if [ -f "$helper" ]; then
+            sudo chown root:root "$helper"
+            sudo chmod 4755 "$helper"
+          fi
+
+      # Electron ships as a Chromium binary, so a system library that is absent
+      # surfaces as a loader error deep inside the smoke, minutes later and in
+      # the wrong log. Asking the binary for its own version loads it, so the
+      # miss fails here, where it can name the library.
+      - name: Electron starts
+        run: node_modules/electron/dist/electron --version
+
+      # The shell's screen is a separate Vite build, and the smoke opens a window
+      # on it, so it is built before anything else.
       - name: Shell screen
         run: npm run desktop:assets
 
-      - name: Format
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - name: Shell types
+        run: npx tsc -p tsconfig.electron.json
 
-      - name: Lints
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Address, probe, policy and asset tests
+        run: npx tsx --test electron/*.test.ts
 
-      - name: Address and config tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      # The main process and the preload are TypeScript, and `main` in
+      # package.json points at the CJS bundle: nothing opens without this.
+      - name: Shell bundle
+        run: npm run desktop:bundle
 
-      - name: Build the window
-        run: npx tauri build --no-bundle
+      # The window loads the deployment's client from a real server, which serves
+      # `dist/` — the smoke has nothing to show without it.
+      - name: Client bundle
+        run: npx vite build
+
+      # The one step that is not a build: a window on a display, its title read
+      # back, and `/api/auth/me` seen reaching the server. `-a` picks a free
+      # display number, so a job that retries cannot collide with an Xvfb it left
+      # behind.
+      - name: The window opens
+        run: xvfb-run -a --server-args="-screen 0 1280x900x24" npm run desktop:smoke
 
   # The only job that runs the deployment: the image, and a real HTTP client on
   # the other side. It exists because the smoke suite runs against Vite, which

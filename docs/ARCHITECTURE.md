@@ -34,7 +34,8 @@ server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shi
                 serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
 desktop/        the desktop shell's own screen: the address prompt, and nothing else (ADR-0050)
-src-tauri/      the Tauri 2 shell: one window over the owner's origin, Linux bundles
+electron/       the shell process: boot, the one address, the two windows and every policy they
+                obey, the menu — bundled by esbuild into dist-electron/ (ADR-0051)
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
                 the sheet is checked from its own registry (ADR-0035)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
@@ -53,7 +54,7 @@ the project: the application answers `/`, the sheet answers `/components` (ADR-0
 | Reading engine | `foliate-js` (client-side) | see below |
 | Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
 | PWA | hand-written worker + manifest, explicit per-book offline in IndexedDB | no Workbox, no build step; the shell and a saved book survive a dead network (ADR-0012, ADR-0031) |
-| Desktop shell | Tauri 2 on WebKitGTK | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050) |
+| Desktop shell | Electron 45 + electron-builder 26, the process bundled by esbuild | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050, ADR-0051) |
 
 ## The reader
 
@@ -265,23 +266,32 @@ Rules that are not optional:
 
 ## Desktop shell (shipped)
 
-`src-tauri/` is a Tauri 2 window over the owner's server, **not** a second library: the origin is
-the app, and the shelf inside the window is the same client the browser gets, from the same `dist/`
-build (ADR-0050). The binary holds one validated origin (`desktop.json`, or `LIBRARY_URL` for a
-run), the first-run screen from `desktop/`, three commands (read the state, probe a candidate
-address, connect) and a menu: reload, reload from server, zoom in / out / actual size, toggle full
-screen, change server, open in browser, quit. Window size and place persist; the zoom does not.
+`electron/` is a window over the owner's server, **not** a second library: the origin is the app,
+and the shelf inside the window is the same client the browser gets, from the same `dist/` build
+(ADR-0050). The process is TypeScript — `main.ts` boots and owns the one validated origin,
+`config.ts` is the address parser and `desktop.json`, `probe.ts` asks `/api/health`, `windows.ts`
+creates both windows and applies every policy, `menu.ts` is the menu bar, `state.ts` remembers the
+rectangle — bundled by esbuild into `dist-electron/main.cjs` and `preload.cjs` (ADR-0051). The
+origin is `LIBRARY_URL`, else `desktop.json` in `~/.config/Library`; window size and place persist
+beside it in `window.json`, the zoom does not.
 
-The library window is **remote content**, so Tauri refuses its IPC — `capabilities/default.json`
-names the setup window only, and the page the server sends cannot reach a command, a file or a
-shell. What remains is navigation policy: same origin replaces the document, `blob:`/`data:` are
-how the engine is handed a chapter (ADR-0021), and any other address leaves for the system browser
-instead of replacing the reader. A new window is denied and opened externally, and a download is
-accepted with the name `Content-Disposition` gave it.
+The setup window loads the shell's own bundle (`desktop/` built into `dist-desktop/`) from the
+privileged `app://library/` scheme, whose handler serves the CSP as a response header. The library
+window is **remote content**: no preload at all, `nodeIntegration` off, `contextIsolation` on, the
+renderer sandboxed, every permission request and check denied, `<webview>` prevented. The only IPC
+is three channels (`desktop:state`, `desktop:probe`, `desktop:connect`) exposed as
+`window.libraryDesktop` by the preload the setup window alone gets, and the main process answers a
+sender that is not that window's `webContents` with a refusal. What remains is navigation policy:
+same origin replaces the document, `blob:`/`data:`/`about:` pass because that is how the engine is
+handed a chapter (ADR-0021), any other `http(s)` or `mailto` leaves for the system browser at most
+once per three seconds, every other scheme is refused, a new window is denied and opened
+externally, and a download lands in the platform download directory under the last path component
+of the name `Content-Disposition` gave it, `(n)`-suffixed when the name is already taken.
 
-Linux only: `deb` and `AppImage` against WebKitGTK 4.1 (gap 9). `e2e/desktop.ts` is its check — a
-real API, a throwaway library, the built binary and a window — because Playwright drives a browser
-and this is a native webview.
+Linux only: `deb` and `AppImage` from electron-builder into `dist-packages/` (gap 9).
+`e2e/desktop.ts` is its check — a real API, a throwaway library, the bundled app, and a window
+whose title `xwininfo` reads back — because Playwright drives a browser and this is a process of
+its own.
 
 ## Data model
 
@@ -494,12 +504,16 @@ this list by number.
    (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
    Found reviewing the touch fix (#46).
 
-8. The desktop shell has no failure page. wry reports no failed load, so an origin whose shell is
-   not in the worker's cache — a first run against an address that is down, or a certificate
-   WebKitGTK refuses — leaves WebKit's own error page in the window, and the way out is the menu
-   (*Change server…*, Reload). Once the worker has the shell, an offline open is the PWA's offline
-   open (ADR-0031), which is why this is narrow. The zoom is also the one setting the shell keeps
-   in memory. Found while building ADR-0050.
-9. The desktop shell ships for Linux only. macOS and Windows need their own bundle targets, the
-   `npx tauri icon` output they require, and a CI matrix; nothing in `src-tauri/` assumes Linux, so
-   the work is packaging, not design. Found while building ADR-0050.
+8. The desktop shell has no failure page of its own. Electron does report a failed load —
+   `loadURL`'s promise rejects and the main process logs `[library] could not load …` — but nothing
+   is drawn from it: the window keeps Chromium's own error page and the way out is the menu
+   (*Change server…*, `Ctrl+Shift+S`, and *Reload from server*). A `did-fail-load` handler could
+   tell a dead address from a certificate the machine refuses — the two want different sentences —
+   and put the setup window back; that is the shape the fix would take. Once the worker has the
+   shell, an offline open is the PWA's offline open (ADR-0031), which is why this is narrow. Found
+   while building ADR-0050; restated for the Electron port (ADR-0051).
+9. The desktop shell ships for Linux only. macOS and Windows need their own `electron-builder`
+   targets, the icon set each of them requires (`electron/assets/icon.png` is one 512 px PNG
+   today) and a CI matrix; the process itself is portable — `CmdOrCtrl` accelerators, every path
+   from `app.getPath` — so the work is packaging, not design. Found while building ADR-0050;
+   unchanged by the port (ADR-0051).

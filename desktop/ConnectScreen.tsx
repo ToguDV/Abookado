@@ -14,7 +14,10 @@ import {
   type DesktopState,
 } from './lib/bridge'
 
-/* constant for the life of the page: this bundle is either in the app or not */
+/* constant for the life of the page: this bundle is either in the app or not.
+   The shell's screen is built by `vite.desktop.config.ts` into `dist-desktop/`
+   and served from `app://library`; opened any other way, `window.libraryDesktop`
+   is absent and there is nothing on the other end of a submit */
 const IN_DESKTOP = inDesktop()
 
 type Phase = 'idle' | 'probing' | 'connecting'
@@ -195,8 +198,9 @@ export function ConnectScreen() {
 
           {/* Native validation is off on purpose: `type="url"` refuses a bare
               domain (`library.example`), which is an address this app accepts
-              and normalises — the browser would block a submit Rust answers
-              correctly. The field is checked here, and Rust owns the rules. */}
+              and normalises — the browser would block a submit the shell
+              process answers correctly. The field is checked here, and the
+              shell process owns the rules. */}
           <form
             onSubmit={submit}
             noValidate
