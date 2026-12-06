@@ -166,7 +166,14 @@ async function main() {
   await startBundle()
 
   if (!existsSync(electronBinary)) {
-    throw new Error(`${electronBinary} is missing — run npm install`)
+    /* The `electron` package is a launcher, not a binary: version 45 has no
+       postinstall, and its own `install.js` is what fetches the ~100 MB runtime.
+       It is idempotent and instant once the download has happened once. */
+    console.log('desktop: fetching the Electron binary (first run only)')
+    await run(process.execPath, [resolve(root, 'node_modules/electron/install.js')])
+    if (!existsSync(electronBinary)) {
+      throw new Error(`the Electron download did not produce ${electronBinary}`)
+    }
   }
 
   /* `electron .` resolves the entry through `package.json`'s `main`, which is

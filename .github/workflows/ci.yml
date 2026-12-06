@@ -214,6 +214,13 @@ jobs:
       - name: Install
         run: npm ci
 
+      # `electron` is a launcher, not a binary: version 45 has no postinstall,
+      # so `npm ci` leaves `node_modules/electron/dist/` empty and the window has
+      # nothing to run. Its own installer is what fetches the runtime, and it is
+      # a no-op the second time.
+      - name: Electron binary
+        run: node node_modules/electron/install.js
+
       # Chromium's sandbox ships as an unprivileged helper: without its owner and
       # setuid bit, a runner whose kernel restricts unprivileged user namespaces
       # refuses to start the window and the smoke reports it as "the shell is

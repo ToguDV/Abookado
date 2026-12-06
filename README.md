@@ -246,6 +246,10 @@ npm run desktop:bundle  # esbuild: dist-electron/main.cjs and preload.cjs
 npm run desktop:smoke   # the bundled app against a real server (needs a display)
 ```
 
+The `electron` package is a launcher rather than a binary: its ~100 MB runtime arrives from
+`node node_modules/electron/install.js`, which `desktop:dev` runs the first time and CI runs before
+the smoke. Nothing is downloaded twice.
+
 `desktop:dev` starts the dev server if one is not already answering, waits for the API, rebuilds
 `electron/` on save and points the window at Vite — closing the window stops the whole tree. With
 `DEV_LOGIN=owner:password` in `.env` it also skips the sign-in form: the dev server injects the

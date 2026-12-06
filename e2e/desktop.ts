@@ -89,7 +89,11 @@ function electronBinary(): string {
 
   const name = join(root, 'node_modules/electron/path.txt')
   if (!existsSync(name)) {
-    throw new Error(`no Electron binary: ${name} is missing. Run \`npm install\` first.`)
+    /* the package is a launcher: its binary is fetched by its own installer,
+       which `npm ci` does not guarantee it ran (see the message below) */
+    throw new Error(
+      `no Electron binary: ${name} is missing. Run \`node node_modules/electron/install.js\`.`,
+    )
   }
   return join(root, 'node_modules/electron/dist', readFileSync(name, 'utf8').trim())
 }
@@ -256,7 +260,7 @@ async function main(): Promise<void> {
   const binary = electronBinary()
   if (!existsSync(binary)) {
     throw new Error(
-      `no Electron binary at ${binary}. The package is installed but its download is not: run \`npm install\` again.`,
+      `no Electron binary at ${binary}. The package is installed but its runtime is not: run \`node node_modules/electron/install.js\` once.`,
     )
   }
 
