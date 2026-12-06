@@ -20,7 +20,7 @@
     "icons": "node scripts/make-icons.mjs",
     "build:server": "esbuild server/index.ts server/scripts/create-user.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning",
     "desktop:assets": "vite build --config vite.desktop.config.ts",
-    "desktop:dev": "npm run desktop:assets && tauri dev",
+    "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:build": "npm run desktop:assets && tauri build",
     "desktop:check": "cargo fmt --check --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
     "desktop:smoke": "tsx e2e/desktop.ts"
