@@ -116,7 +116,8 @@ npm run check:tokens   # token guard; also runs as part of build
 npm run icons          # redraws public/icons/*.png from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
 npm run desktop:bundle # esbuild: electron/ → dist-electron/main.cjs + preload.cjs
-npm run desktop:dev    # vite + api + the window in one command (hot reload)
+npm run desktop:dev    # vite + api + the window in one command (hot reload); closing
+                       # the window, Ctrl+C or a closed terminal (SIGHUP) stops all three
 npm run desktop:build  # deb + AppImage into dist-packages/
 npm run desktop:check  # tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts
 npm run desktop:smoke  # the bundled app against a real API (needs a display; skips without one)

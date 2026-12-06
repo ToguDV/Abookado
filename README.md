@@ -50,6 +50,8 @@ npm run build         # check:tokens && typecheck (client + server + e2e + shell
 npm run check:tokens  # token guard (runs as part of build)
 npm run icons         # redraws public/icons/*.png from src/lib/palette.json
 npm run desktop:dev   # the desktop shell, in a window, against your own server
+                      # (closing the window, Ctrl+C or a closed terminal stops
+                      #  Vite, the API and the window together)
 ```
 
 `npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`. `Ctrl+C` in
