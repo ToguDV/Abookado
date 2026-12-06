@@ -295,7 +295,10 @@ is painted by the vendored pdf.js in the browser and kept as the owner's image (
 stays generated from the palette until the owner puts an image on the book.
 `PUT /api/books/:id/cover` takes that image
 (JPEG, PNG, WebP or GIF, sniffed by magic bytes, at most `MAX_COVER_MB`), keeps it beside the
-file's own cover, and `DELETE` drops it again (ADR-0044). `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
+file's own cover, and `DELETE` drops it again (ADR-0044). Both write paths cap the image at 1200 px
+on its longest edge — scaled, flattened and re-encoded JPEG; anything smaller is stored untouched —
+because the shelf draws a jacket ~110 px wide and a megapixel source is point-sampled, not filtered,
+by a browser without a usable GPU (ADR-0052). `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The
 reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 `DATA_DIR`, `MAX_UPLOAD_MB` and `MAX_COVER_MB` configure the rest.

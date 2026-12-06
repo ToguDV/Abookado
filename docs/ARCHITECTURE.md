@@ -189,7 +189,8 @@ Storage, all under `DATA_DIR`:
 
 ```
 data/books/<xx>/<sha256>.<ext>            never the client file name
-data/covers/<sha256>.<ext>                the cover the file carried (EPUB only)
+data/covers/<sha256>.<ext>                the cover the file carried (EPUB only), capped
+                                          at 1200 px on the way in (ADR-0052)
 data/covers/<sha256>-<image>.<ext>         the owner's own image, beside it (ADR-0044),
                                           or page one of a PDF, painted in the client (ADR-0045)
 data/tmp/                                 upload staging, same filesystem as books/
@@ -211,6 +212,11 @@ Rules that are not optional:
 - **Delete is hard** and prunes unreferenced `person` / `tag` rows.
 - **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming; a cover has its
   own, `MAX_COVER_MB` (8), applied per request (ADR-0044).
+- **A cover is stored at the size it is drawn at.** Both write paths (the import's extracted
+  jacket and the owner's image) pass through `server/import/cover.ts`: an image whose longest edge
+  exceeds 1200 px is scaled down, flattened onto paper and re-encoded JPEG q82; anything inside the
+  cap is kept byte for byte. The shelf draws a jacket ~110 px wide, and a 2100×2756 PNG handed to a
+  browser without a usable GPU is point-sampled into speckle rather than filtered (ADR-0052).
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
   (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).
@@ -236,7 +242,8 @@ Rules that are not optional:
   (ADR-0019, ADR-0026, ADR-0044). A **PDF has no cover object**, so page one is painted by the
   vendored pdf.js over the range source (`app/lib/pdfCover.ts`) and uploaded through the same
   route: at import in the background, and on demand from the edit dialog's `Use page 1`
-  (ADR-0045).
+  (ADR-0045). What is stored is a cover the shelf can paint — 640 px for the client's own JPEG,
+  never more than 1200 px for anything, whatever the file carried (ADR-0052).
 - **Upload** — one file at a time over XHR (progress needs it), cancellable, sequential.
 - **Reader** — `?book=<id>` replaces the library; a PDF is opened by byte ranges
   (`app/lib/reader/range.ts`), EPUB and AZW3 are downloaded with byte progress, and both are

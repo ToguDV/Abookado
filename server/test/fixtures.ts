@@ -4,6 +4,7 @@
  * not against mocks of the parsers.
  */
 import { deflateRawSync, deflateSync } from 'node:zlib'
+import sharp from 'sharp'
 
 /* ---------------------------------------------------------------- ZIP ---- */
 
@@ -89,6 +90,19 @@ export const TINY_GIF = Buffer.from(
   'base64',
 )
 
+/**
+ * A real image of a size a cover both can be and should not be: the shelf draws
+ * a jacket ~110 px wide, and an EPUB may carry one 20× that (ADR-0052). Drawn
+ * with the library's own encoder, so it is a file the import really decodes.
+ */
+export async function coverImage(width: number, height: number): Promise<Buffer> {
+  return sharp({
+    create: { width, height, channels: 3, background: { r: 178, g: 43, b: 51 } },
+  })
+    .png()
+    .toBuffer()
+}
+
 /* --------------------------------------------------------------- EPUB ---- */
 
 function escapeXml(value: string): string {
@@ -111,6 +125,8 @@ export function buildEpub(options: {
   coverFile?: string
   /** what <meta name="cover"> contains: an id or a path */
   coverMetaContent?: string
+  /** the jacket's bytes; defaults to the 1×1 PNG the suite has always used */
+  coverData?: Buffer
   opf?: string
 } = {}): Buffer {
   const { title, authors = [], subjects = [], language = 'en', cover = true } = options
@@ -155,7 +171,11 @@ export function buildEpub(options: {
     { name: 'OEBPS/content.opf', data: opf, deflate: true },
     { name: 'OEBPS/nav.xhtml', data: '<html><body><nav/></body></html>' },
   ]
-  if (cover) entries.push({ name: `OEBPS/${options.coverFile ?? 'images/cover.png'}`, data: TINY_PNG })
+  if (cover)
+    entries.push({
+      name: `OEBPS/${options.coverFile ?? 'images/cover.png'}`,
+      data: options.coverData ?? TINY_PNG,
+    })
 
   return writeZip(entries)
 }
