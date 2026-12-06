@@ -2882,11 +2882,21 @@ not. And the entries that "se notan menos" are exactly the smaller jackets.
 
 **Decision.** The cover is capped where it is written, never where it is painted:
 `server/import/cover.ts` scales any jacket whose longest edge exceeds `COVER_MAX_EDGE` (1200 px) down
-to fit, flattens transparency onto white paper and encodes JPEG q82. It is applied at both write
-paths — the import (`POST /api/books`) and the owner's own picture (`PUT /api/books/:id/cover`) — so
-one rule holds for every cover the library holds. `sharp` is the dependency: libvips, the same
-encoder `pdf.js` output already passes through on the client, and the alpine image installs its musl
-build from the lockfile unchanged.
+to fit, flattens transparency onto white paper and encodes JPEG q88, chroma 4:4:4, after an unsharp
+mask of σ 0.5. It is applied at both write paths — the import (`POST /api/books`) and the owner's own
+picture (`PUT /api/books/:id/cover`) — so one rule holds for every cover the library holds. `sharp`
+is the dependency: libvips, the same encoder `pdf.js` output already passes through on the client,
+and the alpine image installs its musl build from the lockfile unchanged.
+
+The three numbers were measured at 116×185 on two jackets — one text on flat colour, one watercolour
+illustration — because the first pass (q82, 4:2:0, no mask) was noticeably soft:
+
+| Encoding | Bytes (2100 px jacket) | At 116 px |
+| --- | --- | --- |
+| q82, 4:2:0 | 147 kB | title edges muddy — chroma subsampling greys white letters on red |
+| q88, 4:4:4 | 215 kB | clean edges, still a little soft from the downscale |
+| q88, 4:4:4, unsharp σ 0.5 | 233 kB | crisp title, no halo on the illustration |
+| q88, 4:4:4, unsharp σ 0.7 | 266 kB | ring bites the watercolour's hairline strokes |
 
 The cap is deliberately generous — 7× the largest draw at a device pixel ratio of two, so the shelf,
 the drawer, the preview and a zoomed window all stay sharp. It exists to keep the browser out of its
@@ -2900,6 +2910,9 @@ would be visibly soft in a zoomed window.
   who wants a different picture uploads one — that path is capped too.
 - **A cover already inside the cap is stored byte for byte**, which is most of them: the cap costs
   nothing in quality for a normal 1000×1238 jacket, and it is a no-op for the decoded bytes.
+- **A policy change reaches the shelf already there** through
+  `npm run covers:cap -- --force`, which remakes every cover rather than only the oversized ones.
+  It is a generation of JPEG loss, so it is for an encoder change, not a routine.
 - **Two megabytes leave the transfer.** The DDIA jacket alone went from 2.3 MB to ~120 KB, which on a
   1-core VPS serving a shelf of twenty covers is the difference between a page and a download.
 - **The decoder is a boundary.** A file whose image does not decode is kept as it arrived — a

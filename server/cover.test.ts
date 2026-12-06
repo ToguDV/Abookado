@@ -79,3 +79,15 @@ test('a transparent jacket is flattened onto paper, not onto black', async () =>
   assert.equal(info.channels, 3)
   assert.deepEqual([...data.subarray(0, 3)], [255, 255, 255])
 })
+
+test('force re-encodes a cover the cap would have left alone', async () => {
+  const small = await coverImage(600, 900)
+
+  const kept = await fitCover({ data: small, mime: 'image/png', extension: 'png' })
+  assert.equal(kept.data, small)
+
+  const remade = await fitCover({ data: small, mime: 'image/png', extension: 'png' }, { force: true })
+  assert.notEqual(remade.data, small, 'a library capped under an older encoder can be remade')
+  assert.equal(remade.mime, 'image/jpeg')
+  assert.deepEqual(await size(remade.data), { width: 600, height: 900, format: 'jpeg' })
+})

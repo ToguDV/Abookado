@@ -214,9 +214,10 @@ Rules that are not optional:
   own, `MAX_COVER_MB` (8), applied per request (ADR-0044).
 - **A cover is stored at the size it is drawn at.** Both write paths (the import's extracted
   jacket and the owner's image) pass through `server/import/cover.ts`: an image whose longest edge
-  exceeds 1200 px is scaled down, flattened onto paper and re-encoded JPEG q82; anything inside the
-  cap is kept byte for byte. The shelf draws a jacket ~110 px wide, and a 2100×2756 PNG handed to a
-  browser without a usable GPU is point-sampled into speckle rather than filtered (ADR-0052).
+  exceeds 1200 px is scaled down, flattened onto paper and re-encoded JPEG q88/4:4:4 with an unsharp
+  mask; anything inside the cap is kept byte for byte. The shelf draws a jacket ~110 px wide, and a
+  2100×2756 PNG handed to a browser without a usable GPU is point-sampled into speckle rather than
+  filtered (ADR-0052).
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
   (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).

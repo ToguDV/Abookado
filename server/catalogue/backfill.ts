@@ -46,13 +46,19 @@ export type BackfillReport = {
   bytes: number
 }
 
-/** Every cover in the library, capped. A dry run measures and writes nothing. */
+/**
+ * Every cover in the library, capped. A dry run measures and writes nothing;
+ * `force` re-encodes the ones already inside the cap too, which is what a
+ * library capped under an older encoder needs — and costs a generation of JPEG
+ * loss, so it is for a policy change, not a routine.
+ */
 export async function capStoredCovers(options: {
   db: Db
   storage: Storage
   dryRun?: boolean
+  force?: boolean
 }): Promise<BackfillReport> {
-  const { db, storage, dryRun = false } = options
+  const { db, storage, dryRun = false, force = false } = options
   const rows = db
     .prepare(
       `select id, hash, cover_path, custom_cover_path from book
@@ -64,8 +70,8 @@ export async function capStoredCovers(options: {
   const report: BackfillReport = { scanned: rows.length, capped: 0, untouched: 0, bytes: 0 }
 
   for (const row of rows) {
-    const stored = await cap(await readCover(storage, row.cover_path))
-    const custom = await cap(await readCover(storage, row.custom_cover_path))
+    const stored = await cap(await readCover(storage, row.cover_path), force)
+    const custom = await cap(await readCover(storage, row.custom_cover_path), force)
 
     for (const [before, after] of [
       [row.cover_path, stored],
@@ -137,12 +143,12 @@ async function readCover(storage: Storage, path: string | null): Promise<Buffer 
  * be. `fitCover` hands back the very same `Buffer` when it accepts an image, so
  * identity is the signal, the same one the route relies on.
  */
-async function cap(data: Buffer | null): Promise<CoverImage | null> {
+async function cap(data: Buffer | null, force: boolean): Promise<CoverImage | null> {
   if (!data) return null
 
   const type = imageType(data)
   if (!type) return null
 
-  const fitted = await fitCover({ data, mime: type.mime, extension: type.extension })
+  const fitted = await fitCover({ data, mime: type.mime, extension: type.extension }, { force })
   return fitted.data === data ? null : fitted
 }

@@ -36,8 +36,18 @@ import type { CoverImage } from './types.ts'
  */
 export const COVER_MAX_EDGE = 1200
 
-/** JPEG quality for a cover that had to be re-encoded. Photographs, so 82. */
-const JPEG_QUALITY = 82
+/** JPEG quality for a cover that had to be re-encoded. Text on a jacket wants it high. */
+const JPEG_QUALITY = 88
+
+/**
+ * The unsharp mask that gives back what the downscale takes.
+ *
+ * A ~10× reduction softens a title; σ 0.5 restores its edge at the size the
+ * shelf draws it, without the ringing 0.7 and up leave on a watercolour or on
+ * hairline rules. Measured on two jackets — text-heavy and illustrated — before
+ * it was chosen (ADR-0052).
+ */
+const SHARPEN = { sigma: 0.5 }
 
 /** The paper a jacket with transparency is flattened onto: covers are printed. */
 const PAPER = { r: 255, g: 255, b: 255 }
@@ -46,11 +56,17 @@ const PAPER = { r: 255, g: 255, b: 255 }
  * The cover as it should be stored: the same bytes when it is already small
  * enough, otherwise a JPEG scaled to fit `COVER_MAX_EDGE`.
  *
+ * `force` re-encodes even a cover inside the cap — the pass for a library capped
+ * under an older setting — at the cost of one generation of JPEG loss.
+ *
  * Never throws. An image the library cannot decode is not an image the
  * import should fail over — the bytes are kept exactly as they arrived, which
  * is what the shelf would have shown anyway.
  */
-export async function fitCover(cover: CoverImage): Promise<CoverImage> {
+export async function fitCover(
+  cover: CoverImage,
+  options: { force?: boolean } = {},
+): Promise<CoverImage> {
   let width: number | undefined
   let height: number | undefined
 
@@ -64,7 +80,7 @@ export async function fitCover(cover: CoverImage): Promise<CoverImage> {
 
   /* unmeasurable, or already inside the cap: not ours to rewrite */
   if (!width || !height) return cover
-  if (Math.max(width, height) <= COVER_MAX_EDGE) return cover
+  if (!options.force && Math.max(width, height) <= COVER_MAX_EDGE) return cover
 
   try {
     const data = await sharp(cover.data, { failOn: 'none' })
@@ -77,7 +93,8 @@ export async function fitCover(cover: CoverImage): Promise<CoverImage> {
         withoutEnlargement: true,
       })
       .flatten({ background: PAPER })
-      .jpeg({ quality: JPEG_QUALITY, mozjpeg: true })
+      .sharpen(SHARPEN)
+      .jpeg({ quality: JPEG_QUALITY, mozjpeg: true, chromaSubsampling: '4:4:4' })
       .toBuffer()
 
     return { data, mime: 'image/jpeg', extension: 'jpg' }

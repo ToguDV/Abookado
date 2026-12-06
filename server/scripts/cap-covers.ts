@@ -4,6 +4,7 @@
  *
  *   npm run covers:cap              # scale every jacket over 1200 px, rewrite the rows
  *   npm run covers:cap -- --dry-run # say what would change, write nothing
+ *   npm run covers:cap -- --force   # re-encode every cover, even the small ones
  *
  * A book imported before the cap keeps the file the publisher shipped, and a
  * 2100 px PNG is point-sampled into speckle by a browser without a usable GPU.
@@ -18,20 +19,21 @@ import { openDatabase } from '../db.ts'
 async function main() {
   const args = process.argv.slice(2)
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('usage: npm run covers:cap -- [--dry-run]')
+    console.log('usage: npm run covers:cap -- [--dry-run] [--force]')
     return
   }
 
-  const unknown = args.filter((arg) => arg !== '--dry-run')
+  const unknown = args.filter((arg) => arg !== '--dry-run' && arg !== '--force')
   if (unknown.length > 0) throw new Error(`unknown argument: ${unknown[0]}`)
 
   const dryRun = args.includes('--dry-run')
+  const force = args.includes('--force')
   const config = loadConfig()
   const db = openDatabase(config.databasePath)
   const storage = createStorage(config.dataDir)
 
   try {
-    const report = await capStoredCovers({ db, storage, dryRun })
+    const report = await capStoredCovers({ db, storage, dryRun, force })
 
     if (dryRun) {
       console.log(
@@ -42,7 +44,7 @@ async function main() {
     }
 
     console.log(
-      `capped ${report.capped} covers over 1200 px ` +
+      `capped ${report.capped} covers ` +
         `(${report.untouched} already small enough, unreadable or missing) ` +
         `— ${Math.round(report.bytes / 1024)} kB on disk now`,
     )
