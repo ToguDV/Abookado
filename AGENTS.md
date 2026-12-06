@@ -106,6 +106,7 @@ npm run auth:create    # create/rotate the credential (prompts, typed blind)
 npm run dev            # app + sheet :5173 and API :8787 together, /api proxied
 npm run dev:web        # only the Vite server
 npm run dev:server     # only the API, watch mode
+npm run dev:stop       # kill whatever the dev loop left behind (-- --dry-run to only look)
 npm run start          # API only (NODE_ENV=production on the VPS)
 npm run test           # server suite, node:test + fastify.inject
 npm run test:smoke     # browser suite, Playwright against the real app and API

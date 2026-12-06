@@ -9,6 +9,7 @@
     "dev": "concurrently -k -n web,api -c cyan,magenta \"npm:dev:web\" \"npm:dev:server\"",
     "dev:web": "vite",
     "dev:server": "tsx watch server/index.ts",
+    "dev:stop": "node scripts/dev-stop.mjs",
     "start": "tsx server/index.ts",
     "auth:create": "tsx server/scripts/create-user.ts",
     "test": "tsx --test server/*.test.ts",
