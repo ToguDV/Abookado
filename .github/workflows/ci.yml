@@ -26,6 +26,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       docs: ${{ steps.filter.outputs.docs }}
       docker: ${{ steps.filter.outputs.docker }}
+      desktop: ${{ steps.filter.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,6 +54,7 @@ jobs:
           code=false
           docs=false
           docker=false
+          desktop=false
           # anything that can change the bundle, the tokens, the types or the tooling
           echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
@@ -66,10 +68,16 @@ jobs:
           echo "$files" | grep -Eq '^(Dockerfile|\.dockerignore|docker-compose\.yml|\.env\.example|perf/|scripts/|server/|shared/|app/|src/|public/|e2e/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|vite\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
             && docker=true || true
           echo "$files" | grep -Eq '\.md$' && docs=true || true
+          # The shell has its own runtime, its own bundle and its own screen — which
+          # is assembled from `src/` and `tailwind.config.js`, so a token or a
+          # component change has to rebuild it as well (ADR-0050).
+          echo "$files" | grep -Eq '^(src-tauri/|desktop/|src/|tailwind\.config\.js|postcss\.config\.js|vite\.desktop\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
+            && desktop=true || true
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
           echo "docker=$docker" >> "$GITHUB_OUTPUT"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
 
   build:
     name: build
@@ -149,6 +157,63 @@ jobs:
           name: smoke-results
           path: .tmp/smoke/results
           retention-days: 7
+
+  # The desktop shell is a second runtime in a second language, and it is only
+  # provable from a real toolchain: the address rules, the config file and the
+  # whole Rust build. Path-scoped because a Rust toolchain on a Markdown PR is
+  # minutes of nothing. No window here: a runner has no display, so the shell's
+  # behaviour is covered by `cargo test` and `e2e/desktop.ts` runs on a machine
+  # that has one (ADR-0050).
+  desktop:
+    name: desktop
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # WebKitGTK 4.1 is what Tauri 2 links against on Linux; the rest is what
+      # `cargo compile` and the bundler's tools need.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache the target directory
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install
+        run: npm ci
+
+      # The binary embeds the shell's screen at compile time, so it is built first.
+      - name: Shell screen
+        run: npm run desktop:assets
+
+      - name: Format
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Lints
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Address and config tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build the window
+        run: npx tauri build --no-bundle
 
   # The only job that runs the deployment: the image, and a real HTTP client on
   # the other side. It exists because the smoke suite runs against Vite, which
