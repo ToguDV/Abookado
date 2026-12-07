@@ -1,11 +1,12 @@
 /**
  * The cover matrix and the measurement that goes with it (ADR-0052).
  *
- * A jacket is drawn at ~110 CSS px wide. What the *file* carries is whatever a
- * publisher put in the EPUB, and that range is not a detail: a 2100×2756 PNG
- * handed to a browser whose compositor is running in software is point-sampled
- * into speckle, while the same picture at 1200 px is filtered smoothly. So the
- * pipeline is tested against a spread of shapes rather than one realistic book —
+ * A jacket is drawn at 117–141 CSS px wide on the shelf (ADR-0053). What the
+ * *file* carries is whatever a publisher put in the EPUB, and that range is not
+ * a detail: a 2100×2756 PNG handed to a browser whose compositor is running in
+ * software is point-sampled into speckle, while the same picture at 1200 px is
+ * filtered smoothly. So the pipeline is tested against a spread of shapes rather
+ * than one realistic book —
  * twenty-four fictional jackets, from 1×1 to 4000×6000, from 13:1 banners to
  * 1:13 strips.
  *
@@ -24,7 +25,8 @@
  * a barely-resampled file turns it into moiré. It measured phase, not quality.
  */
 import sharp from 'sharp'
-import type { APIRequestContext } from '@playwright/test'
+import type { APIRequestContext, Locator } from '@playwright/test'
+import { COVER_WIDTHS } from '../shared/books.ts'
 import { COVER_MAX_EDGE } from '../server/import/cover.ts'
 import { buildAzw3, buildEpub, buildPdf } from '../server/test/fixtures.ts'
 
@@ -181,7 +183,7 @@ export async function removeCovers(request: APIRequestContext, seeded: Seeded[])
   }
 }
 
-/** The bytes the browser was given for a book's jacket, as the server sent them. */
+/** The bytes on disk for a book's jacket: the file every rendition is made from. */
 export async function storedCover(request: APIRequestContext, id: number): Promise<Buffer> {
   const response = await request.get(`/api/books/${id}/cover`)
   if (!response.ok()) throw new Error(`cover ${id}: ${response.status()}`)
@@ -189,10 +191,49 @@ export async function storedCover(request: APIRequestContext, id: number): Promi
 }
 
 /**
+ * The bytes the browser actually asked for, and the width it asked for them at.
+ *
+ * `srcSet` means the `<img>` on screen is one rung of a ladder (ADR-0053), and
+ * `naturalWidth` cannot tell the server's answer apart from a CSS box: the DOM
+ * reports it density-corrected, so a 448 px rendition painted at 141 CSS px
+ * reports 141. The URL in `currentSrc` is the only place the chosen rung is
+ * written down, so that is what gets fetched and measured.
+ */
+export async function servedCover(
+  request: APIRequestContext,
+  jacket: Locator,
+): Promise<{ url: string; bytes: Buffer }> {
+  const url = await jacket.evaluate((element) => (element as HTMLImageElement).currentSrc)
+  if (!url) throw new Error('the jacket has no src')
+  const response = await request.get(url)
+  if (!response.ok()) throw new Error(`cover ${url}: ${response.status()}`)
+  return { url, bytes: Buffer.from(await response.body()) }
+}
+
+/** The rung a rendition was asked at, read off the URL the browser chose. */
+export function requestedWidth(url: string): number | null {
+  const width = new URL(url).searchParams.get('w')
+  if (width === null) return null
+  const parsed = Number(width)
+  return Number.isInteger(parsed) ? parsed : null
+}
+
+/** Whether the URL is one the ladder defines (ADR-0053). */
+export function onLadder(width: number): boolean {
+  return (COVER_WIDTHS as readonly number[]).includes(width)
+}
+
+/** The width and height of an image's bytes, as a browser would decode them. */
+export async function pixelsOf(bytes: Buffer): Promise<{ width: number; height: number }> {
+  const metadata = await sharp(bytes).metadata()
+  return { width: metadata.width ?? 0, height: metadata.height ?? 0 }
+}
+
+/**
  * The line a passing cover must stay on the right side of.
  *
  * Calibrated on this repository's own Electron, which runs with
- * `gpu_compositing: disabled_software` (ADR-0052), at the shelf's ~92×138 px:
+ * `gpu_compositing: disabled_software` (ADR-0052), at the shelf's then ~92×138 px:
  *
  * | What was painted | MAE | channels off by >40 |
  * | --- | --- | --- |
@@ -212,10 +253,10 @@ export const COVER_LIMITS = {
   blocked: 8,
 } as const
 
-/** A jacket bigger than this on screen means the pipeline stopped capping. */
+/** A jacket bigger than this on disk means the pipeline stopped capping. */
 export function envelopeViolation(width: number, height: number): string | null {
   if (Math.max(width, height) <= COVER_MAX_EDGE) return null
-  return `served ${width}×${height}, over the ${COVER_MAX_EDGE} px cap`
+  return `stored ${width}×${height}, over the ${COVER_MAX_EDGE} px cap`
 }
 
 export type Quality = {
@@ -343,7 +384,7 @@ export function violations(quality: Quality, label: string): string[] {
    * An enlargement is not a downscale and cannot be point-sampled: the worst
    * case is a soft picture, and how soft depends on the browser's own upscale
    * filter, which this suite has no business pinning. The 13:1 banner is the
-   * case — a 1200×90 rendition painted into 92×138 is enlarged 1.5×, and
+   * case — a 1200×90 rendition painted into 117×176 is enlarged 1.4×, and
    * comparing that enlargement with Lanczos measures the filter, not the cap.
    * What still holds for those jackets is the envelope (`naturalWidth`), which
    * the callers assert separately.

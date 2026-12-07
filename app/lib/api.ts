@@ -4,14 +4,16 @@ import type {
   LoginResponse,
   SessionInfo,
 } from '../../shared/auth.ts'
-import type {
-  BookDetail,
-  BookErrorCode,
-  BookListQuery,
-  BookListResponse,
-  BookResponse,
-  UpdateBookRequest,
-  UploadBookResponse,
+import {
+  COVER_WIDTHS,
+  type BookDetail,
+  type BookErrorCode,
+  type BookListQuery,
+  type BookListResponse,
+  type BookResponse,
+  type CoverWidth,
+  type UpdateBookRequest,
+  type UploadBookResponse,
 } from '../../shared/books.ts'
 import type {
   AnnotationListResponse,
@@ -140,8 +142,24 @@ export function deleteBook(id: number): Promise<void> {
   return request<void>(`/api/books/${id}`, { method: 'DELETE' })
 }
 
-export function coverUrl(id: number, version = 0): string {
-  return `/api/books/${id}/cover?v=${version}`
+/**
+ * The jacket in force, at one of the ladder's widths or — with no width — the
+ * stored file itself (ADR-0053).
+ *
+ * The width is in *device* pixels, not CSS px: a `srcSet` carries the ladder and
+ * `sizes` the box, and the browser picks the rung its screen needs. That is the
+ * whole point of the parameter — the route renders the jacket once at the size
+ * it is painted, so nine tenths of it is not thrown away by the compositor on
+ * every frame.
+ */
+export function coverUrl(id: number, version = 0, width?: CoverWidth): string {
+  const size = width === undefined ? '' : `&w=${width}`
+  return `/api/books/${id}/cover?v=${version}${size}`
+}
+
+/** The whole ladder as a `srcSet`, for a component that can say how wide it draws. */
+export function coverSrcSet(id: number, version = 0): string {
+  return COVER_WIDTHS.map((width) => `${coverUrl(id, version, width)} ${width}w`).join(', ')
 }
 
 /**

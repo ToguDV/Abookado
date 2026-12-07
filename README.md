@@ -297,8 +297,11 @@ stays generated from the palette until the owner puts an image on the book.
 (JPEG, PNG, WebP or GIF, sniffed by magic bytes, at most `MAX_COVER_MB`), keeps it beside the
 file's own cover, and `DELETE` drops it again (ADR-0044). Both write paths cap the image at 1200 px
 on its longest edge — scaled, flattened and re-encoded JPEG; anything smaller is stored untouched —
-because the shelf draws a jacket ~110 px wide and a megapixel source is point-sampled, not filtered,
-by a browser without a usable GPU (ADR-0052). `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
+because a megapixel source handed to a browser without a usable GPU is point-sampled, not filtered
+(ADR-0052). `GET /api/books/:id/cover?w=<128|192|320|448>` then answers the jacket rendered at that
+width, so the shelf, the drawer and the edit form each get the size they paint instead of
+downscaling 1200 px nine times over (ADR-0053); with no `w` the stored file is served untouched.
+`GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as
 `ETag`, `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The
 reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 `DATA_DIR`, `MAX_UPLOAD_MB` and `MAX_COVER_MB` configure the rest.
@@ -468,9 +471,9 @@ the metadata, edit and delete. The grid of jackets (`BookCard`) is gone, not kep
 | `SearchField` | `components/SearchField.tsx` | `placeholder`, `value`, `defaultValue`, `onChange` |
 | `FilterChips` | `components/FilterChips.tsx` | `items`, `value`, `onChange` |
 | `ThemeToggle` | `components/ThemeToggle.tsx` | `className` |
-| `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `progress` (the reading rail, painted above the jacket), `interactive`, `onClick` |
+| `BookCover` | `components/BookCover.tsx` | `book`, `coverSrc` (the file's own jacket), `coverSrcSet` + `coverSizes` (the same jacket on a size ladder, for the width the caller draws — ADR-0053), `progress` (the reading rail, painted above the jacket), `interactive`, `onClick` |
 | `CoverArt` | `components/CoverArt.tsx` | `book` (the generated jacket; no reading state) |
-| `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc`), `onOpen`, `progress`, `action` + `onAction`, `rows` (wrap into rows, one plank each) |
+| `Shelf` | `components/Shelf.tsx` | `title`, `books` (each may carry `coverSrc` and `coverSrcSet`; the shelf supplies `sizes`), `onOpen`, `progress`, `action` + `onAction`, `rows` (wrap into rows, one plank each) |
 | `SpineShelf` | `components/SpineShelf.tsx` | `books`, `onOpen`, `initialId` |
 | `ProgressBar` | `components/Progress.tsx` | `value` (0–1) |
 | `ProgressRing` | `components/Progress.tsx` | `value`, `size`, `strokeWidth` |

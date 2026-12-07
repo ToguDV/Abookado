@@ -7,6 +7,18 @@ type BookCoverProps = {
   book: LibraryBook
   /** The book's own jacket (same-origin). The generated art stays behind it as the fallback. */
   coverSrc?: string
+  /**
+   * The same jacket at several widths, for the size it is drawn at (ADR-0053).
+   * The sheet ships no URLs: the caller knows its API and its box, so it passes
+   * both — a ladder here and the width in `coverSizes`.
+   */
+  coverSrcSet?: string
+  /**
+   * The box's width in CSS px, which is what the `srcSet` picker needs: without
+   * it a ladder is picked against the viewport, and the jacket is reduced from
+   * the file's 1200 px again.
+   */
+  coverSizes?: string
   className?: string
   /** Size set by the caller (the shelf sizes covers in px so it can pack rows). */
   style?: CSSProperties
@@ -40,10 +52,18 @@ function ReadingRail({ value }: { value: number }) {
  * The generated jacket, with the book's own cover on top when there is one.
  * If the image 401s, 404s or never loads, the generated jacket is already
  * there: no empty box, no layout shift (ADR-0019).
+ *
+ * The jacket is asked for at the size it is painted: the caller passes the
+ * ladder in `coverSrcSet` and the box in `coverSizes`, and the browser picks the
+ * rung its screen needs (ADR-0053). A caller that draws without the pair hands
+ * the compositor the whole stored file, which is the thing the ladder exists to
+ * stop — the sheet's SVG stand-ins are the one case where it is right.
  */
 export function BookCover({
   book,
   coverSrc,
+  coverSrcSet,
+  coverSizes,
   className,
   style,
   progress,
@@ -66,6 +86,8 @@ export function BookCover({
       {coverSrc && !failed && (
         <img
           src={coverSrc}
+          srcSet={coverSrcSet}
+          sizes={coverSrcSet ? coverSizes : undefined}
           alt=""
           loading="lazy"
           decoding="async"

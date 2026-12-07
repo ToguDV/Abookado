@@ -92,7 +92,7 @@ export const TINY_GIF = Buffer.from(
 
 /**
  * A real image of a size a cover both can be and should not be: the shelf draws
- * a jacket ~110 px wide, and an EPUB may carry one 20× that (ADR-0052). Drawn
+ * a jacket 117–141 px wide, and an EPUB may carry one 20× that (ADR-0052). Drawn
  * with the library's own encoder, so it is a file the import really decodes.
  */
 export async function coverImage(width: number, height: number): Promise<Buffer> {

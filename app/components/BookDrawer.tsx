@@ -7,7 +7,7 @@ import { BookCover } from '../../src/components/BookCover'
 import { Button } from '../../src/components/Button'
 import { Drawer } from '../../src/components/Drawer'
 import { FileBadge } from '../../src/components/FileBadge'
-import { coverUrl } from '../lib/api'
+import { coverSrcSet, coverUrl } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate } from '../lib/format'
 import { useOffline } from '../lib/offline'
@@ -81,10 +81,16 @@ export function BookDrawer({
       {book && (
         <div className="space-y-5 p-1">
           <div className="flex gap-4">
-            <div className="w-28 shrink-0">
+            {/* 128 CSS px: the jacket a detail panel draws, on the same ladder as
+                the shelf's (ADR-0053) */}
+            <div className="w-32 shrink-0">
               <BookCover
                 book={shelfBook(book)}
                 coverSrc={book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined}
+                coverSrcSet={
+                  book.hasCover ? coverSrcSet(book.id, book.coverVersion ?? 0) : undefined
+                }
+                coverSizes="128px"
               />
             </div>
             <dl className="min-w-0 flex-1 space-y-2.5">

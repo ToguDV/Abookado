@@ -56,6 +56,28 @@ export function genreLabel(genre: Genre): string {
     .join(' ')
 }
 
+/**
+ * The widths the cover route will render, in pixels: the ladder a `srcset`
+ * offers and the only values `?w=` accepts (ADR-0053).
+ *
+ * Four rungs cover every box the interface draws — 80 CSS px in the edit form,
+ * 128 in the drawer, 117–141 on the shelf — at a device pixel ratio of one to
+ * three, the furthest of them 1.4× wider than the box it is painted into. The
+ * list is a contract, not a preference: the client builds URLs from it, the
+ * server rejects anything else, and the memo of rendered jackets is keyed by
+ * it.
+ */
+export const COVER_WIDTHS = [128, 192, 320, 448] as const
+
+export type CoverWidth = (typeof COVER_WIDTHS)[number]
+
+const COVER_WIDTH_SET: ReadonlySet<number> = new Set(COVER_WIDTHS)
+
+/** A query string is text: `?w=192` is on the ladder, `?w=200` is not. */
+export function isCoverWidth(value: number): value is CoverWidth {
+  return COVER_WIDTH_SET.has(value)
+}
+
 export type BookSummary = {
   id: number
   title: string

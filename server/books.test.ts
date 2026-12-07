@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import sharp from 'sharp'
-import type { BookDetail, UploadBookResponse } from '../shared/books.ts'
+import { COVER_WIDTHS, type BookDetail, type UploadBookResponse } from '../shared/books.ts'
 import { buildApp } from './app.ts'
 import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
@@ -159,6 +159,75 @@ test('imports an EPUB: metadata, subjects, cover and the file itself', async () 
     headers: { cookie, 'if-none-match': cover.headers.etag as string },
   })
   assert.equal(notModified.statusCode, 304)
+
+  await app.close()
+})
+
+/**
+ * The rungs a client may ask for (ADR-0053). The bytes on the wire are what a
+ * box paints, so what matters is the width, the type and — because the shelf and
+ * the drawer ask for different rungs of the same jacket — that the versioned
+ * `ETag` never answers for a body the client does not hold.
+ */
+test('the cover route renders the ladder and refuses any other width', async () => {
+  const { app, cookie } = setup()
+  /* inside the cap: the stored jacket keeps its own bytes and its own type */
+  const epub = buildEpub({ title: 'Renditions', coverData: await coverImage(800, 1200) })
+
+  const imported = await upload(app, cookie, 'renditions.epub', epub)
+  assert.equal(imported.statusCode, 201)
+  const { book } = imported.json() as UploadBookResponse
+
+  const full = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(full.statusCode, 200)
+  /* the stored jacket, untouched: no wider client has to ask for a rung */
+  assert.equal(full.headers['content-type'], 'image/png')
+
+  const tags = new Map<number, string>()
+  for (const width of COVER_WIDTHS) {
+    const rendition = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/cover?w=${width}`,
+      headers: { cookie },
+    })
+    assert.equal(rendition.statusCode, 200, `?w=${width}`)
+    assert.equal(rendition.headers['content-type'], 'image/jpeg')
+    assert.equal((await sharp(rendition.rawPayload).metadata()).width, width)
+    tags.set(width, rendition.headers.etag as string)
+  }
+
+  /* one jacket, one version, one body per rung: a `304` answered with another
+     rung's tag would leave the wrong picture in the browser's cache */
+  assert.equal(new Set([full.headers.etag as string, ...tags.values()]).size, COVER_WIDTHS.length + 1)
+
+  const smallest = COVER_WIDTHS[0]
+  const stale = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover?w=${smallest}`,
+    headers: { cookie, 'if-none-match': full.headers.etag as string },
+  })
+  assert.equal(stale.statusCode, 200, 'the stored file is not the rendition')
+
+  const fresh = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover?w=${smallest}`,
+    headers: { cookie, 'if-none-match': tags.get(smallest) as string },
+  })
+  assert.equal(fresh.statusCode, 304)
+
+  for (const width of ['200', '100', '449', '192.5', 'wide']) {
+    const refused = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/cover?w=${width}`,
+      headers: { cookie },
+    })
+    assert.equal(refused.statusCode, 400, `?w=${width}`)
+    assert.deepEqual(refused.json(), { error: 'invalid_request' })
+  }
 
   await app.close()
 })

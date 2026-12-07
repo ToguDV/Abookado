@@ -653,7 +653,7 @@ export function getFile(db: Db, id: number): BookFile | null {
 export function getCover(
   db: Db,
   id: number,
-): { path: string; mime: string; etag: string } | null {
+): { path: string; mime: string; tag: string } | null {
   const row = db
     .prepare(
       `select cover_path, cover_mime, custom_cover_path, custom_cover_mime, cover_version, hash
@@ -677,7 +677,9 @@ export function getCover(
   const mime = custom ? row.custom_cover_mime : row.cover_mime
   if (!path || !mime) return null
 
-  /* the version is in the tag as well as the URL: a conditional request must
-     never be answered `304` for a jacket that changed (ADR-0044) */
-  return { path, mime, etag: `"${row.hash}-cover-${row.cover_version}"` }
+  /* The version is in the tag as well as the URL: a conditional request must
+     never be answered `304` for a jacket that changed (ADR-0044). A rendition
+     of the jacket appends its width to the same tag, so it is covered by the
+     same rule (ADR-0053). */
+  return { path, mime, tag: `${row.hash}-cover-${row.cover_version}` }
 }

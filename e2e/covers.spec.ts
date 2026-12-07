@@ -10,8 +10,12 @@ import {
 } from '@playwright/test'
 import {
   measureCover,
+  onLadder,
+  pixelsOf,
   removeCovers,
+  requestedWidth,
   seedCovers,
+  servedCover,
   storedCover,
   violations,
   type Seeded,
@@ -23,7 +27,7 @@ import { smoke, webOrigin } from './env'
  *
  * The cap in `server/import/cover.ts` exists because a compositor without a
  * working GPU does not filter an extreme downscale: it samples it point-wise,
- * and a 2100 px jacket painted into a 110 px box loses its engraving and steps
+ * and a 2100 px jacket painted into a 117 px box loses its engraving and steps
  * its title into blocks. A test on the stored file's dimensions would only
  * prove that the server did arithmetic. This one paints every jacket and
  * compares the pixels with what an ideal resampler would have made of the same
@@ -48,7 +52,11 @@ import { smoke, webOrigin } from './env'
  */
 const CONTRACT_MAX_EDGE = 1200
 
-/** What one jacket may cost on the wire: it is painted at most ~112 CSS px wide. */
+/**
+ * What one jacket may cost on the wire. The stored file is the ceiling ADR-0052
+ * measured; the rendition the ladder serves is a small fraction of it, but the
+ * budget stays the promise for a client that asks for no width at all.
+ */
 const COVER_BYTE_BUDGET = 400 * 1024
 
 /** A viewport and the device pixel ratio a jacket is painted into. */
@@ -84,7 +92,7 @@ const LAYOUTS: readonly Layout[] = [DESKTOP, RETINA, PHONE]
 /**
  * The cases measured through the drawer as well as the shelf.
  *
- * The drawer draws the same bytes at 112×168 instead of the shelf's ~110×166:
+ * The drawer draws the same bytes at 128×192 instead of the shelf's ~117–141:
  * a second box and a second ratio, which is where a resampler that happens to
  * work at one size stops working. Only the shapes at the ends of the range are
  * repeated — the 4k portrait, the 13:1 banner, the 1:13 strip, the single
@@ -215,15 +223,26 @@ async function openLibrary(
  */
 async function jacketOnScreen(jacket: Locator) {
   await jacket.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+
+  /*
+   * `decode()`, not `naturalWidth`: with a `srcSet` the DOM reports the
+   * intrinsic size density-corrected, so a 1×1 jacket painted into a 122 px box
+   * answers `0` — the same number a jacket that never arrived answers, which is
+   * exactly the ambiguity this wait used to resolve (ADR-0053).
+   */
   await expect
     .poll(() =>
-      jacket.evaluate((element) => {
-        const image = element as HTMLImageElement
-        return image.complete && image.naturalWidth > 0
+      jacket.evaluate(async (element) => {
+        try {
+          await (element as HTMLImageElement).decode()
+          return true
+        } catch {
+          return false
+        }
       }),
     )
     .toBe(true)
-  await jacket.evaluate((element) => (element as HTMLImageElement).decode().catch(() => undefined))
+
   /* `decode()` resolves when the image owns a frame, not when the compositor
      has put that frame on the screen: two animation frames is the shortest
      wait that lets the paint the test is about to photograph land */
@@ -254,40 +273,67 @@ async function settle(locator: Locator) {
  * own pixels (verified against an X11 grab on the software path), while a page
  * screenshot would also carry the ring, the rounded corner and anything the
  * reading rail paints on top.
+ *
+ * Two byte streams are kept apart here, because the ladder made them different
+ * things (ADR-0053): the *stored* jacket, which ADR-0052 caps, and the
+ * *rendition* the browser asked for and painted. The cap is asserted on the
+ * file, the fidelity on the rendition — comparing a 448 px rendition with a
+ * Lanczos of the 1200 px file would measure the ladder, not the paint.
  */
 async function auditJacket(options: {
   jacket: Locator
   stored: Buffer
+  served: { url: string; bytes: Buffer }
   label: string
+  deviceScaleFactor: number
 }): Promise<string[]> {
-  const { jacket, stored, label } = options
+  const { jacket, stored, served, label, deviceScaleFactor } = options
   const problems: string[] = []
 
-  const natural = await jacket.evaluate((element) => {
-    const image = element as HTMLImageElement
-    return { width: image.naturalWidth, height: image.naturalHeight }
-  })
-
   /* the ADR's number, not the server's constant: see CONTRACT_MAX_EDGE */
-  const longest = Math.max(natural.width, natural.height)
+  const persisted = await pixelsOf(stored)
+  const longest = Math.max(persisted.width, persisted.height)
   if (longest > CONTRACT_MAX_EDGE) {
     problems.push(
-      `${label}: served ${natural.width}×${natural.height}, a longest edge of ${longest} px over the ${CONTRACT_MAX_EDGE} px promise`,
+      `${label}: stored ${persisted.width}×${persisted.height}, a longest edge of ${longest} px over the ${CONTRACT_MAX_EDGE} px promise`,
     )
   }
 
-  if (stored.length > COVER_BYTE_BUDGET) {
-    problems.push(
-      `${label}: ${Math.round(stored.length / 1024)} KiB served, over the ${COVER_BYTE_BUDGET / 1024} KiB budget`,
-    )
+  for (const [what, bytes] of [
+    ['stored', stored],
+    ['served', served.bytes],
+  ] as const) {
+    if (bytes.length > COVER_BYTE_BUDGET) {
+      problems.push(
+        `${label}: ${Math.round(bytes.length / 1024)} KiB ${what}, over the ${COVER_BYTE_BUDGET / 1024} KiB budget`,
+      )
+    }
   }
 
-  const shown = await jacket.screenshot()
   const box = await jacket.boundingBox()
   if (!box) throw new Error(`${label}: the jacket has no box`)
 
+  /*
+   * The client has to ask for the size it paints. Handed the stored file, a
+   * 1200 px jacket reduced into a 117 px box is the artifact ADR-0052 is about;
+   * the ladder exists so that reduction never happens. Two is the slack the
+   * rungs leave — the furthest of them is 1.4× the box it is painted into.
+   */
+  const needed = Math.ceil(box.width * deviceScaleFactor)
+  const asked = requestedWidth(served.url)
+  if (asked === null) {
+    problems.push(`${label}: asked for the jacket without a width (${served.url})`)
+  } else {
+    if (!onLadder(asked)) problems.push(`${label}: ?w=${asked} is not on the ladder`)
+    if (asked > needed * 2) {
+      problems.push(`${label}: asked for ${asked} px to paint ${needed} device px`)
+    }
+  }
+
+  const shown = await jacket.screenshot()
+
   try {
-    const quality = await measureCover({ shown, stored })
+    const quality = await measureCover({ shown, stored: served.bytes })
     problems.push(...violations(quality, label))
   } catch (error) {
     problems.push(`${label}: the painted pixels could not be measured (${firstLine(error)})`)
@@ -361,7 +407,9 @@ async function shelfProblems(browser: Browser, layout: Layout): Promise<string[]
           ...(await auditJacket({
             jacket,
             stored: await storedCover(context.request, entry.id),
+            served: await servedCover(context.request, jacket),
             label,
+            deviceScaleFactor: layout.deviceScaleFactor,
           })),
         )
       } catch (error) {
@@ -387,8 +435,9 @@ for (const layout of LAYOUTS) {
 }
 
 /**
- * The drawer, at the retina desktop: 112×168 CSS px, a narrower box than the
- * shelf draws, so a jacket that survives the shelf is not thereby proof here.
+ * The drawer, at the retina desktop: 128×192 CSS px, a narrower box than the
+ * widest shelf jacket, so a jacket that survives the shelf is not thereby proof
+ * here.
  * Six cases rather than all twenty-two — the ends of the shape range are where
  * a resampler fails, and each drawer costs an open and a close.
  */
@@ -420,7 +469,9 @@ test('the drawer paints a jacket as faithfully as the shelf', async ({ browser }
           ...(await auditJacket({
             jacket,
             stored: await storedCover(context.request, entry.id),
+            served: await servedCover(context.request, jacket),
             label,
+            deviceScaleFactor: layout.deviceScaleFactor,
           })),
         )
       } catch (error) {
