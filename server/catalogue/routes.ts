@@ -14,6 +14,7 @@ import {
 import { requireSession } from '../auth/guard.ts'
 import type { Config } from '../config.ts'
 import type { Db } from '../db.ts'
+import { fitCover } from '../import/cover.ts'
 import { detectFormat, extractMetadata } from '../import/index.ts'
 import { imageType } from '../import/image.ts'
 import { titleFromFilename } from '../import/text.ts'
@@ -198,11 +199,14 @@ export function registerBookRoutes(
       const title = metadata.title ?? titleFromFilename(part.filename)
       bookPath = bookRelativePath(digest, format)
 
+      /* the jacket is capped before it is stored, never at paint time (ADR-0052) */
+      const cover = metadata.cover ? await fitCover(metadata.cover) : null
+
       await moveIntoPlace(storage, tempPath, bookPath)
 
-      if (metadata.cover) {
-        coverPath = coverRelativePath(digest, metadata.cover.extension)
-        await writeBytes(storage, coverPath, metadata.cover.data)
+      if (cover) {
+        coverPath = coverRelativePath(digest, cover.extension)
+        await writeBytes(storage, coverPath, cover.data)
       }
 
       const book = insertBook(db, {
@@ -215,7 +219,7 @@ export function registerBookRoutes(
         originalName: originalNameOf(part.filename, format),
         language: metadata.language,
         coverPath,
-        coverMime: metadata.cover?.mime ?? null,
+        coverMime: cover?.mime ?? null,
         titleSource: metadata.title ? 'file' : 'filename',
         subjects: metadata.subjects,
         genres: metadata.genres,
@@ -312,11 +316,14 @@ export function registerBookRoutes(
       const image = imageType(data)
       if (!image) return reply.code(415).send({ error: 'unsupported_image' })
 
-      const digest = createHash('sha256').update(data).digest('hex')
-      const path = customCoverRelativePath(bookHash, digest, image.extension)
-      await writeBytes(storage, path, data)
+      /* the same cap the import applies: an owner's picture is a cover too */
+      const cover = await fitCover({ data, mime: image.mime, extension: image.extension })
 
-      const result = setOwnerCover(db, id, { path, mime: image.mime })
+      const digest = createHash('sha256').update(cover.data).digest('hex')
+      const path = customCoverRelativePath(bookHash, digest, cover.extension)
+      await writeBytes(storage, path, cover.data)
+
+      const result = setOwnerCover(db, id, { path, mime: cover.mime })
       if (!result) {
         await removeFiles(storage, [path])
         return reply.code(404).send({ error: 'not_found' })

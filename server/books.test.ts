@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import sharp from 'sharp'
 import type { BookDetail, UploadBookResponse } from '../shared/books.ts'
 import { buildApp } from './app.ts'
 import { createSession } from './auth/session-store.ts'
 import { upsertOwner } from './auth/service.ts'
 import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
-import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, TINY_GIF, TINY_PNG } from './test/fixtures.ts'
+import { COVER_MAX_EDGE } from './import/cover.ts'
+import { capStoredCovers } from './catalogue/backfill.ts'
+import { createStorage } from './catalogue/storage.ts'
+import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, coverImage, TINY_GIF, TINY_PNG } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
 const PASSWORD = 'correct-horse-battery'
@@ -266,6 +270,118 @@ test('the owner may put their own image on a book, and take it back off', async 
   })
   assert.equal(again.statusCode, 200)
   assert.equal((again.json() as { book: BookDetail }).book.coverVersion, 3)
+  await app.close()
+})
+
+test('a jacket is capped on the way in, so the shelf never scales it down', async () => {
+  const { app, db, dir, cookie } = setup()
+  /* an EPUB may carry a megapixel jacket; the library stores a paintable one */
+  const big = await coverImage(2100, 2756)
+  const epub = buildEpub({ title: 'Oversized', authors: ['A'], coverData: big })
+
+  const response = await upload(app, cookie, 'oversized.epub', epub)
+  assert.equal(response.statusCode, 201)
+
+  const book = (response.json() as UploadBookResponse).book
+  assert.equal(book.hasCover, true)
+
+  const row = bookRow(db, book.id)
+  assert.ok(row.cover_path)
+  assert.match(row.cover_path, /\.jpg$/, 'the re-encoded jacket is a JPEG on disk')
+
+  const stored = readFileSync(join(dir, row.cover_path))
+  assert.ok(stored.length < big.length)
+  const { width, height, format } = await sharp(stored).metadata()
+  assert.equal(format, 'jpeg')
+  assert.equal(Math.max(width ?? 0, height ?? 0), COVER_MAX_EDGE)
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.statusCode, 200)
+  assert.equal(served.headers['content-type'], 'image/jpeg')
+  assert.ok(served.rawPayload.equals(stored))
+  await app.close()
+})
+
+test("the owner's own picture is capped by the same rule", async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'own.epub', buildEpub({ title: 'Own', authors: ['A'], cover: false }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+
+  const big = await coverImage(2000, 3000)
+  const own = await coverRequest(app, cookie, id, big, 'cover.png', 'image/png')
+  assert.equal(own.statusCode, 200)
+  assert.equal((own.json() as { book: BookDetail }).book.coverCustom, true)
+
+  const row = coverRow(db, id)
+  assert.ok(row.custom_cover_path)
+  assert.match(row.custom_cover_path, /\.jpg$/)
+
+  const stored = readFileSync(join(dir, row.custom_cover_path))
+  assert.ok(stored.length < big.length)
+  const metadata = await sharp(stored).metadata()
+  assert.equal(Math.max(metadata.width ?? 0, metadata.height ?? 0), COVER_MAX_EDGE)
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.headers['content-type'], 'image/jpeg')
+  assert.ok(served.rawPayload.equals(stored))
+  await app.close()
+})
+
+test('a shelf imported before the cap is fixed in one pass', async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'legacy.epub', buildEpub({ title: 'Legacy', authors: ['A'] }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+  const before = coverRow(db, id)
+  assert.ok(before.cover_path)
+
+  /* the state a library imported before ADR-0052 is in: the publisher's file,
+     untouched, at the path the row already names */
+  const big = await coverImage(2100, 2756)
+  writeFileSync(join(dir, before.cover_path), big)
+
+  const dry = await capStoredCovers({ db, storage: createStorage(dir), dryRun: true })
+  assert.equal(dry.capped, 1)
+  assert.ok(readFileSync(join(dir, before.cover_path)).equals(big), 'a dry run writes nothing')
+  assert.equal(coverRow(db, id).cover_version, before.cover_version)
+
+  const report = await capStoredCovers({ db, storage: createStorage(dir) })
+  assert.equal(report.capped, 1)
+  assert.equal(report.untouched, 0)
+
+  const after = coverRow(db, id)
+  assert.ok(after.cover_path)
+  assert.match(after.cover_path, /\.jpg$/, 'a capped jacket is re-encoded')
+  assert.equal(after.cover_version, before.cover_version + 1, 'the version moves with the pixels')
+  assert.equal(existsSync(join(dir, before.cover_path)), false, 'the old file is gone')
+
+  const metadata = await sharp(readFileSync(join(dir, after.cover_path))).metadata()
+  assert.equal(Math.max(metadata.width ?? 0, metadata.height ?? 0), COVER_MAX_EDGE)
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.statusCode, 200)
+  assert.equal(served.headers['content-type'], 'image/jpeg')
+
+  /* running it again is the same library, and says so */
+  const again = await capStoredCovers({ db, storage: createStorage(dir) })
+  assert.equal(again.capped, 0)
+  assert.equal(again.untouched, 1)
+  assert.equal(coverRow(db, id).cover_version, after.cover_version)
   await app.close()
 })
 

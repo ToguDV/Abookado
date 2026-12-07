@@ -11,6 +11,7 @@
     "dev:server": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",
     "auth:create": "tsx server/scripts/create-user.ts",
+    "covers:cap": "tsx server/scripts/cap-covers.ts",
     "test": "tsx --test server/*.test.ts",
     "test:smoke": "playwright test",
     "smoke:seed": "tsx e2e/seed.ts",
@@ -19,13 +20,14 @@
     "preview": "vite preview",
     "check:tokens": "node scripts/check-tokens.mjs",
     "icons": "node scripts/make-icons.mjs",
-    "build:server": "esbuild server/index.ts server/scripts/create-user.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning",
+    "build:server": "esbuild server/index.ts server/scripts/create-user.ts server/scripts/cap-covers.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning",
     "desktop:assets": "vite build --config vite.desktop.config.ts",
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:bundle": "node scripts/electron-build.mjs",
     "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
-    "desktop:smoke": "tsx e2e/desktop.ts"
+    "desktop:smoke": "tsx e2e/desktop.ts",
+    "desktop:covers": "tsx e2e/desktop-covers.ts"
   },
   "dependencies": {
     "@fastify/compress": "^8.3.1",
@@ -37,6 +39,7 @@
     "lucide-react": "^1.78.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "sharp": "^0.35.6",
     "tsx": "^4.23.15"
   },
   "devDependencies": {
