@@ -26,7 +26,8 @@
     "desktop:bundle": "node scripts/electron-build.mjs",
     "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
-    "desktop:smoke": "tsx e2e/desktop.ts"
+    "desktop:smoke": "tsx e2e/desktop.ts",
+    "desktop:covers": "tsx e2e/desktop-covers.ts"
   },
   "dependencies": {
     "@fastify/compress": "^8.3.1",

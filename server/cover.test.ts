@@ -91,3 +91,48 @@ test('force re-encodes a cover the cap would have left alone', async () => {
   assert.equal(remade.mime, 'image/jpeg')
   assert.deepEqual(await size(remade.data), { width: 600, height: 900, format: 'jpeg' })
 })
+
+/**
+ * Every shape a jacket can be, through the one function both write paths call.
+ *
+ * The e2e suite (`e2e/covers.spec.ts`, `e2e/desktop-covers.ts`) proves the
+ * painted pixels; this is the cheap half of the same promise, and it is the
+ * half that holds for every client: whatever the file carried, what leaves the
+ * server is inside the cap, keeps its shape, and still decodes. A cover the
+ * importer refuses to read is the one thing that is allowed through untouched.
+ */
+const SHAPES: ReadonlyArray<readonly [string, number, number]> = [
+  ['the worst case seen in a real library', 2100, 2756],
+  ['the largest a 200 MB import can carry', 4000, 6000],
+  ['a square', 2500, 2500],
+  ['a 13:1 banner', 4000, 300],
+  ['a 1:13 strip', 200, 4000],
+  ['one pixel over the cap', 1201, 1801],
+  ['exactly the cap', 1200, 1800],
+  ['one pixel under it', 1199, 1799],
+  ['a normal jacket', 600, 900],
+  ['a square thumbnail', 400, 400],
+  ['a wide odd size', 1333, 777],
+  ['a tiny square', 12, 12],
+  ['a single pixel', 1, 1],
+]
+
+for (const [what, width, height] of SHAPES) {
+  test(`${what} (${width}×${height}) comes out inside the cap, in shape`, async () => {
+    const fitted = await fitCover({ data: await coverImage(width, height), mime: 'image/png', extension: 'png' })
+    const { width: gotWidth, height: gotHeight } = await size(fitted.data)
+
+    assert.ok(
+      Math.max(gotWidth, gotHeight) <= COVER_MAX_EDGE,
+      `stored ${gotWidth}×${gotHeight}, over the ${COVER_MAX_EDGE} px cap`,
+    )
+    assert.ok(
+      Math.abs(gotWidth / gotHeight - width / height) < 0.02,
+      `the jacket's shape changed: ${width}×${height} became ${gotWidth}×${gotHeight}`,
+    )
+    assert.ok(
+      Math.max(gotWidth, gotHeight) <= Math.max(width, height),
+      'a cover is never enlarged',
+    )
+  })
+}

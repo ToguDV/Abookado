@@ -269,6 +269,14 @@ jobs:
       - name: The window opens
         run: xvfb-run -a --server-args="-screen 0 1280x900x24" npm run desktop:smoke
 
+      # The shell is the one target whose compositor runs in software, so it is
+      # the only place where an extreme downscale is point-sampled into speckle:
+      # the same jacket that looks right in `test:smoke` on the GPU turns to
+      # blocks here. The step measures what this window actually painted, which
+      # is what proves the cover cap (ADR-0052).
+      - name: The jackets are painted whole
+        run: xvfb-run -a --server-args="-screen 0 1280x900x24" npm run desktop:covers
+
   # The only job that runs the deployment: the image, and a real HTTP client on
   # the other side. It exists because the smoke suite runs against Vite, which
   # serves `.mjs` correctly by accident of being a dev server — nginx's own MIME

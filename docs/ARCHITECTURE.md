@@ -466,6 +466,13 @@ this list by number.
    overlay is walked with the keyboard (trap, `Esc`, focus restore), and the dark theme really
    swaps the variables. Still one viewport and no golden images, so a token that changes both
    themes identically stays a human review (ADR-0030, ADR-0035).
+   `e2e/covers.spec.ts` is the one place the suite measures pixels rather than structure: twenty-four
+   fictional jackets (`e2e/cover-fixtures.ts`), from 1×1 to 4000×6000 and from a 13:1 banner to a
+   1:13 strip, painted on the shelf at desktop (dpr 1 and 2) and phone (dpr 3) sizes and in the
+   drawer; each is compared against an ideal resample of the bytes the server sent, and the served
+   image must stay inside the 1200 px cap (ADR-0052). `e2e/desktop-covers.ts` runs the same matrix
+   inside the Electron shell, where the compositor is software and an extreme downscale really does
+   get point-sampled.
    Server-side security is covered without a browser, by `auth` tests.
 
 3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now

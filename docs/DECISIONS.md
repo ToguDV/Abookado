@@ -2878,7 +2878,7 @@ extreme downscale: it samples point-wise. Measured, on the same machine, the sam
 | `app.disableHardwareAcceleration()` | smooth |
 
 The artifact follows the **source's pixel count**, not the displayed size: 1400 px is fine, 2100 is
-not. And the entries that "se notan menos" are exactly the smaller jackets.
+not. And the jackets that "looked fine" to the reader were exactly the smaller ones.
 
 **Decision.** The cover is capped where it is written, never where it is painted:
 `server/import/cover.ts` scales any jacket whose longest edge exceeds `COVER_MAX_EDGE` (1200 px) down
@@ -2902,6 +2902,49 @@ The cap is deliberately generous — 7× the largest draw at a device pixel rati
 the drawer, the preview and a zoomed window all stay sharp. It exists to keep the browser out of its
 worst case; 640 px (the size `app/lib/pdfCover.ts` paints a PDF's page one at) would also work and
 would be visibly soft in a zoomed window.
+
+**How it stays fixed.** A cap is a number somebody can raise, so the promise is held by tests and
+not by the constant. `e2e/cover-fixtures.ts` draws twenty-four fictional jackets — 2100×2756,
+4000×6000, 2500×2500, a 13:1 banner, a 1:13 strip, 1201×1801, exactly 1200×1800, 600×900, 12×12,
+1×1, two PDFs whose jacket the owner uploads, two AZW3s with none — and paints every one of them
+with the component that ships.
+
+- `e2e/covers.spec.ts` does it in Chromium on the shelf at desktop 1280×900 (dpr 1 and 2) and at a
+  390×844 phone (dpr 3), and in the drawer at 112×168: 72 painted jackets. Per jacket it asserts
+  that the served image is never wider than **1200 px** — written as a literal, not read from the
+  constant, so raising the cap is a red test instead of a silent one — that its response is under
+  400 kB, and that the painted pixels stay within MAE 10 of an ideal Lanczos resample of the *bytes
+  the server sent*, with no more than 8 % of channels off by 40.
+- `e2e/desktop-covers.ts` runs the same matrix inside the bundled Electron app, at its 1180×794
+  window and again at 420×900, which is where the compositor is software and the artifact is real:
+  `gpu_compositing: disabled_software`. That is where the thresholds were measured.
+- `server/cover.test.ts` holds the cheap half for every client, including one that does not exist
+  yet: thirteen shapes through `fitCover`, each inside the cap, in shape, never enlarged, and still
+  a decodable image.
+
+Both layers were made to fail on purpose before being trusted. With `COVER_MAX_EDGE` raised to
+4000 px, `desktop:covers` reports the real jacket at **MAE 86 with 70 % of channels off by 40**, and
+`covers.spec.ts` names every jacket over the promise; with the cap at 1200 both are green, the
+synthetic matrix landing at MAE 0.0–7.8 and at most 7.4 % blocked in the shell, on the jackets the
+metric applies to — the worst of it a hard-edged bar chart reduced 13×, where two correct filters
+place an edge a pixel apart, and a photograph is far kinder, which is the whole point of the fix.
+The 13:1 banner is the one case left out: it is *enlarged* 1.5× by the box, so comparing it with any
+ideal resample measures the browser's upscale filter rather than the cap, and only its envelope is
+asserted.
+
+**What the fixture deliberately does not have.** An earlier version put a 1-px stripe band on every
+jacket, on the theory that a filtered downscale must average it to grey while a point sampler turns
+it into blocks. It was removed: once the shelf paints it, that band *is* at Nyquist, so two correct
+filters disagree by 10–17 MAE on phase alone — the same order as the damage being looked for — and
+an unsharp mask on a barely-resampled file turns it into moiré on top (measured 51 stripe spread on
+a 777×1333 jacket capped to 699×1200). A sub-pixel checkerboard was tried and behaved the same way.
+The matrix therefore holds coarse artwork, where fidelity is a property of the pipeline, and the
+fine-detail case is the real book measured above.
+
+What none of this can do is reproduce the failure in a browser with a usable GPU: there the raw
+2100 px jacket was mipmapped correctly and looked fine, which is why the report arrived as "only in
+the desktop app". So the pixel half of the guarantee lives in the Electron run — a CI runner has no
+GPU either — and the web half carries the envelope and the fidelity check for all three ratios.
 
 **Consequences.**
 

@@ -183,7 +183,7 @@ Violating any of these is a review reject, not a style preference.
 | `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection; `cover.ts` caps a jacket at 1200 px on the way in (ADR-0052) |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
-| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts` |
+| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts`; `covers.spec.ts` + `cover-fixtures.ts` hold the jacket-quality matrix (ADR-0052), `desktop-covers.ts` runs it inside the shell |
 | `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
 | `e2e/desktop.ts` | the shell end to end: throwaway library, real API, the bundled app, one window |
 | `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, packed inside the app; the deployment's `dist/` must not gain it |
