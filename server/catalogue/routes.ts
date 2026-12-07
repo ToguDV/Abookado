@@ -7,7 +7,9 @@ import { pipeline } from 'node:stream/promises'
 import type { FastifyInstance } from 'fastify'
 import {
   GENRES,
+  isCoverWidth,
   type BookListQuery,
+  type CoverWidth,
   type UploadBookResponse,
   type UpdateBookRequest,
 } from '../../shared/books.ts'
@@ -36,6 +38,7 @@ import {
   type BookPatch,
 } from './repository.ts'
 import { sendBookFile } from './file-response.ts'
+import { coverEtag, coverRendition } from './rendition.ts'
 import {
   absolutePath,
   bookRelativePath,
@@ -110,11 +113,37 @@ function header(value: string | string[] | undefined): string | undefined {
 
 type FileQuery = { download?: string }
 
+type CoverQuery = { w?: string }
+
+/**
+ * The cover's own query: `v` is the cache-buster the client has always sent, and
+ * `w` one of the ladder's widths (ADR-0053). Unknown parameters are tolerated —
+ * a jacket is an `<img>`, and refusing one over a stray token turns a cover into
+ * a broken image for no gain. An unknown *width* is refused below.
+ */
+const coverQuery = {
+  type: 'object',
+  additionalProperties: true,
+  properties: { w: { type: 'string' } },
+} as const
+
 const fileQuery = {
   type: 'object',
   additionalProperties: false,
   properties: { download: { type: 'string', enum: ['1', 'true'] } },
 } as const
+
+/**
+ * `?w=` as one of the ladder's widths: `null` when the client asked for the
+ * stored file (every client before the ladder did), `'invalid'` when it asked
+ * for a size the server will not render.
+ */
+function widthOf(raw: string | undefined): CoverWidth | null | 'invalid' {
+  if (raw === undefined || raw === '') return null
+  const width = Number(raw)
+  if (!Number.isInteger(width) || !isCoverWidth(width)) return 'invalid'
+  return width
+}
 
 function errorCode(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -376,28 +405,50 @@ export function registerBookRoutes(
     },
   )
 
-  app.get<{ Params: IdParams }>(
+  /**
+   * The jacket in force, at the stored size or at one of the ladder's widths
+   * (ADR-0053). The rendition is a derivative: same book, same version, a
+   * different body — so it carries the width in its tag and a `304` is only ever
+   * answered for bytes the client already holds.
+   */
+  app.get<{ Params: IdParams; Querystring: CoverQuery }>(
     '/api/books/:id/cover',
-    { preHandler: guard, schema: { params: idParams } },
+    { preHandler: guard, schema: { params: idParams, querystring: coverQuery } },
     async (request, reply) => {
       const cover = getCover(db, request.params.id)
       if (!cover) return reply.code(404).send({ error: 'not_found' })
 
-      if (request.headers['if-none-match'] === cover.etag) {
-        return reply.code(304).header('etag', cover.etag).send()
+      /* a width outside the ladder is a client that does not agree with the
+         contract: answering the full file would hide it behind a slow page */
+      const width = widthOf(request.query.w)
+      if (width === 'invalid') return reply.code(400).send({ error: 'invalid_request' })
+
+      const etag = coverEtag(cover.tag, width ?? undefined)
+      if (request.headers['if-none-match'] === etag) {
+        return reply.code(304).header('etag', etag).send()
       }
 
+      const rendition = width === null ? null : await coverRendition(storage, cover, width)
+
       let data: Buffer
+      let mime: string
       try {
-        data = await readFile(absolutePath(storage, cover.path))
+        if (rendition) {
+          data = rendition.data
+          mime = rendition.mime
+        } else {
+          /* no width asked for, or a jacket sharp cannot read: the stored file */
+          data = await readFile(absolutePath(storage, cover.path))
+          mime = cover.mime
+        }
       } catch {
         return reply.code(404).send({ error: 'not_found' })
       }
 
       return reply
-        .header('etag', cover.etag)
+        .header('etag', etag)
         .header('cache-control', 'private, max-age=86400')
-        .type(cover.mime)
+        .type(mime)
         .send(data)
     },
   )

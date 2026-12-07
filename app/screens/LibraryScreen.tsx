@@ -20,7 +20,14 @@ import { Skeleton } from '../../src/components/Skeleton'
 import { ThemeToggle } from '../../src/components/ThemeToggle'
 import { useToast } from '../../src/components/ToastProvider'
 import { Wordmark } from '../../src/components/Wordmark'
-import { ApiError, coverUrl, deleteBook, libraryErrorMessage, uploadCover } from '../lib/api'
+import {
+  ApiError,
+  coverSrcSet,
+  coverUrl,
+  deleteBook,
+  libraryErrorMessage,
+  uploadCover,
+} from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { renderPdfCover } from '../lib/pdfCover'
 import { formatBytes, formatDate } from '../lib/format'
@@ -343,6 +350,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         books={visible.map((book) => ({
           ...shelfBook(book),
           coverSrc: book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined,
+          coverSrcSet: book.hasCover ? coverSrcSet(book.id, book.coverVersion ?? 0) : undefined,
         }))}
         onOpen={(book) => {
           const summary = visible.find((item) => String(item.id) === book.id)
@@ -435,6 +443,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             books={railBooks.map((book) => ({
               ...shelfBook(book),
               coverSrc: book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined,
+          coverSrcSet: book.hasCover ? coverSrcSet(book.id, book.coverVersion ?? 0) : undefined,
             }))}
             progress
             className="mb-9"

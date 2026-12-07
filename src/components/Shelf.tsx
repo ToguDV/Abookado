@@ -4,14 +4,27 @@ import type { LibraryBook } from '../lib/books'
 import { cn } from '../lib/cn'
 import { BookCover } from './BookCover'
 
-/** The stagger of the rail, in px so the row packer can turn it into a width. */
-const heights = [144, 160, 138, 154, 166, 142, 150, 158]
+/**
+ * The stagger of the rail, in px so the row packer can turn it into a width.
+ *
+ * 176–212 tall, so a 2/3 jacket is 117–141 CSS px wide (ADR-0053). The shelf
+ * used to pack them at 138–166, which is a 92–110 px jacket: on a screen with a
+ * device pixel ratio of one the title of a cover arrives as a suggestion of
+ * text. A jacket is the one picture this interface draws, and it is drawn to be
+ * read.
+ */
+const heights = [184, 204, 176, 196, 212, 181, 191, 202]
 
 /** Gap between two covers (`gap-3.5`), in px: the packer needs the number too. */
 const COVER_GAP = 14
 
-/** A book on a shelf: the sheet's identity plus the jacket the file carries, when it has one. */
-export type ShelfBook = LibraryBook & { coverSrc?: string }
+/**
+ * A book on a shelf: the sheet's identity plus the jacket the file carries, when
+ * it has one. `coverSrcSet` is the same jacket at the widths of its ladder
+ * (ADR-0053); the shelf supplies the `sizes` half, because it is the thing that
+ * decides how wide the jacket is painted.
+ */
+export type ShelfBook = LibraryBook & { coverSrc?: string; coverSrcSet?: string }
 
 type Placed = { book: ShelfBook; index: number }
 
@@ -113,6 +126,8 @@ export function Shelf({
       key={book.id}
       book={book}
       coverSrc={book.coverSrc}
+      coverSrcSet={book.coverSrcSet}
+      coverSizes={`${Math.round(widthOf(index) * 10) / 10}px`}
       style={{ height: heights[index % heights.length] }}
       className="shrink-0"
       progress={progress}

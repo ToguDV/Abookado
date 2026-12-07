@@ -178,12 +178,12 @@ Violating any of these is a review reject, not a style preference.
 | `app/lib/offlineStore.ts` | IndexedDB bytes and the per-book annotation copy, `localStorage` snapshots, the queues, `openBookFile`, worker registration |
 | `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI; it also serves the built client (ADR-0049) |
 | `server/site.ts` | the built client: the one cache table, `/components` redirect, MIME for `.mjs`; a deployment fact, not a component |
-| `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes |
+| `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes, the cover ladder (`rendition.ts`, ADR-0053) |
 | `server/reader/` | progress and annotation repository + HTTP routes |
 | `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
-| `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection; `cover.ts` caps a jacket at 1200 px on the way in (ADR-0052) |
+| `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection; `cover.ts` caps a jacket at 1200 px on the way in (ADR-0052) and renders it at a ladder's width on the way out (ADR-0053) |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
-| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts`; `covers.spec.ts` + `cover-fixtures.ts` hold the jacket-quality matrix (ADR-0052), `desktop-covers.ts` runs it inside the shell |
+| `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts`; `covers.spec.ts` + `cover-fixtures.ts` hold the jacket-quality matrix (ADR-0052, ADR-0053), `desktop-covers.ts` runs it inside the shell |
 | `playwright.config.ts` | the suite's two real servers, one Chromium project, trace on failure (ADR-0030) |
 | `e2e/desktop.ts` | the shell end to end: throwaway library, real API, the bundled app, one window |
 | `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, packed inside the app; the deployment's `dist/` must not gain it |
@@ -287,12 +287,18 @@ A component is not done until all five steps are in:
   paints it in the background, silent on failure; `EditBookDialog`'s **Use page 1** is the same
   path on demand. A page whose sampled luminance is flat is refused, so a blank page never hides
   the generated jacket.
-- **A cover is stored at the size it is drawn at.** The shelf paints a jacket ~110 CSS px wide, so
-  both write paths — the import's extracted cover and the owner's image — go through
-  `server/import/cover.ts`: past 1200 px on the longest edge it is scaled down, flattened onto paper
-  and re-encoded JPEG; inside the cap the bytes are kept untouched. Without it a 2100×2756 jacket
-  (~19× the draw) is point-sampled by a Chromium without a usable GPU — the whole texture dissolves
-  into speckle and the title steps into blocks. Measured, not theorised: ADR-0052.
+- **A cover is stored at the size it is drawn at.** Both write paths — the import's extracted cover
+  and the owner's image — go through `server/import/cover.ts`: past 1200 px on the longest edge it
+  is scaled down, flattened onto paper and re-encoded JPEG; inside the cap the bytes are kept
+  untouched. Without it a 2100×2756 jacket is point-sampled by a Chromium without a usable GPU — the
+  whole texture dissolves into speckle and the title steps into blocks (ADR-0052).
+- **A cover is *served* at the size it is drawn at, and drawn to be read.** The shelf packs jackets
+  176–212 px tall, so a 2/3 jacket is 117–141 CSS px wide (the drawer draws 128, the edit form 80);
+  `GET /api/books/:id/cover?w=` renders it at one of `COVER_WIDTHS` (`shared/books.ts`, 128/192/320/
+  448), memoised in `server/catalogue/rendition.ts`, with an `ETag` per width, and the client builds
+  `srcSet` from that ladder plus `sizes` from the box. Without `w` the stored file is served
+  untouched. A box that draws a jacket must tell `BookCover` how wide it is: `srcSet` against the
+  viewport is the 1200 px file again. ADR-0053.
 - **A cover page is a valid page.** Real EPUBs open on an image with zero text; never use
   "has text" as the success signal.
 - **A PDF opens by byte ranges; an EPUB is a full download.** `app/lib/reader/range.ts` is a

@@ -177,7 +177,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one (ADR-0044) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
-| `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache |
+| `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
 | `GET /api/books/:id/progress` | the saved position or `null` |
 | `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
@@ -196,6 +196,9 @@ data/covers/<sha256>-<image>.<ext>         the owner's own image, beside it (ADR
 data/tmp/                                 upload staging, same filesystem as books/
 ```
 
+A rendition (`?w=`, ADR-0053) adds no file: it is the stored cover through Lanczos at the width a
+box paints, memoised in memory and never written, so the data directory is exactly the library.
+
 | Format | Metadata source | Cover |
 | --- | --- | --- |
 | EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |
@@ -212,12 +215,16 @@ Rules that are not optional:
 - **Delete is hard** and prunes unreferenced `person` / `tag` rows.
 - **Limits are configuration**: `MAX_UPLOAD_MB` (200), enforced while streaming; a cover has its
   own, `MAX_COVER_MB` (8), applied per request (ADR-0044).
-- **A cover is stored at the size it is drawn at.** Both write paths (the import's extracted
-  jacket and the owner's image) pass through `server/import/cover.ts`: an image whose longest edge
-  exceeds 1200 px is scaled down, flattened onto paper and re-encoded JPEG q88/4:4:4 with an unsharp
-  mask; anything inside the cap is kept byte for byte. The shelf draws a jacket ~110 px wide, and a
-  2100×2756 PNG handed to a browser without a usable GPU is point-sampled into speckle rather than
-  filtered (ADR-0052).
+- **A cover is stored at the size it is drawn at, and served at the width it is painted.** Both
+  write paths (the import's extracted jacket and the owner's image) pass through
+  `server/import/cover.ts`: an image whose longest edge exceeds 1200 px is scaled down, flattened
+  onto paper and re-encoded JPEG q88/4:4:4 with an unsharp mask; anything inside the cap is kept byte
+  for byte, and a 2100×2756 PNG handed to a browser without a usable GPU would be point-sampled into
+  speckle rather than filtered (ADR-0052). Reading is the other half: the shelf packs jackets
+  176–212 px tall — 117–141 CSS px wide — the drawer draws 128 and the edit form 80, so the cover
+  route renders the stored file at one of `COVER_WIDTHS` (128/192/320/448), the client turns that
+  ladder into `srcSet` and its box into `sizes`, and no compositor is ever asked to reduce a jacket
+  more than 1.4× (ADR-0053).
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
   (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).
@@ -238,8 +245,9 @@ Rules that are not optional:
   `lastReadAt` (ADR-0026, ADR-0039).
 - **Covers** — `CoverArt` from a derived tone/motif, with the jacket in force on top
   (`BookCover`'s `coverSrc`): the owner's own image, else the one the file carried, else the
-  generated art, never an empty box. An image is applied from the edit dialog the moment it is
-  chosen, and the URL carries the jacket's version so a replaced cover is not a cache hit
+  generated art, never an empty box. The jacket is asked for at the width it is drawn
+  (`coverSrcSet` + `coverSizes`, ADR-0053). An image is applied from the edit dialog the moment it
+  is chosen, and the URL carries the jacket's version so a replaced cover is not a cache hit
   (ADR-0019, ADR-0026, ADR-0044). A **PDF has no cover object**, so page one is painted by the
   vendored pdf.js over the range source (`app/lib/pdfCover.ts`) and uploaded through the same
   route: at import in the background, and on demand from the edit dialog's `Use page 1`
@@ -469,10 +477,12 @@ this list by number.
    `e2e/covers.spec.ts` is the one place the suite measures pixels rather than structure: twenty-four
    fictional jackets (`e2e/cover-fixtures.ts`), from 1×1 to 4000×6000 and from a 13:1 banner to a
    1:13 strip, painted on the shelf at desktop (dpr 1 and 2) and phone (dpr 3) sizes and in the
-   drawer; each is compared against an ideal resample of the bytes the server sent, and the served
-   image must stay inside the 1200 px cap (ADR-0052). `e2e/desktop-covers.ts` runs the same matrix
-   inside the Electron shell, where the compositor is software and an extreme downscale really does
-   get point-sampled.
+   drawer; the stored file must stay inside the 1200 px cap, the painted pixels are compared against
+   an ideal resample of the rendition the browser chose — read off `currentSrc`, because `srcSet`
+   makes `naturalWidth` density-corrected — and that rung must be on the ladder and no more than 2×
+   the device pixels the box paints (ADR-0052, ADR-0053). `e2e/desktop-covers.ts` runs the same
+   matrix inside the Electron shell, where the compositor is software and an extreme downscale
+   really does get point-sampled.
    Server-side security is covered without a browser, by `auth` tests.
 
 3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded now

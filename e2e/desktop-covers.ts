@@ -35,7 +35,9 @@ import {
   COVER_CASES,
   envelopeViolation,
   measureCover,
+  pixelsOf,
   seedCovers,
+  servedCover,
   storedCover,
   titleOf,
   violations,
@@ -189,16 +191,26 @@ function coverButton(win: Page, item: CoverCase) {
  * Waits until the browser has the decoded pixels, not merely the element: the
  * jacket is `loading="lazy"`, so it does not exist as an image until the shelf
  * has scrolled it near the viewport.
+ *
+ * `decode()` and not `naturalWidth`: under a `srcSet` the DOM reports the
+ * intrinsic size density-corrected, so the 1×1 jacket painted into a 117 px box
+ * answers `0` — the number a jacket that never arrived also answers (ADR-0053).
  */
 async function waitForDecoded(win: Page, item: CoverCase): Promise<void> {
   const label = `Open ${titleOf(item)}`
   await win.waitForFunction(
-    (text) => {
+    async (text) => {
       const button = [...document.querySelectorAll('button')].find(
         (node) => node.getAttribute('aria-label') === text,
       )
       const image = button?.querySelector('img')
-      return Boolean(image && image.complete && image.naturalWidth > 0)
+      if (!image) return false
+      try {
+        await (image as HTMLImageElement).decode()
+        return true
+      } catch {
+        return false
+      }
     },
     label,
     { timeout: IMAGE_TIMEOUT },
@@ -271,29 +283,27 @@ async function measureShelf(options: {
       await waitForDecoded(win, item)
 
       const image = cover.locator('img')
-      const painted = await image.evaluate((node) => {
-        const element = node as HTMLImageElement
-        const box = element.getBoundingClientRect()
-        return {
-          naturalWidth: element.naturalWidth,
-          naturalHeight: element.naturalHeight,
-          width: box.width,
-          height: box.height,
-        }
-      })
 
       const problemsBefore = problems.length
-      const capped = envelopeViolation(painted.naturalWidth, painted.naturalHeight)
-      if (capped) problems.push(`${where}: ${capped}`)
 
+      /* ADR-0052's promise, on the file: what is on disk is inside the cap.
+         `naturalWidth` cannot check it any more — a `srcSet` makes the DOM
+         report the CSS box, not the bytes (ADR-0053). */
       const stored = seeded.get(titleOf(item))
       if (!stored) throw new Error('it was never seeded')
       const bytes = jackets.get(stored.id) ?? (await storedCover(api, stored.id))
       jackets.set(stored.id, bytes)
 
+      const persisted = await pixelsOf(bytes)
+      const capped = envelopeViolation(persisted.width, persisted.height)
+      if (capped) problems.push(`${where}: ${capped}`)
+
+      /* and the pixels against the rendition the window actually painted, which
+         is the rung of the ladder the shell's device pixel ratio picked */
+      const served = await servedCover(api, image)
       const quality = await measureCover({
         shown: await settledScreenshot(win, image),
-        stored: bytes,
+        stored: served.bytes,
       })
 
       const found = violations(quality, where)

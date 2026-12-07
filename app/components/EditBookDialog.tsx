@@ -9,6 +9,7 @@ import { Dialog } from '../../src/components/Dialog'
 import { TextField } from '../../src/components/TextField'
 import {
   ApiError,
+  coverSrcSet,
   coverUrl,
   libraryErrorMessage,
   removeCover,
@@ -258,11 +259,19 @@ export function EditBookDialog({
             </legend>
             <div className="flex items-start gap-3.5">
               <div className="w-20 shrink-0">
+                {/* a picture just picked is one object URL of one size: the
+                    ladder belongs to the jacket the server holds (ADR-0053) */}
                 <BookCover
                   book={shelfBook(book)}
                   coverSrc={
                     preview ?? (cover.hasCover ? coverUrl(book.id, cover.version) : undefined)
                   }
+                  coverSrcSet={
+                    preview === null && cover.hasCover
+                      ? coverSrcSet(book.id, cover.version)
+                      : undefined
+                  }
+                  coverSizes="80px"
                 />
               </div>
               <div className="min-w-0 space-y-1.5">

@@ -4,9 +4,15 @@
  * promise that a cover already small enough is not touched at all.
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import sharp from 'sharp'
-import { COVER_MAX_EDGE, fitCover } from './import/cover.ts'
+import { COVER_WIDTHS, isCoverWidth } from '../shared/books.ts'
+import { coverRendition } from './catalogue/rendition.ts'
+import { absolutePath, createStorage, writeBytes } from './catalogue/storage.ts'
+import { COVER_MAX_EDGE, fitCover, renderCover } from './import/cover.ts'
 import { coverImage, TINY_PNG } from './test/fixtures.ts'
 
 function size(data: Buffer) {
@@ -136,3 +142,119 @@ for (const [what, width, height] of SHAPES) {
     )
   })
 }
+
+/**
+ * The rendition a box actually paints (ADR-0053).
+ *
+ * `fitCover` above keeps a stored jacket inside the range a compositor can
+ * reduce; `renderCover` is what stops the reduction from happening at all. What
+ * matters here is the same three things — the size, the shape, and the promise
+ * not to touch what it cannot improve — because the route answers with the
+ * stored file whenever this function says no.
+ */
+test('a rendition is exactly the width the ladder asked for', async () => {
+  const jacket = await coverImage(2100, 2756)
+  const rendered = await renderCover(jacket, 192)
+  assert.ok(rendered)
+
+  const { width, height, format } = await size(rendered)
+  assert.equal(width, 192)
+  assert.equal(format, 'jpeg')
+  assert.ok(Math.abs(width / height - 2100 / 2756) < 0.01, 'the jacket keeps its shape')
+})
+
+test('every rung of the ladder renders, smallest to largest', async () => {
+  const jacket = await coverImage(1400, 2100)
+
+  let previous = 0
+  for (const rung of COVER_WIDTHS) {
+    const rendered = await renderCover(jacket, rung)
+    assert.ok(rendered)
+    const { width } = await size(rendered)
+    assert.equal(width, rung)
+    assert.ok(width > previous, `${rung} px comes after ${previous} px`)
+    previous = width
+  }
+})
+
+test('a jacket narrower than the rung is not enlarged', async () => {
+  const small = await coverImage(120, 180)
+
+  /* the very same buffer: interpolating detail the file does not have is not a
+     rendition, it is a guess with a size on it */
+  assert.equal(await renderCover(small, COVER_WIDTHS[0]), small)
+})
+
+test('a jacket that does not decode has no rendition', async () => {
+  const broken = Buffer.concat([TINY_PNG.subarray(0, 8), Buffer.alloc(64, 0x41)])
+  assert.equal(await renderCover(broken, COVER_WIDTHS[0]), null)
+})
+
+test('the ladder is the contract: nothing else is a width', () => {
+  for (const width of COVER_WIDTHS) assert.equal(isCoverWidth(width), true)
+  for (const width of [0, 100, 200, 449, 1200, -192, 1.5]) {
+    assert.equal(isCoverWidth(width), false, `${width} is not on the ladder`)
+  }
+})
+
+test('a rendition is smaller than the jacket it came from', async () => {
+  /* a photograph, not flat colour: a flat 900 px jacket compresses to less than
+     its 320 px rendition and would make this a test of PNG, not of the cap */
+  const jacket = await sharp(
+    Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1800">
+         <rect width="1200" height="1800" fill="#b22b33"/>
+         ${Array.from({ length: 60 }, (_, index) => `<circle cx="${20 + index * 19}" cy="${30 + (index % 9) * 190}" r="14" fill="#fafafa"/>`).join('')}
+       </svg>`,
+    ),
+  )
+    .png()
+    .toBuffer()
+
+  const rendered = await renderCover(jacket, COVER_WIDTHS[1])
+  assert.ok(rendered)
+  assert.ok(rendered.length < jacket.length, `${rendered.length} B of ${jacket.length} B`)
+})
+
+/**
+ * The memo, which is the one part of a rendition that does not exist on disk
+ * (ADR-0053). A shelf page asks for the same jacket at the same width more than
+ * once — the rail and the grid name the same book — and a `sharp` call per
+ * request on a 1-core VPS is the cost this is here to remove.
+ */
+test('a rendition is memoised by jacket and width, not re-read from disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-rendition-'))
+  try {
+    const storage = createStorage(dir)
+    const path = 'covers/memo.jpg'
+    const jacket = await sharp(
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1350">
+           <rect width="900" height="1350" fill="#2f4858"/>
+           <circle cx="450" cy="600" r="300" fill="#f2e9d8"/>
+         </svg>`,
+      ),
+    )
+      .png()
+      .toBuffer()
+    await writeBytes(storage, path, jacket)
+
+    /* no extension in the tag: it is the book hash and the cover version */
+    const cover = { path, mime: 'image/png', tag: 'memois-test-cover-1' }
+    const first = await coverRendition(storage, cover, COVER_WIDTHS[1])
+    assert.ok(first)
+    assert.equal(first.mime, 'image/jpeg')
+    assert.deepEqual(await size(first.data), { width: COVER_WIDTHS[1], height: 288, format: 'jpeg' })
+
+    /* the file leaves the disk: a memo that answers anyway is the only way to
+       tell a cached rendition from a second read and a second `sharp` pass */
+    rmSync(absolutePath(storage, path))
+    const second = await coverRendition(storage, cover, COVER_WIDTHS[1])
+    assert.deepEqual(second, first)
+
+    /* a different width is a different rendition, not a cache hit */
+    assert.equal(await coverRendition(storage, cover, COVER_WIDTHS[0]), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
