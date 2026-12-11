@@ -334,7 +334,8 @@ Do not, unless explicitly asked:
 green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` or the reader
 changed, `npm run desktop:check` green when `electron/` or `shared/desktop.ts` changed (and
 `npm run desktop:assets` still builds when `desktop/` or a component it uses changed; packaging is
-not part of this — CI builds the two bundles, never the deb), the component appears as a specimen
+`release.yml`'s job on a `v*.*.*` tag, from the merged commit; PR CI builds the two bundles and
+smokes the window, never the deb), the component appears as a specimen
 with its states, light and dark both correct, keyboard reachable, the README table updated, and no
 new arbitrary values.
 

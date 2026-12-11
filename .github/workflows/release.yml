@@ -1,0 +1,99 @@
+name: Release
+
+# Cutting a release is pushing a tag: bump `version` in package.json by PR,
+# merge to main, then `git tag vX.Y.Z && git push origin vX.Y.Z`. This workflow
+# refuses a tag that disagrees with package.json (electron-builder names the
+# artifacts from package.json, so a mismatch would publish 0.1.0 packages under
+# a v0.2.0 tag — the version in the file name is the only version a download
+# carries), packages the deb and AppImage with the same `desktop:build` a local
+# release uses, checksums them, and creates the GitHub Release. Re-running a
+# finished release replaces its assets instead of failing on a duplicate.
+#
+# PR CI never packages: ci.yml's desktop job builds the two bundles and smokes
+# the window. Packaging happens only here, on the tag, from the merged commit
+# that CI already proved. There is deliberately no workflow_dispatch: a re-run
+# from the Actions tab replays this same tag, guard and all.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+# The one workflow that writes: creating a release and uploading its assets is
+# contents, and the default read-only token cannot. Scoped to this file, so
+# ci.yml keeps `contents: read` and no other job gains the right.
+permissions:
+  contents: write
+
+# A release is never cancelled mid-upload; a second push of the same tag queues
+# behind the first instead of racing it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: deb + AppImage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The tag is the release's name and package.json is the artifact's. They
+      # are written in different places by different commands, so nothing keeps
+      # them equal but this check.
+      - name: The tag is the package version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag v$tag does not match package.json $version — bump the version by PR onto main, or fix the tag"
+            exit 1
+          fi
+          echo "tag v$tag == package.json $version"
+
+      - name: Install
+        run: npm ci
+
+      # The shell's types and its rule tests, before anything is packaged: a
+      # tag must never be the first place a broken shell is discovered. The
+      # window smoke is not repeated — ci.yml already opened this exact commit.
+      - name: Shell types and tests
+        run: npm run desktop:check
+
+      # Shell screen + bundle + electron-builder: identical to cutting the
+      # release by hand (ADR-0054), deb and AppImage into dist-packages/.
+      - name: Package deb and AppImage
+        run: npm run desktop:build
+
+      - name: Checksums
+        run: |
+          cd dist-packages
+          sha256sum *.deb *.AppImage > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      # gh ships with the runner, so publishing needs no third-party release
+      # action — the token comes from `permissions` above. An existing release
+      # (a re-run) gets fresh assets with --clobber; a new one is created from
+      # the pushed tag with generated notes.
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(dist-packages/*.deb dist-packages/*.AppImage dist-packages/SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag \
+              --title "Library ${GITHUB_REF_NAME#v}" \
+              --generate-notes \
+              "${assets[@]}"
+          fi
