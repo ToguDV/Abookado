@@ -16,10 +16,21 @@ const debounce = (f, wait, immediate) => {
 
 const lerp = (min, max, x) => x * (max - min) + min
 const easeOutQuad = x => 1 - (1 - x) * (1 - x)
-const animate = (a, b, duration, ease, render) => new Promise(resolve => {
+// Abookado patch (ADR-0063): a slow lift has no finger speed to continue,
+// so its settle accelerates gently from rest instead of kicking off at
+// easeOutQuad's doubled opening speed
+const easeInOutQuad = x => x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2
+// Abookado patch (ADR-0063): `isCancelled` lets a new touch or scroll
+// command supersede a slide still settling — the promise resolves leaving
+// the scroll where the finger took it, instead of the animation fighting
+// the drag for its remaining frames. A reduced-motion reader (or a hidden
+// page) gets the destination at once, as before.
+const animate = (a, b, duration, ease, render, isCancelled = () => false) => new Promise(resolve => {
     let start
+    const reduced = globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches
     const step = now => {
-        if (document.hidden) {
+        if (isCancelled()) return resolve()
+        if (document.hidden || reduced) {
             render(lerp(a, b, 1))
             return resolve()
         }
@@ -29,7 +40,8 @@ const animate = (a, b, duration, ease, render) => new Promise(resolve => {
         if (fraction < 1) requestAnimationFrame(step)
         else resolve()
     }
-    if (document.hidden) {
+    if (isCancelled()) return resolve()
+    if (document.hidden || reduced) {
         render(lerp(a, b, 1))
         return resolve()
     }
@@ -448,6 +460,9 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    // Abookado patch (ADR-0063): generation of the running settle slide;
+    // bumping it cancels the slide (see `animate` above)
+    #scrollAnimation = 0
     #pageSwipe = 'steady' // Abookado patch (ADR-0059): see VENDORED.md #5
     #lastVisibleRange
     constructor() {
@@ -815,13 +830,76 @@ export class Paginator extends HTMLElement {
             Math.max(min, Math.min(max, (start + end) / 2
                 + (isNaN(d) ? 0 : d))) / size)
 
-        this.#scrollToPage(page, 'snap').then(() => {
+        // Abookado patch (ADR-0063): a snap onto the blank sentinel page
+        // past either edge of the section continues into the adjacent
+        // section instead (see `#snapAcrossSection`); without the
+        // `animated` attribute the upstream slide-then-cut below stands.
+        // `excess` is how far the finger already travelled into that
+        // blank page (0 when the flick alone committed to the turn).
+        const edgeDir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
+        if (edgeDir && !this.scrolled && this.hasAttribute('animated')
+            && pages >= 3 && this.#adjacentIndex(edgeDir) != null) {
+            const excess = edgeDir > 0
+                ? Math.max(0, Math.min(size, start - (pages - 2) * size))
+                : Math.max(0, Math.min(size, size - start))
+            return this.#snapAcrossSection(edgeDir, excess, velocity)
+        }
+
+        this.#scrollToPage(page, 'snap', false, this.#snapAnimation(page, velocity)).then(() => {
             const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
             if (dir) return this.#goTo({
                 index: this.#adjacentIndex(dir),
                 anchor: dir < 0 ? () => 1 : () => 0,
             })
         })
+    }
+    // Abookado patch (ADR-0063): how a lift's remaining travel settles. A
+    // flick is already moving, so the slide eases out from the finger's own
+    // speed (easeOutQuad opens at twice its average speed, hence twice the
+    // distance over the speed) — the duration that keeps the handover
+    // seamless. 0.8 px/ms is the flick line: below it a lift is a drag let
+    // go — steady's touchend synthesizes 0.6 px/ms for a deliberate travel
+    // (ADR-0062), a commit signal, not a speed to continue. A slow lift has
+    // no speed to continue, so it accelerates
+    // gently from rest and the duration scales with what is left of the
+    // page: a snap-back of a few pixels settles at once instead of crawling
+    // for a full page-turn's time. Clamped to a 90–320 ms window either way.
+    #slideAnimation(distance, velocity) {
+        const speed = isNaN(velocity) ? 0 : Math.abs(velocity)
+        if (speed >= 0.8) return {
+            duration: Math.max(90, Math.min(320, 2 * distance / speed)),
+            ease: easeOutQuad,
+        }
+        const ratio = this.size > 0 ? Math.min(1, distance / this.size) : 0
+        return { duration: Math.round(90 + 210 * ratio), ease: easeInOutQuad }
+    }
+    #snapAnimation(page, velocity) {
+        const distance = Math.abs(
+            this.size * (this.#rtl ? -page : page) - this.#container[this.scrollProp])
+        return this.#slideAnimation(distance, velocity)
+    }
+    // Abookado patch (ADR-0063): a snap that commits to the blank sentinel
+    // page past a section's edge must not slide fully onto a blank screen
+    // and then cut to the next section. The sentinel blank is the same
+    // blank on both sides of the boundary, so load the adjacent section,
+    // place its sentinel at exactly the partial travel the finger already
+    // made into the old one, and slide the remainder into its first (or
+    // last) text page — one continuous turn across the boundary.
+    async #snapAcrossSection(dir, excess, velocity) {
+        const index = this.#adjacentIndex(dir)
+        if (index == null) return
+        await this.#goTo({
+            index,
+            anchor: dir < 0 ? () => 1 : () => 0,
+        })
+        if (this.#index !== index || !this.#view) return
+        const { pages, size, scrollProp } = this
+        if (pages < 3 || !(size > 0)) return
+        const fromPage = dir > 0 ? excess / size : (pages - 1) - excess / size
+        this.#scrollAnimation += 1
+        this.#container[scrollProp] = size * (this.#rtl ? -1 : 1) * fromPage
+        await this.#scrollToPage(dir > 0 ? 1 : pages - 2, 'page', true,
+            this.#slideAnimation(size - excess, velocity))
     }
     // Abookado patch (ADR-0060): this touch is selection work once the
     // selection has moved since touchstart (or a selectionchange armed
@@ -843,6 +921,10 @@ export class Paginator extends HTMLElement {
         }
     }
     #onTouchStart(e) {
+        // Abookado patch (ADR-0063): a new touch supersedes a slide still
+        // settling from the last lift — the page must follow this finger,
+        // not finish the previous turn under it
+        this.#scrollAnimation += 1
         const touch = e.changedTouches[0]
         const sel = this.#view?.document?.getSelection()
         const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null
@@ -991,9 +1073,12 @@ export class Paginator extends HTMLElement {
         const offset = this.#getRectMapper()(rect).left
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
-    async #scrollTo(offset, reason, smooth) {
+    async #scrollTo(offset, reason, smooth, animation) {
         const element = this.#container
         const { scrollProp, size } = this
+        // Abookado patch (ADR-0063): every scroll command supersedes a
+        // slide still settling toward a previous destination
+        const token = ++this.#scrollAnimation
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
@@ -1001,22 +1086,34 @@ export class Paginator extends HTMLElement {
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
-        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 300, easeOutQuad,
-            x => element[scrollProp] = x,
-        ).then(() => {
-            this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
-        })
+        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) {
+            // Abookado patch (ADR-0063): the default slide scales with the
+            // travel left (90 ms for a settle of a few pixels, 300 ms for a
+            // full page) instead of taking the same time for both; a snap
+            // passes its own velocity-aware timing (see `#slideAnimation`)
+            const from = element[scrollProp]
+            const distance = Math.abs(offset - from)
+            const ratio = size > 0 ? Math.min(1, distance / size) : 1
+            const duration = animation?.duration ?? Math.round(90 + 210 * ratio)
+            const ease = animation?.ease ?? easeOutQuad
+            return animate(
+                from, offset, duration, ease,
+                x => element[scrollProp] = x,
+                () => token !== this.#scrollAnimation,
+            ).then(() => {
+                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#afterScroll(reason)
+            })
+        }
         else {
             element[scrollProp] = offset
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
         }
     }
-    async #scrollToPage(page, reason, smooth) {
+    async #scrollToPage(page, reason, smooth, animation) {
         const offset = this.size * (this.#rtl ? -page : page)
-        return this.#scrollTo(offset, reason, smooth)
+        return this.#scrollTo(offset, reason, smooth, animation)
     }
     async scrollToAnchor(anchor, select) {
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')

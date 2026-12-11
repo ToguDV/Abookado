@@ -993,6 +993,206 @@ test('the sensitive page-swipe setting restores immediate page scrolling', async
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
 
+/**
+ * A swipe's lift must settle with the page sliding, not teleporting: the
+ * finger drags the page part of the way, and the rest of the travel to the
+ * page boundary is animated (ADR-0063). Measured on the frame's position:
+ * after the lift the frame's x must pass through intermediate values on
+ * its way from where the finger left it to the settled page, in
+ * single steps well below the whole remaining distance. A snap that jumps
+ * straight to the boundary (the paginator's `animated` attribute unset)
+ * passes through none of them. The second phase is the same slide in
+ * reverse: a slow drag that does not commit snaps back onto its own page
+ * by the same animated travel. The third is the section edge: the same
+ * flick from a chapter's last page must complete into the next chapter's
+ * first page (ADR-0063).
+ */
+test('a swipe settles onto the page with an animated slide, not a jump', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+  const settled = await turnToMidChapter2(page)
+  expect(settled).toMatch(/^\d+%$/)
+
+  /* let so the cross-section phase below can follow the frame across the
+     section swap, which replaces the section's frame underfoot */
+  let frame = await visibleBookFrameStable(page)
+  const frameX = async () => (await (await frame.frameElement()).boundingBox())?.x ?? Number.NaN
+
+  const drag = async (points: [number, number][], pauses: number[]) => {
+    await frame.evaluate(
+      async ({ points: pts, pauses: delays }) => {
+        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+        const touchAt = (x: number, y: number) =>
+          new Touch({
+            identifier: 1,
+            target: document.body,
+            clientX: x,
+            clientY: y,
+            screenX: x,
+            screenY: y,
+          })
+        const fire = (type: string, x: number, y: number) =>
+          document.dispatchEvent(
+            new TouchEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              touches: type === 'touchend' ? [] : [touchAt(x, y)],
+              changedTouches: [touchAt(x, y)],
+            }),
+          )
+        fire('touchstart', pts[0][0], pts[0][1])
+        for (let index = 1; index < pts.length; index += 1) {
+          await sleep(delays[index - 1])
+          fire('touchmove', pts[index][0], pts[index][1])
+        }
+      },
+      { points, pauses },
+    )
+  }
+
+  const lift = async (x: number, y: number) => {
+    await frame.evaluate(
+      ({ x: liftX, y: liftY }) => {
+        const touch = new Touch({
+          identifier: 1,
+          target: document.body,
+          clientX: liftX,
+          clientY: liftY,
+          screenX: liftX,
+          screenY: liftY,
+        })
+        document.dispatchEvent(
+          new TouchEvent('touchend', {
+            bubbles: true,
+            cancelable: true,
+            changedTouches: [touch],
+          }),
+        )
+      },
+      { x, y },
+    )
+  }
+
+  /* sampled from the lift onward: the slide has to be caught in flight */
+  const collectSamples = async (windowMs: number) => {
+    const samples: number[] = []
+    const end = Date.now() + windowMs
+    while (Date.now() < end) {
+      samples.push(await frameX())
+      await page.waitForTimeout(12)
+    }
+    return samples
+  }
+
+  const slide = (samples: number[], fromX: number, toX: number) => {
+    const lo = Math.min(fromX, toX)
+    const hi = Math.max(fromX, toX)
+    const intermediates = new Set(
+      samples.filter((x) => x > lo + 2 && x < hi - 2),
+    )
+    let maxStep = 0
+    for (let index = 1; index < samples.length; index += 1) {
+      maxStep = Math.max(maxStep, Math.abs(samples[index] - samples[index - 1]))
+    }
+    return { distance: hi - lo, intermediateCount: intermediates.size, maxStep }
+  }
+
+  /* a flick forward: 270 px of drag lifted at about 1 px/ms, which commits
+     to exactly the next page with most of the travel still to go */
+  const beforeX = await frameX()
+  await drag(
+    [
+      [700, 400],
+      [560, 404],
+      [430, 408],
+    ],
+    [60, 130],
+  )
+  const dragEndX = await frameX()
+  expect(beforeX - dragEndX).toBeGreaterThan(100)
+
+  await lift(430, 408)
+  const forwardSamples = await collectSamples(1200)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(settled)
+  const forward = slide(forwardSamples, dragEndX, await frameX())
+  expect(forward.distance).toBeGreaterThan(200)
+  expect(
+    forward.intermediateCount,
+    `forward slide samples: ${forwardSamples.map((x) => Math.round(x)).join(',')}`,
+  ).toBeGreaterThanOrEqual(3)
+  expect(forward.maxStep).toBeLessThan(forward.distance * 0.6)
+
+  /* a slow drag backward that never commits: the page followed the finger
+     out and must slide back onto the page it left, counter unchanged.
+     120 px stays under ADR-0062's intent-by-travel (15% of this page:
+     ~138 px), so the return is a position snap, not a committed turn */
+  const backCounter = await counterTextOf(page)
+  const backStartX = await frameX()
+  await drag(
+    [
+      [430, 400],
+      [490, 403],
+      [550, 406],
+    ],
+    [220, 220],
+  )
+  const backDragEndX = await frameX()
+  expect(backDragEndX - backStartX).toBeGreaterThan(100)
+
+  await lift(550, 406)
+  const backSamples = await collectSamples(1000)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(backCounter)
+  const back = slide(backSamples, backDragEndX, await frameX())
+  expect(back.distance).toBeGreaterThan(100)
+  expect(
+    back.intermediateCount,
+    `snap-back slide samples: ${backSamples.map((x) => Math.round(x)).join(',')}`,
+  ).toBeGreaterThanOrEqual(3)
+  expect(back.maxStep).toBeLessThan(back.distance * 0.6)
+
+  /* the same flick at a section edge: from the last page of Chapter 1 the
+     drag runs into the blank sentinel page, and the turn must complete
+     into the first page of Chapter 2 — the counter the chapter itself
+     lands on — with the new section on screen, not a blank page (ADR-0063) */
+  const headingIs = async () => {
+    const current = await visibleBookFrameStable(page).catch(() => null)
+    if (!current) return ''
+    return current.evaluate(() => document.querySelector('h1')?.textContent ?? '').catch(() => '')
+  }
+  await page.getByRole('button', { name: 'Table of contents' }).click()
+  await page.getByRole('button', { name: 'Chapter 2' }).click()
+  await expect.poll(headingIs, { timeout: 8000 }).toContain('Chapter 2')
+  /* the heading alone cannot prove the landing landed: this phase starts
+     mid-Chapter-2, so poll the counter off the value it already had */
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(backCounter)
+  const chapter2Counter = await counterTextOf(page)
+
+  /* back onto Chapter 1's last text page, by the toolbar's own turn */
+  await page.getByRole('button', { name: 'Previous location' }).click()
+  await expect.poll(headingIs, { timeout: 8000 }).toContain('Chapter 1')
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(chapter2Counter)
+
+  frame = await visibleBookFrameStable(page)
+  const edgeStartX = await frameX()
+  await drag(
+    [
+      [700, 400],
+      [560, 404],
+      [430, 408],
+    ],
+    [60, 130],
+  )
+  /* the page followed the finger into the blank past the chapter's end */
+  expect(edgeStartX - (await frameX())).toBeGreaterThan(100)
+  await lift(430, 408)
+
+  await expect.poll(headingIs, { timeout: 8000 }).toContain('Chapter 2')
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(chapter2Counter)
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
 test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highlight', async ({
   page,
 }) => {
@@ -1444,7 +1644,11 @@ test('a saved book opens with the network off, and its position syncs back', asy
   await expect.poll(() => readerText(page)).toContain('Chapter 1')
 
   /* a page turn with no network is kept on the device, not thrown away */
+  const beforeTurn = await counter(page).innerText()
   await page.getByRole('button', { name: 'Next location' }).click()
+  /* the turn settles with a slide now, so the readout moves when the slide
+     lands, not at the press (ADR-0063) */
+  await expect(counter(page)).not.toHaveText(beforeTurn)
   const shown = Number((await counter(page).innerText()).replace('%', ''))
 
   /* A highlight made with no network has an id before the server has a row:
