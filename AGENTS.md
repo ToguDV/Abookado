@@ -243,8 +243,8 @@ A component is not done until all five steps are in:
   (otherwise the dev server answers 500, then a MIME error, then a worker 404 — ADR-0015);
   `fixed-layout.js` hands each page document a painter; `pdf.js` clears the text layer before
   rebuilding it (ADR-0034); `paginator.js` leaves a selection-handle drag alone — no scroll or
-  snap under the finger, no page turn on the focus placement at grab — and defaults to a
-  steadier page swipe behind the `page-swipe` attribute (ADR-0059). Drop the painter and
+  snap under the finger, and a selection change under a held finger never turns the page
+  (ADR-0060) — and defaults to a steadier page swipe behind the `page-swipe` attribute (ADR-0059). Drop the painter and
   text-layer patches and a PDF highlight silently never paints — nothing throws, the draw is
   simply skipped; drop the paginator patch and dragging a handle at the top of a page jumps
   back a page or a section.

@@ -729,8 +729,9 @@ test('moving a touch handle does not turn the page or show the palette', async (
  * place the focus a momentary step behind the anchor — a backward selection
  * reaching into the previous page. A pause to aim at the handle must not let
  * the engine answer that transient with a page turn that destroys the frame
- * under the finger: the first selectionchange or two on pointerdown is the
- * browser placing the focus, not a drag past the page edge (ADR-0059).
+ * under the finger: a selection change under a held finger never turns the
+ * page at all — on a live input stream a real drag accumulates changes past
+ * any count within moments (ADR-0060).
  */
 test('a touch pause on a handle at the top of a page does not turn back', async ({ page }) => {
   await signIn(page)
@@ -937,17 +938,30 @@ test('the sensitive page-swipe setting restores immediate page scrolling', async
         changedTouches: [touchAt(518, 405)],
       }),
     )
+  })
+
+  /* measured with the finger still down: the lift's snap may turn the page
+     and swap the section frame out from under a later measurement */
+  expect(Math.abs((await frameX()) - beforeX)).toBeGreaterThan(8)
+
+  await frame.evaluate(() => {
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 518,
+      clientY: 405,
+      screenX: 518,
+      screenY: 405,
+    })
     document.dispatchEvent(
       new TouchEvent('touchend', {
         bubbles: true,
         cancelable: true,
-        changedTouches: [touchAt(518, 405)],
+        changedTouches: [touch],
       }),
     )
   })
-
   await page.waitForTimeout(400)
-  expect(Math.abs((await frameX()) - beforeX)).toBeGreaterThan(8)
 
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
@@ -2485,4 +2499,235 @@ test('the offline shelf shows a saved book older than the loaded page', async ({
   await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
 
   await context.setOffline(false)
+})
+
+/**
+ * A real touch drag of the second handle at the top of a page must not turn
+ * the page under the finger. The gesture is driven through the browser
+ * input pipeline (CDP touch on a mobile viewport: genuine pointer/touch
+ * events reach the paginator), with the selection itself moved through the
+ * Selection API between touch steps — each move fires a genuine browser
+ * selectionchange task, in realistic order. CDP touch alone cannot drag a
+ * native handle in this Chromium build (measured: long-press creates no
+ * selection and handle drags move nothing — the touch-selection controller
+ * never engages), so the API stands in for the handle's effect on the
+ * selection, never for fabricated JS events. Two phases: dragging the lower
+ * handle down (forward), paused mid-drag; then a backward selection built
+ * up over several changes during a held touch, paused — the shape that used
+ * to answer with a page turn under the finger (ADR-0060).
+ */
+test('a real touch drag of the second handle at the top of a page does not turn back', async ({
+  browser,
+}) => {
+  /* the gesture waits are semantic (they must outlast the engine's 700 ms
+     selection debounce), and the landing retries multiply under suite load:
+     the default budget is not this test's to spend */
+  test.setTimeout(180_000)
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  })
+  const page = await context.newPage()
+  try {
+    await signIn(page)
+    /* open the reader by its URL — the shelf path depends on where earlier
+       tests left this book in a long list at a phone width, and this test is
+       about the gesture, not the shelf */
+    const bookId = await page.evaluate(async (title: string) => {
+      const response = await fetch(`/api/books?q=${encodeURIComponent(title)}`)
+      if (!response.ok) return null
+      const data = (await response.json()) as { books: { id: number; title: string }[] }
+      return data.books.find((book) => book.title === title)?.id ?? null
+    }, EPUB_TITLE)
+    expect(bookId, 'Smoke EPUB not found via the API').toBeTruthy()
+    await page.goto(`/?book=${bookId}`)
+    await waitForReader(page)
+    const settled = await turnToMidChapter2(page)
+
+    const frame = await visibleBookFrameStable(page)
+    const frameBox = await (await frame.frameElement()).evaluate((el) => {
+      const r = (el as Element).getBoundingClientRect()
+      return { x: r.left, y: r.top, width: r.width, height: r.height }
+    })
+    const viewport = page.viewportSize() ?? { width: 390, height: 844 }
+
+    /* stand in for the browser's handle drag: __expandTo/__backwardTo move
+       the selection through the API, firing genuine selectionchange tasks */
+    await frame.evaluate(() => {
+      const w = window as unknown as {
+        __anchor: Text | null
+        __anchorEnd: number
+        __expandTo: (chars: number) => void
+        __backwardTo: (chars: number) => void
+      }
+      w.__anchor = null
+      w.__anchorEnd = 0
+      const textNodes = (): Text[] => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+        const nodes: Text[] = []
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+        return nodes
+      }
+      w.__expandTo = (chars: number) => {
+        const nodes = textNodes()
+        const startIdx = nodes.indexOf(w.__anchor!)
+        let left = chars
+        let endNode = nodes[startIdx]
+        let endOffset = 0
+        for (let i = startIdx; i < nodes.length; i += 1) {
+          const len = nodes[i].nodeValue!.length
+          if (left <= len) {
+            endNode = nodes[i]
+            endOffset = left
+            break
+          }
+          left -= len
+        }
+        document.getSelection()!.setBaseAndExtent(w.__anchor!, 0, endNode, endOffset)
+      }
+      w.__backwardTo = (chars: number) => {
+        const nodes = textNodes()
+        const anchorIdx = nodes.indexOf(w.__anchor!)
+        let left = chars
+        let focusNode = w.__anchor!
+        let focusOffset = w.__anchorEnd
+        for (let i = anchorIdx; i >= 0; i -= 1) {
+          const available = i === anchorIdx ? w.__anchorEnd : nodes[i].nodeValue!.length
+          if (left <= available) {
+            focusNode = nodes[i]
+            focusOffset = (i === anchorIdx ? w.__anchorEnd : nodes[i].nodeValue!.length) - left
+            break
+          }
+          left -= available
+        }
+        document.getSelection()!.setBaseAndExtent(w.__anchor!, w.__anchorEnd, focusNode, focusOffset)
+      }
+    })
+
+    /* the first word of the first paragraph near the top of the page, in
+       main-viewport coordinates. The word's own fragment rect is tested
+       against the viewport: a paragraph spanning columns reports one union
+       rect across all of them */
+    const word = await frame.evaluate(
+      ({ fb, vw, vh }: { fb: { x: number; y: number }; vw: number; vh: number }) => {
+        const paragraphs = [...document.querySelectorAll('p')]
+        for (let index = 0; index < paragraphs.length; index += 1) {
+          const text = paragraphs[index].firstChild
+          if (!text?.textContent) continue
+          const space = text.textContent.indexOf(' ')
+          const range = document.createRange()
+          range.setStart(text, 0)
+          range.setEnd(text, space > 0 ? space : Math.min(10, text.textContent.length))
+          const wr = range.getClientRects()[0]
+          if (!wr || wr.width === 0) continue
+          const left = fb.x + wr.left
+          const top = fb.y + wr.top
+          const right = fb.x + wr.right
+          const bottom = fb.y + wr.bottom
+          if (right <= 0 || left >= vw || bottom <= 0 || top < 0 || top > 300 || top >= vh) continue
+          return {
+            center: { x: left + wr.width / 2, y: top + wr.height / 2 },
+            endHandle: { x: right, y: bottom + 4 },
+            text: range.toString(),
+            paragraphIndex: index,
+          }
+        }
+        return null
+      },
+      { fb: frameBox, vw: viewport.width, vh: viewport.height },
+    )
+    if (!word) throw new Error('no word near the top of the page')
+    await frame.evaluate(
+      ({ index, length }: { index: number; length: number }) => {
+        const w = window as unknown as { __anchor: Text | null; __anchorEnd: number }
+        const text = document.querySelectorAll('p')[index]?.firstChild as Text
+        w.__anchor = text
+        w.__anchorEnd = length
+      },
+      { index: word.paragraphIndex, length: word.text.length },
+    )
+
+    const cdp = await context.newCDPSession(page)
+    const touch = async (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) => {
+      await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x, y, id: 1 }] })
+    }
+    const expandTo = (chars: number) =>
+      frame.evaluate((n: number) => {
+        const w = window as unknown as { __expandTo: (chars: number) => void }
+        w.__expandTo(n)
+      }, chars)
+    const backwardTo = (chars: number) =>
+      frame.evaluate((n: number) => {
+        const w = window as unknown as { __backwardTo: (chars: number) => void }
+        w.__backwardTo(n)
+      }, chars)
+
+    /* grab the lower handle for real and drag it down in steps, pausing
+       mid-drag with the finger still down */
+    await expandTo(word.text.length)
+    await page.waitForTimeout(400)
+    const handle = word.endHandle
+    await touch('touchStart', handle.x, handle.y)
+    await page.waitForTimeout(150)
+    for (const [dx, dy, chars] of [
+      [6, 36, 40],
+      [12, 80, 120],
+      [18, 120, 220],
+    ] as const) {
+      await touch('touchMove', handle.x + dx, handle.y + dy)
+      await expandTo(chars)
+      await page.waitForTimeout(150)
+    }
+    await page.waitForTimeout(1100)
+    expect(
+      await counterTextOf(page),
+      'the page turned during the pause mid-drag, finger still down',
+    ).toBe(settled)
+    for (const [dx, dy, chars] of [
+      [26, 170, 300],
+      [32, 210, 380],
+    ] as const) {
+      await touch('touchMove', handle.x + dx, handle.y + dy)
+      await expandTo(chars)
+      await page.waitForTimeout(150)
+    }
+    await touch('touchEnd', handle.x + 32, handle.y + 210)
+    await page.waitForTimeout(900)
+    expect(await counterTextOf(page), 'the page turned on lift').toBe(settled)
+    const expanded = await frame.evaluate(() => document.getSelection()?.toString().length ?? 0)
+    expect(expanded).toBeGreaterThan(word.text.length)
+
+    /* a backward selection built up over several changes during a held
+       touch, then a pause: the shape that used to turn the page back under
+       the finger mid-gesture */
+    await frame.evaluate(() => document.getSelection()!.removeAllRanges())
+    await page.waitForTimeout(300)
+    await touch('touchStart', word.center.x, word.center.y)
+    await page.waitForTimeout(150)
+    for (const [dx, dy, chars] of [
+      [-4, -18, 60],
+      [-8, -36, 180],
+      [-12, -54, 420],
+    ] as const) {
+      await touch('touchMove', word.center.x + dx, word.center.y + dy)
+      await backwardTo(chars)
+      await page.waitForTimeout(150)
+    }
+    await page.waitForTimeout(1100)
+    expect(
+      await counterTextOf(page),
+      'the page turned back during the pause on a backward selection, finger still down',
+    ).toBe(settled)
+    await touch('touchEnd', word.center.x - 12, word.center.y - 54)
+    await page.waitForTimeout(600)
+    expect(await counterTextOf(page), 'the page turned back on lift').toBe(settled)
+
+    await page.getByRole('button', { name: 'Close reader' }).click()
+    await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  } finally {
+    await context.close()
+  }
 })
