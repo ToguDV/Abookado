@@ -53,6 +53,12 @@ import {
 } from '../lib/reader/foliate'
 import { openPdfRange } from '../lib/reader/range'
 import { applyReaderSettings, defaultReaderSettings, readerThemeColor } from '../lib/reader/settings'
+import {
+  locatorSectionIndex,
+  locateTextRange,
+  locatorTotalFraction,
+  parseReadiumLocator,
+} from '../lib/reader/locator'
 import { useSession } from '../lib/session'
 
 /**
@@ -221,6 +227,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const fixedRef = useRef(false)
   fixedRef.current = fixedLayout
   const annotationsRef = useRef<ReaderAnnotation[]>([])
+  /* locator annotation id -> the CFI its selected text was found at, so an
+   * Android highlight can be painted and jumped to here (ADR-0066). */
+  const locatorCfiRef = useRef<Map<string, string>>(new Map())
+  /* one parsed document per spine index: a section with many Android rows is
+   * loaded once, not once per row */
+  const locatorDocsRef = useRef<Map<number, Promise<Document>>>(new Map())
   /* ids whose create is in flight, and the ones deleted while it was: the
    * answer must not put a deleted row back */
   const creatingRef = useRef<Set<string>>(new Set())
@@ -240,6 +252,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const progressCapture = useRef(0)
   /* a failed read must never let this session overwrite the stored position */
   const progressWritable = useRef(true)
+  /* the engine emits the opening position (and, for a locator progress, the
+   * start before the fraction jump): neither is a capture the owner made */
+  const progressArmed = useRef(false)
   const progressNotified = useRef(false)
   /* set on unmount: nothing may arm a timer once the reader is gone */
   const progressClosed = useRef(false)
@@ -381,9 +396,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setNoteDraft(null)
       setEditingNote(null)
       annotationsRef.current = []
+      locatorCfiRef.current.clear()
+      locatorDocsRef.current.clear()
       visibleRangeRef.current = null
       setAnnotations([])
       progressWritable.current = true
+      progressArmed.current = false
       progressNotified.current = false
 
       try {
@@ -406,12 +424,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         /* Two position dialects share this shelf: the web reader writes CFIs
          * (`dialect: 'cfi'`, the default), Android writes Readium locators
-         * (`dialect: 'locator'`). A locator is not a CFI, so locator
-         * annotations are never painted here — the engine would fail on them —
-         * and a locator progress resumes by fraction below instead of by CFI. */
+         * (`dialect: 'locator'`). A locator is not a CFI, so it is never
+         * painted here (the engine would fail on it), but it is listed and it
+         * can be jumped to by its whole-book fraction — the rows are on the
+         * server either way (ADR-0066). */
         const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
-          const stored = await listAnnotations(bookId)
-          return stored.filter((annotation) => annotation.dialect !== 'locator')
+          return listAnnotations(bookId)
         }
 
         const [detail, savedProgress, savedAnnotations] = await Promise.all([
@@ -501,11 +519,16 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             sections: detail.section?.total ?? 1,
           })
 
-          queueProgress(bookId, {
-            cfi,
-            fraction: detail.fraction ?? 0,
-            section,
-          })
+          /* the opening relocate and the resume's own relocate are not a
+           * position the owner moved to; writing one with a fresh capture is
+           * how a reader overwrites the other device's newer row */
+          if (progressArmed.current) {
+            queueProgress(bookId, {
+              cfi,
+              fraction: detail.fraction ?? 0,
+              section,
+            })
+          }
         }
 
         const onLoad = (event: Event) => {
@@ -747,6 +770,33 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               .addAnnotation({ value: annotation.cfi, ...annotation })
               .catch(() => undefined)
           }
+
+          /* Android rows are locators: find their selected text in this
+           * section, then paint the CFI that text resolves to. A row whose
+           * text is not here is simply not this section's to paint. */
+          const sectionIds = mounted.book?.sections.map((section) => String(section.id)) ?? []
+          for (const annotation of annotationsRef.current) {
+            if (annotation.kind === 'bookmark' || annotation.dialect !== 'locator') continue
+            const locator = parseReadiumLocator(annotation.cfi)
+            if (!locator) continue
+            if (locatorSectionIndex(sectionIds, locator.href) !== index) continue
+
+            void locatorCfi(annotation).then((cfi) => {
+              if (!cfi) return
+              /* the row may have been deleted while its text was being found */
+              if (!annotationsRef.current.some((row) => row.id === annotation.id)) return
+              let target: number | undefined
+              try {
+                target = mounted.resolveNavigation(cfi)?.index
+              } catch {
+                target = undefined
+              }
+              if (target !== index) return
+              void mounted
+                .addAnnotation({ value: cfi, ...annotation })
+                .catch(() => undefined)
+            })
+          }
         })
 
         mounted.addEventListener('draw-annotation', (event) => {
@@ -800,6 +850,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           releaseFoliateView(mounted)
           return
         }
+        /* the resume has landed; a relocate from here on is a real move */
+        progressArmed.current = true
         setPhase('ready')
       } catch (failure) {
         if (disposed || controller.signal.aborted) {
@@ -987,6 +1039,21 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
     annotationsRef.current = next
     setAnnotations(next)
+
+    /* a locator is painted through a CFI this reader derived from its text;
+     * remove that paint unless another mapped row still points at it */
+    if (annotation.dialect === 'locator') {
+      const mapped = locatorCfiRef.current.get(annotation.id)
+      locatorCfiRef.current.delete(annotation.id)
+      if (mapped !== undefined) {
+        const shared = [...locatorCfiRef.current.values()].includes(mapped)
+        if (!shared) {
+          void viewRef.current?.deleteAnnotation({ value: mapped }).catch(() => undefined)
+        }
+      }
+      return
+    }
+
     if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
   }
 
@@ -1008,6 +1075,49 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       return resolved != null && resolved.index >= 0
     } catch {
       return false
+    }
+  }
+
+  /**
+   * The CFI an Android locator names, found by the selected text in its own
+   * section. Cached: `create-overlay` asks once per section paint, and a jump
+   * from the panel asks for the same answer. `null` is an honest miss — the
+   * text moved or the resource is gone — and the row is listed, not painted.
+   */
+  async function locatorCfi(annotation: ReaderAnnotation): Promise<string | null> {
+    const cached = locatorCfiRef.current.get(annotation.id)
+    if (cached !== undefined) return cached
+
+    const view = viewRef.current?.book ? viewRef.current : null
+    if (!view?.book) return null
+    const locator = parseReadiumLocator(annotation.cfi)
+    if (!locator?.text?.highlight) return null
+
+    const index = locatorSectionIndex(
+      view.book.sections.map((section) => String(section.id)),
+      locator.href,
+    )
+    if (index < 0) return null
+    const section = view.book.sections[index]
+    if (!section?.createDocument) return null
+
+    try {
+      let pending = locatorDocsRef.current.get(index)
+      if (!pending) {
+        pending = section.createDocument()
+        locatorDocsRef.current.set(index, pending)
+      }
+      const doc = await pending.catch((failure: unknown) => {
+        locatorDocsRef.current.delete(index)
+        throw failure
+      })
+      const range = locateTextRange(doc, locator)
+      if (!range) return null
+      const cfi = view.getCFI(index, range)
+      locatorCfiRef.current.set(annotation.id, cfi)
+      return cfi
+    } catch {
+      return null
     }
   }
 
@@ -1034,6 +1144,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
    */
   function bookmarkOnCurrentPage(annotation: ReaderAnnotation): boolean {
     if (!ready || !position) return false
+    /* an Android bookmark is a locator, not a CFI: it is listed, never a page
+     * marker in this engine */
+    if (annotation.dialect === 'locator') return false
     /* fixed layout: the CFI *is* the base page CFI, so compare it verbatim */
     if (fixedLayout) return annotation.cfi === position.cfi
 
@@ -1246,7 +1359,31 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   }
 
   function jumpTo(annotation: ReaderAnnotation) {
-    void viewRef.current?.goTo(annotation.cfi).then(() => setDrawer(null))
+    const view = viewRef.current
+    if (!view) return
+
+    /* An Android row is a locator, not a CFI: jump to the CFI its selected
+     * text resolves to, best effort; fall back to its whole-book fraction or
+     * its chapter when the text no longer matches. */
+    if (annotation.dialect === 'locator') {
+      void locatorCfi(annotation).then((cfi) => {
+        if (cfi) {
+          void view.goTo(cfi).then(() => setDrawer(null))
+          return
+        }
+        const locator = parseReadiumLocator(annotation.cfi)
+        if (!locator) return
+        const fraction = locatorTotalFraction(locator)
+        if (fraction !== null) {
+          void view.goToFraction(fraction).then(() => setDrawer(null))
+          return
+        }
+        void view.goTo(locator.href).then(() => setDrawer(null))
+      })
+      return
+    }
+
+    void view.goTo(annotation.cfi).then(() => setDrawer(null))
   }
 
   /* The range a palette action saves is read live at the tap, not taken from
@@ -1285,23 +1422,39 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
   const annotationView = viewRef.current?.book ? viewRef.current : null
   const panelAnnotations: PanelAnnotation[] = annotations.map((annotation) => {
+    const locator =
+      annotation.dialect === 'locator' ? parseReadiumLocator(annotation.cfi) : null
     let index: number | undefined
-    try {
-      index = annotationView?.resolveNavigation(annotation.cfi)?.index
-    } catch {
-      index = undefined
+    if (locator === null) {
+      try {
+        index = annotationView?.resolveNavigation(annotation.cfi)?.index
+      } catch {
+        index = undefined
+      }
     }
+
+    const fraction = locator ? locatorTotalFraction(locator) : null
+    const androidPlace =
+      fraction !== null
+        ? `${Math.round(fraction * 100)}%`
+        : locator?.title?.trim() || 'Android'
 
     return {
       id: annotation.id,
       kind: annotation.kind,
       page: (index ?? 0) + 1,
-      location:
-        index === undefined ? undefined : fixedLayout ? `p. ${index + 1}` : `Ch. ${index + 1}`,
+      location: locator
+        ? androidPlace
+        : index === undefined
+          ? undefined
+          : fixedLayout
+            ? `p. ${index + 1}`
+            : `Ch. ${index + 1}`,
       excerpt: annotation.excerpt ?? undefined,
       note: annotation.note ?? undefined,
       color: annotation.color,
       createdAt: shortDate(annotation.createdAt),
+      ...(locator ? { origin: 'From Android' } : {}),
     }
   })
 

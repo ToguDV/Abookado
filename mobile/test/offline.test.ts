@@ -4,6 +4,7 @@ import test from 'node:test'
 import { ApiError } from '../lib/api.ts'
 import {
   applyAnnotationPatch,
+  captureOfProgress,
   createRequestFromAnnotation,
   flushAnnotationQueue,
   flushProgressQueue,
@@ -12,12 +13,13 @@ import {
   mergeQueuedProgress,
   optimisticAnnotation,
   progressCapture,
+  shouldAdoptServerProgress,
   type QueuedCreate,
   type QueuedDelete,
   type QueueSender,
 } from '../lib/offline/queue.ts'
 import type { BookSummary } from '../../shared/books.ts'
-import type { ReaderAnnotation } from '../../shared/reader.ts'
+import type { ReaderAnnotation, ReadingProgress } from '../../shared/reader.ts'
 
 function annotation(id: string, createdAt: number, overrides: Partial<ReaderAnnotation> = {}): ReaderAnnotation {
   return {
@@ -91,6 +93,53 @@ test('progress capture: the newest capture wins, an equal one keeps the queued e
   assert.equal(mergeQueuedProgress(null, progressEntry(1, 100)).capture, 100)
   assert.equal(progressCapture({ cfi: 'x', fraction: 0, section: 0 }, 42), 42)
   assert.equal(progressCapture({ cfi: 'x', fraction: 0, section: 0, updatedAt: 7 }, 42), 7)
+})
+
+function storedProgress(
+  cfi: string,
+  updatedAt: number,
+  capturedAt?: number,
+): ReadingProgress {
+  return {
+    bookId: 1,
+    cfi,
+    fraction: 0.5,
+    section: 2,
+    updatedAt,
+    ...(capturedAt !== undefined ? { capturedAt } : {}),
+  }
+}
+
+test('the library row is adopted only when its capture is newer', () => {
+  const local = storedProgress('phone-locator', 200)
+  const server = storedProgress('desktop-cfi', 900, 100)
+
+  /* the server's arrival clock is not the capture: the PC read at 100, this
+   * phone read at 200, so the phone's row is the newer one */
+  assert.equal(captureOfProgress(server), 100)
+  assert.equal(shouldAdoptServerProgress(local, server), false)
+
+  /* a PC read after the phone's capture wins, even though its row arrived
+   * at the server later than the phone's local clock says */
+  assert.equal(
+    shouldAdoptServerProgress(local, storedProgress('desktop-cfi', 900, 300)),
+    true,
+  )
+
+  /* a fresh phone adopts whatever the library holds */
+  assert.equal(shouldAdoptServerProgress(null, server), true)
+
+  /* an equal capture is the same write, not a newer one */
+  assert.equal(
+    shouldAdoptServerProgress(local, storedProgress('desktop-cfi', 900, 200)),
+    false,
+  )
+
+  /* a legacy row has no capture to compare: its arrival clock is the fallback */
+  assert.equal(
+    shouldAdoptServerProgress(local, storedProgress('desktop-cfi', 900)),
+    true,
+  )
 })
 
 test('progress flush: success and applied:false both write the stored row and clear', async () => {

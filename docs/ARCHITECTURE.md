@@ -125,7 +125,10 @@ surface, not the publisher's details.
   fresh painter because its rebuild kills the old ranges (ADR-0034).
 - Progress is written from `relocate`, debounced 900 ms, flushed on close/pagehide, and keyed by
   book id (ADR-0022). The client's capture time orders the writes: the server stores it in
-  `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023).
+  `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023), and
+  returns it as `capturedAt`. **Opening a book is a read, not a write**: both readers fetch the
+  stored row before they open the file, and the engine's opening relocate (or the programmatic
+  resume) is not queued as a capture. The first write is a real move (ADR-0072).
 - Annotations: `view.addAnnotation()` emits `draw-annotation`; the app draws a highlight from the
   returned rects. The engine re-adds annotations for each section on `create-overlay`.
 - An annotation's **id is minted by the client**, a v4 UUID, because a highlight can be made with
@@ -135,12 +138,13 @@ surface, not the publisher's details.
   opens at the text start.
 - **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the
   default, every pre-existing row) or `'locator'` (migration 15, ADR-0066). The string stays in
-  `cfi` either way and is opaque to the server. The web writes CFIs and filters locator
-  annotations out of its list (never painted); Android writes Readium locator JSON, lists CFI
-  annotations labelled *Created on the desktop reader* and never paints them. What converges
-  across the engines is `fraction`/`section` plus capture time: the web resumes a locator
-  progress by `goToFraction`, and the phone opens a CFI progress at the nearest position to its
-  fraction.
+  `cfi` either way and is opaque to the server. The web writes CFIs; Android writes Readium
+  locator JSON. The web lists a locator row, marks it *From Android*, jumps to it by the CFI
+  derived from its selected text (or its whole-book fraction), and paints that CFI in the
+  section; Android lists CFI rows labelled *Created on the desktop reader* and never paints
+  them. What converges across the engines is `fraction`/`section`, capture time and the excerpt:
+  the web resumes a locator progress by `goToFraction`, and the phone opens a CFI progress at
+  the nearest position to its fraction (ADR-0066, ADR-0072).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -206,8 +210,8 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one (ADR-0044) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
-| `GET /api/books/:id/progress` | the saved position or `null` |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at` |
+| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
@@ -302,11 +306,12 @@ true of it; offline reading is Android's section, not this one's.
   `localStorage` snapshots are deleted; a dead network is a failed load, classified by the
   desktop shell (ADR-0055) or an error here. The offline implementation that was ADR-0031's
   subject now lives on Android, in a different shape (SQLite + files, next section).
-- **Two devices on one book** — a position is one row per book, so the newest capture wins and a
-  device whose write was refused adopts the stored row; an annotation set converges per id, and a
-  delete is a tombstone carrying the moment it was captured, so a queued create replayed afterwards
-  cannot resurrect what the other device removed. Neither difference reaches the client as a
-  conflict prompt: the server orders the writes and the next list read is the merge (ADR-0040).
+- **Two devices on one book** — a position is one row per book, so the newest capture wins; both
+  readers read that row on open and adopt it when it is newer than their own, and a device whose
+  write was refused adopts the stored row. An annotation set converges per id, and a delete is a
+  tombstone carrying the moment it was captured, so a queued create replayed afterwards cannot
+  resurrect what the other device removed. Neither difference reaches the client as a conflict
+  prompt: the server orders the writes and the next list read is the merge (ADR-0040, ADR-0072).
   Across engines the position string itself does not converge — only `fraction`/`section` and
   capture time do (ADR-0066, gap 6).
 
@@ -328,14 +333,17 @@ JitPack for Readium (ADR-0065).
   token *and* resets the store (`reset()`): catalogue, positions, annotations, queues and book
   files all belong to the server that served them.
 - **Reader** — EPUB in Readium's navigator, native selection with Moss/Sage/Sand/Opal/Note, highlights as
-  Readium decorations, an editable note composer, TOC, and settings (size 16–28 mapped to
-  Readium's multiplier, line height, light/sepia/dark) persisted in `expo-sqlite/kv-store`.
-  Progress debounces 900 ms and flushes on background and unmount. A PDF opens through pdfium
-  **read-only** — Android's PDF navigator exposes no selection — under the standing notice
-  *PDFs are read-only on Android. Highlights and notes live in the desktop app*; bookmarks work
-  in both formats. AZW3 is not read: `ReaderRoute` answers *AZW3 can only be read on the desktop
-  app* (ADR-0066). Desktop CFI annotations are listed, labelled *Created on the desktop reader*,
-  and never painted (`mobile/reader/readerLogic.ts`).
+  Readium decorations, an editable note composer, a filterable annotations panel with the sheet's
+  cards (kind icon, place, colour, *Not synced*, excerpt, note, edit/delete), TOC, and settings
+  (size 16–28 mapped to Readium's multiplier, line height, light/sepia/dark) persisted in
+  `expo-sqlite/kv-store`. On open it reads the library's position and adopts the newer capture,
+  so the desktop's later row is not lost; opening writes nothing. Progress debounces 900 ms and
+  flushes on background and unmount. A PDF opens through pdfium **read-only** — Android's PDF
+  navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
+  Highlights and notes live in the desktop app*; bookmarks work in both formats. AZW3 is not
+  read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). Desktop CFI
+  annotations are listed, labelled *Created on the desktop reader*, their note is editable, and
+  they are never painted (`mobile/reader/readerLogic.ts`).
 - **Offline (Android only)** — SQLite (`library.db`: catalogue capped at the newest 1000,
   positions, annotations, three queues) plus files: a saved book's bytes in `documentDirectory`,
   an unsaved open's in `cacheDirectory` (evictable, deleted without ceremony). Removing a saved
@@ -607,12 +615,14 @@ this list by number.
    notice (ADR-0066). The same book's PDF annotations made on the desktop are locator-less CFIs
    this client cannot paint either (gap 6).
 
-6. Annotations do not cross engines. A highlight or note made on the web stores a CFI; made on
-   Android it stores a Readium locator, and each client paints only its own dialect: the web
-   filters locator rows out of its list, the phone lists CFI rows labelled *Created on the
-   desktop reader* and does not paint them (ADR-0066). The rows, excerpts, colours and notes
-   are all on the server and listed (web-side filtered); the passage is invisible in the other
-   reader until a locator↔CFI mapping exists.
+6. Annotations cross engines in one direction. A highlight or note made on Android stores a
+   Readium locator; the web lists it, marks it *From Android* and paints it by finding the
+   selected text in its section and deriving a CFI in memory, falling back to its
+   `totalProgression` or its chapter when the text no longer matches (ADR-0072). A highlight made
+   on the web stores a CFI the phone cannot resolve: Android lists it labelled *Created on the
+   desktop reader*, lets the owner edit the note, and does not paint it. The rows, excerpts,
+   colours and notes are all on the server; the phone-side passage remains invisible until a
+   CFI→locator mapping exists.
 
 7. AZW3 on Android. Readium here opens EPUB and PDF; an AZW3 book's route answers *AZW3 can
    only be read on the desktop app* (ADR-0066). AZW3 remains readable in the web/desktop

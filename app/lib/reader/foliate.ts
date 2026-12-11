@@ -16,6 +16,12 @@ export type FoliateSection = {
   id: number | string
   cfi?: string
   size?: number
+  /**
+   * The section parsed on its own, for a locator that has to be found by its
+   * text before the engine can be handed a CFI. Present on an EPUB; a
+   * fixed-layout renderer does not offer it.
+   */
+  createDocument?: () => Promise<Document>
 }
 
 export type FoliateBook = {

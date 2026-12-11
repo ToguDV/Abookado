@@ -13,12 +13,13 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | # | Item | Size | The one-line reason | Done when |
 | --- | --- | --- | --- | --- |
 | 5 | Make PDFs annotable on Android (gap 5) | large | The phone reads PDFs read-only; highlights and notes are desktop-only there. | A selection in a PDF on Android creates a highlight that paints after reload, syncs to the server, and shows in the annotations list; the read-only notice is gone because it is no longer true. |
-| 6 | Converge annotations across engines (gap 6) | large | A web CFI highlight is unpainted on the phone; a locator highlight is unlisted on the web. | A highlight made on either client is painted at the same passage on the other, proven by a test in each direction; no client lists a row it cannot place without saying so. |
+| 6 | Converge annotations across engines (gap 6) | large | A web CFI highlight is listed but unpainted on the phone; a locator highlight is now painted on the web by its selected text, so one direction is done. | A highlight made on either client is painted at the same passage on the other, proven by a test in each direction; no client lists a row it cannot place without saying so. |
 | 7 | Read AZW3 on Android (gap 7) | medium | AZW3 answers *can only be read on the desktop app* in the Android reader route. | An AZW3 book opens in the Android reader, turns pages and saves progress; the desktop-only message is removed because the route no longer needs it. |
 | 8 | Resume a paginated EPUB at the exact position (gap 8) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-device e2e asserts the exact resume, not only end-of-exchange convergence. |
 
 Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 6 each change a decision in
-ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`).
+ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`); item 6's web half shipped as
+ADR-0072 and the phone's CFI→locator direction is what remains.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
@@ -64,11 +65,14 @@ none of it is mistaken for done:
   the next `vX.Y.*` tag is the first run of `release.yml`'s android leg in CI. Watch it publish
   the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0067).
 - **Run the APK on a real phone.** Install the signed APK on a physical Android device and walk
-  setup → login → EPUB → highlight synced → PDF → dark mode, then the touch paths only a real
-  device proves: long-press selection and the colour menu, dragging a highlight's handles, an
-  offline save + airplane-mode read + reconnect sync, and a PDF turning pages read-only. There is
-  no emulator pass to prepend locally — emulators are banned on this PC and allowed only on
-  GitHub's runners (ADR-0068); here a device is both the checklist and the verdict.
+  setup → login → EPUB → highlight synced → PDF → dark mode, then the paths only a real device
+  proves: long-press selection and the colour menu, dragging a highlight's handles, an offline
+  save + airplane-mode read + reconnect sync, and a PDF turning pages read-only. Read a book on
+  the phone after reading it on the desktop and confirm the desktop's position is not replaced;
+  make a note on the phone and see it listed — and painted at the passage — on the desktop
+  reader. There is no emulator pass to prepend locally — emulators are banned on this PC and
+  allowed only on GitHub's runners (ADR-0068); here a device is both the checklist and the
+  verdict.
 - **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
   a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
   prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by

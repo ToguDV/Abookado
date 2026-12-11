@@ -202,17 +202,21 @@ margins, line height and text size (EPUB) or zoom (PDF). Arrow keys work both in
 inside the book iframe; `Escape` closes the reader unless a drawer or popover is open.
 `GET /api/books/:id/file?download=1` is the download button.
 
-The reader remembers. On open it fetches the saved CFI and annotations, resolves the position
-against **this** book and drops it if it no longer resolves. Relocations are written back after
-900 ms and flushed on close, `pagehide` and `visibilitychange`. Selecting a passage opens a small
-palette: four highlight colours or a note. That works in a reflowed EPUB and inside a PDF's text
-layer, and a fixed-layout page keeps a page bookmark as well. The annotations drawer lists
-bookmarks, highlights and notes, jumps to them and edits/deletes them (ADR-0034); the list arrives
-in pages of 200 and the client walks them, so a book with a thousand notes is bounded answers
-rather than one (ADR-0047). A CFI is never reused across books (ADR-0010, ADR-0022). The Android
-reader writes positions in a second dialect — Readium locators, in the `dialect` column — so this
-reader filters locator annotations out, never paints them, and resumes a locator progress by its
-`fraction` instead of resolving it as a CFI (ADR-0066).
+The reader remembers. On open it fetches the saved position and annotations, resolves the
+position against **this** book and drops it if it no longer resolves; when another device wrote a
+newer capture, that row is the one it opens (ADR-0072). Relocations are written back after 900 ms
+and flushed on close, `pagehide` and `visibilitychange`; the opening relocate and the programmatic
+resume are not written, so opening a book never replaces a position nobody moved (ADR-0072).
+Selecting a passage opens a small palette: four highlight colours or a note. That works in a
+reflowed EPUB and inside a PDF's text layer, and a fixed-layout page keeps a page bookmark as
+well. The annotations drawer lists bookmarks, highlights and notes, jumps to them and
+edits/deletes them (ADR-0034); the list arrives in pages of 200 and the client walks them, so a
+book with a thousand notes is bounded answers rather than one (ADR-0047). A CFI is never reused
+across books (ADR-0010, ADR-0022). The Android reader writes positions in a second dialect —
+Readium locators, in the `dialect` column. A locator progress is resumed by its `fraction`, never
+resolved as a CFI; a locator annotation is listed as *From Android* and painted by finding its
+selected text in the section and deriving a CFI in memory, with the whole-book fraction as the
+fallback (ADR-0066, ADR-0072).
 
 ### The Android app
 
@@ -235,18 +239,23 @@ never falls back to a cookie beside it (ADR-0065).
 The reader is Readium's, not the sheet's: EPUB opens in Readium's navigator with native text selection and a
 menu offering the four highlight colours (Moss, Sage, Sand, Opal) and Note, whose composer edits
 the note text; highlights are painted as decorations. The table of contents jumps, and reading
-settings (size, line height, light/sepia/dark) persist on the device (`expo-sqlite/kv-store`).
-Progress is debounced 900 ms and flushed when the app backgrounds and on unmount. Two format
-limits, both stated in the app: a PDF opens through pdfium but is read-only — Android's PDF
-navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
-Highlights and notes live in the desktop app*; bookmarks exist in both formats. And AZW3 is not
-read here at all: its route answers *AZW3 can only be read on the desktop app* (ADR-0066).
+settings (size, line height, light/sepia/dark) persist on the device (`expo-sqlite/kv-store`),
+and the chrome is the sheet's icon toolbar and card panels, not a row of text buttons. On open it
+reads the stored position and adopts the newer capture; progress is debounced 900 ms and flushed
+when the app backgrounds and on unmount, and the first write is a real move, never the opening
+page (ADR-0072). Two format limits, both stated in the app: a PDF opens through pdfium but is
+read-only — Android's PDF navigator exposes no selection — under the standing notice *PDFs are
+read-only on Android. Highlights and notes live in the desktop app*; bookmarks exist in both
+formats. And AZW3 is not read here at all: its route answers *AZW3 can only be read on the
+desktop app* (ADR-0066).
 
 Positions cross between engines in two dialects: the web writes CFIs, the phone writes Readium
-locators as JSON in the same `cfi` column with `dialect: 'locator'`. Each client paints only its
-own dialect. The phone lists desktop CFI annotations labelled *Created on the desktop reader*
-without painting them; the web filters locator rows out and resumes a locator progress by
-`fraction`/`section`, which is also how the two converge (ADR-0066).
+locators as JSON in the same `cfi` column with `dialect: 'locator'`. A stored row is one dialect;
+the other reader never interprets its string. The web lists locator annotations as *From Android*
+and paints the ones whose selected text it can find, deriving a CFI in memory; the phone lists
+desktop CFI annotations labelled *Created on the desktop reader* without painting them. Both
+resume a position by `fraction`/`section` and capture time, which is how the two converge
+(ADR-0066, ADR-0072).
 
 Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
 directory; an open that was never saved lands in the cache directory instead. Catalogue,

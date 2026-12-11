@@ -297,18 +297,28 @@ A component is not done until all five steps are in:
   selection handle.
 - **Positions:** EPUB stores the range CFI from `relocate`; PDF/fixed-layout stores the base page
   CFI. Annotations are the other way round: a highlight or a note stores the range it was selected
-  from in either format, and only a bookmark stores the page (ADR-0034).
+  from in either format, and only a bookmark stores the page (ADR-0034). **A book opens at the
+  library's row, and opening writes nothing**: both readers read the saved position first, and a
+  programmatic resume (or the engine's opening relocate) is not a capture the owner made. The
+  first write is a real move (ADR-0072).
 - **Two position dialects share one shelf.** `progress` and `annot` carry `dialect` (`'cfi'`
   default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
-  JSON in the `cfi` column. Each client paints only its own dialect — the web filters locator
-  annotations out and resumes a locator progress by `fraction`, the phone lists CFI annotations
-  labelled *Created on the desktop reader* unpainted — so cross-device convergence rides on
-  `fraction`/`section` and capture time, not on the position string (ADR-0066).
+  JSON in the `cfi` column. Neither client interprets the other's string: the web resumes a
+  locator progress by `fraction` and the phone opens a CFI progress at the nearest position to
+  its fraction. A locator annotation is now **listed and painted on the web** by finding its
+  selected text in its section and deriving a CFI in memory (`app/lib/reader/locator.ts`), and
+  the card says *From Android*; the phone still lists CFI annotations labelled *Created on the
+  desktop reader* unpainted. What is stored stays one dialect per row, so convergence rides on
+  `fraction`/`section`, capture time and the excerpt, not on the position string (ADR-0066,
+  ADR-0072).
 - **Android reads through Readium, natively.** `react-native-readium` 5.3.0 (Readium Kotlin
   3.3.0 + pdfium, Nitro modules) behind `mobile/reader/`; `mobile/android/` is `expo prebuild`
   output — gitignored, regenerated, never hand-edited or committed. EPUB selection is native
   (Moss/Sage/Sand/Opal/Note), highlights are decorations, settings persist in
-  `expo-sqlite/kv-store`, progress debounces 900 ms and flushes on background/unmount.
+  `expo-sqlite/kv-store`, progress debounces 900 ms and flushes on background/unmount. On open it
+  **reads `GET /api/books/:id/progress` and adopts the newer capture** unless an unsent queued
+  write is newer; opening never writes, so it cannot replace the desktop's later position with
+  the book's start (ADR-0072).
 - **Android PDFs are read-only; AZW3 is desktop-only.** The Android PDF navigator exposes no
   selection, so the reader shows the standing *PDFs are read-only on Android* notice and offers
   bookmarks only; `ReaderRoute` answers AZW3 with *AZW3 can only be read on the desktop app*.
@@ -323,7 +333,8 @@ A component is not done until all five steps are in:
   overlap. The client stamps each capture in `updatedAt`; the server stores it in
   `progress.captured_at` and refuses a write captured before the stored one (`200` with
   `applied: false`), while `updated_at` stays the server's clock. No capture time means plain
-  last-write-wins (ADR-0023).
+  last-write-wins (ADR-0023). The stored capture travels back as `capturedAt`, which is what lets
+  a phone compare its own row with the library's on open (ADR-0072).
 - **An annotation's id is the client's.** It is a v4 UUID minted by the reader
   (`app/lib/ids.ts` on the web, `mobile/lib/ids.ts` on Android), stored verbatim as `annot.id`,
   and `POST` is an idempotent insert: a replayed flush answers `200` with the stored row, or

@@ -18,6 +18,7 @@ type ProgressRow = {
   fraction: number
   section: number
   updated_at: number
+  captured_at: number | null
 }
 
 type AnnotationRow = {
@@ -46,6 +47,7 @@ function toProgress(row: ProgressRow): ReadingProgress {
     fraction: row.fraction,
     section: row.section,
     updatedAt: row.updated_at,
+    ...(row.captured_at !== null ? { capturedAt: row.captured_at } : {}),
   }
 }
 
@@ -71,7 +73,7 @@ export function bookExists(db: Db, bookId: number): boolean {
 export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   const row = db
     .prepare(
-      'select book_id, cfi, dialect, fraction, section, updated_at from progress where book_id = ?',
+      'select book_id, cfi, dialect, fraction, section, updated_at, captured_at from progress where book_id = ?',
     )
     .get(bookId) as ProgressRow | undefined
 

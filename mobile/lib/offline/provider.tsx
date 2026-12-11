@@ -42,9 +42,11 @@ import { mintId } from '../ids.ts'
 import { useSession } from '../session'
 import {
   applyAnnotationPatch,
+  captureOfProgress,
   mergeQueuedProgress,
   optimisticAnnotation,
   progressCapture,
+  shouldAdoptServerProgress,
 } from './queue.ts'
 import * as store from './store.ts'
 import { flushAllQueues } from './sync.ts'
@@ -61,6 +63,16 @@ export type OfflineApi = {
   pendingCount: number
   /** The last position stored on this phone, or `null`. */
   position(bookId: number): ReadingProgress | null
+  /**
+   * Reconciles the library's stored position with the one this phone holds,
+   * adopting the newer capture (and returning whichever row is now the truth)
+   * unless an unsent local write owns the book. Called on every reader open, so
+   * opening a book never overwrites a newer position from another device.
+   */
+  reconcileProgress(
+    bookId: number,
+    server: ReadingProgress | null,
+  ): Promise<ReadingProgress | null>
   /** The annotations this phone knows, pending creates included. */
   annotations(bookId: number): ReaderAnnotation[]
   /** The last catalogue this phone saw, newest first, for an offline shelf. */
@@ -72,7 +84,12 @@ export type OfflineApi = {
   /** Stores a position locally and queues the write when the network is down. */
   saveProgress(bookId: number, progress: SaveProgressRequest): Promise<void>
   /** Keeps the list a reader just fetched, so an offline open still paints it. */
-  rememberAnnotations(bookId: number, annotations: ReaderAnnotation[]): Promise<void>
+  rememberAnnotations(
+    bookId: number,
+    annotations: ReaderAnnotation[],
+    /** When the request started; a row created since then is not lost. */
+    keepCreatedAfter?: number,
+  ): Promise<void>
   /** Creates locally first; the returned row carries the client-minted id. */
   createAnnotation(
     bookId: number,
@@ -295,8 +312,9 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
        * read the list now, while the library is reachable, best effort — a
        * list that cannot be read must not fail a save that already landed. */
       try {
+        const requestedAt = Date.now()
         const rows = await client.listAnnotations(book.id)
-        await store.replaceAnnotations(db, book.id, rows)
+        await store.replaceAnnotations(db, book.id, rows, requestedAt)
       } catch {
         /* the bytes are saved; an offline open lists what it last read */
       }
@@ -354,6 +372,41 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
     [positions],
   )
 
+  const reconcileProgress = useCallback(
+    async (
+      bookId: number,
+      server: ReadingProgress | null,
+    ): Promise<ReadingProgress | null> => {
+      const db = await requireDb()
+      const local = await store.getPosition(db, bookId)
+      if (server === null) return local
+
+      const queued = await store.getQueuedProgress(db, bookId)
+      const capture = captureOfProgress(server)
+
+      /* An unsent write this phone captured after the library's row is the one
+       * to keep: the library has not heard it yet. A queued write the library
+       * has already outlived would be refused by the server, so it is dropped
+       * here instead of replaying an older position over a newer one. */
+      if (queued !== null && (local === null || local.updatedAt >= capture)) {
+        return local
+      }
+      if (!shouldAdoptServerProgress(local, server)) return local
+      if (queued !== null) {
+        await store.deleteQueuedProgress(db, bookId, queued.capture)
+      }
+
+      /* The library's row wins: store it under the capture it was written with,
+       * not the server's arrival clock, so the next comparison is like for
+       * like. `position()` exposes that capture as `updatedAt`. */
+      const adopted: ReadingProgress = { ...server, updatedAt: capture }
+      await store.putPosition(db, adopted, capture)
+      await loadState(db)
+      return adopted
+    },
+    [loadState, requireDb],
+  )
+
   const annotations = useCallback(
     (bookId: number): ReaderAnnotation[] => annotationRows.get(bookId) ?? [],
     [annotationRows],
@@ -402,9 +455,9 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   )
 
   const rememberAnnotations = useCallback(
-    async (bookId: number, rows: ReaderAnnotation[]) => {
+    async (bookId: number, rows: ReaderAnnotation[], keepCreatedAfter?: number) => {
       const db = await requireDb()
-      await store.replaceAnnotations(db, bookId, rows)
+      await store.replaceAnnotations(db, bookId, rows, keepCreatedAfter)
       await refreshBookAnnotations(bookId)
     },
     [refreshBookAnnotations, requireDb],
@@ -469,6 +522,7 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
       pending,
       pendingCount,
       position,
+      reconcileProgress,
       annotations,
       catalogue,
       rememberCatalogue,
@@ -491,6 +545,7 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
       pending,
       pendingCount,
       position,
+      reconcileProgress,
       annotations,
       catalogue,
       rememberCatalogue,
