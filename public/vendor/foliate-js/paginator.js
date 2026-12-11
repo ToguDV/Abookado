@@ -845,14 +845,33 @@ export class Paginator extends HTMLElement {
     #onTouchStart(e) {
         const touch = e.changedTouches[0]
         const sel = this.#view?.document?.getSelection()
+        const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null
+        // Abookado patch (ADR-0061): a touch that starts on a selection
+        // handle is handle work from the first move. Without this, the moves
+        // before the drag's first selectionchange land scroll the page under
+        // the finger (28 px measured in the harness; more when the device is
+        // saturated and the change task lags), and the browser then resolves
+        // the handle against the shifted layout — at the top of a page, the
+        // previous column's text is what ends up under the finger
+        let nearHandle = false
+        if (range && !range.collapsed && touch) {
+            const rects = range.getClientRects()
+            if (rects.length) {
+                const first = rects[0]
+                const last = rects[rects.length - 1]
+                nearHandle =
+                    Math.hypot(touch.clientX - first.left, touch.clientY - first.top) <= 48 ||
+                    Math.hypot(touch.clientX - last.right, touch.clientY - last.bottom) <= 48
+            }
+        }
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
             sx: touch?.screenX, sy: touch?.screenY,
             t: e.timeStamp,
             vx: 0, xy: 0,
-            selecting: false, engaged: false, vertical: false,
+            selecting: nearHandle, engaged: false, vertical: false,
             // Abookado patch (ADR-0060): the selection as this touch found it
-            selStart: sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null,
+            selStart: range ? range.cloneRange() : null,
         }
     }
     #onTouchMove(e) {
