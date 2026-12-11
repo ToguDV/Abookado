@@ -232,7 +232,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   )
   /* PDF/fixed-layout is a canvas: its zoom is a separate preference from text size */
   const [zoom, setZoom] = usePersistentState<number>('library-reader-zoom', 100)
-  const settings = fixedLayout ? { ...textSettings, size: zoom } : textSettings
+  /* a stored value from before a field existed fills it from the defaults */
+  const normalizedSettings = { ...defaultReaderSettings, ...textSettings }
+  const settings = fixedLayout ? { ...normalizedSettings, size: zoom } : normalizedSettings
 
   const settingsRef = useRef(settings)
   settingsRef.current = settings
@@ -617,6 +619,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * paths read the same selection, and what keeps a touch from taking
            * the focus a mouse gets. */
           let touchSelecting = false
+          /* whether a finger (or pen) is down right now: a handle drag keeps
+             it set, and while it is set no palette read may open the palette
+             over the moving handle — the read on lift opens it instead */
+          let touchActive = false
           let settle: number | undefined
 
           /* The selection as the document holds it now, computed without
@@ -690,6 +696,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             settle = window.setTimeout(() => {
               settle = undefined
               if (generation !== selectionGeneration) return
+              /* a finger still down is mid-drag: the settle read stands down
+                 and the lift's own read opens the palette at the final range */
+              if (touchActive) return
               const frame = doc.defaultView?.frameElement as HTMLElement | null | undefined
               if (frame && !frame.isConnected) return
               readSelection(focus)
@@ -751,13 +760,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * it is the tap on the page that closes it. */
           doc.addEventListener('pointerdown', (event) => {
             touchSelecting = (event as PointerEvent).pointerType !== 'mouse'
+            touchActive = touchSelecting
             clearSelection()
           })
           /* a frame in an older WebKit has no pointer events to trust */
           doc.addEventListener('touchstart', () => {
             touchSelecting = true
-            window.clearTimeout(settle)
-            settle = undefined
+            touchActive = true
+            clearSelection()
           }, { passive: true })
           doc.addEventListener('mousedown', clearSelection)
 
@@ -770,14 +780,40 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           })
 
           doc.addEventListener('touchend', () => {
+            touchActive = false
             rememberFreshReader()
             /* the selection is final after the finger has left */
+            scheduleRead(false, 10)
+          })
+
+          /* a pen has no touchend: its lift is the pointerup, and a cancelled
+             gesture (the browser took the touch for a scroll) still ends the
+             drag, so the palette reads on the same terms at any of them */
+          const onPointerLift = (event: PointerEvent) => {
+            if (event.pointerType === 'mouse') return
+            touchActive = false
+            rememberFreshReader()
+            scheduleRead(false, 10)
+          }
+          doc.addEventListener('pointerup', onPointerLift)
+          doc.addEventListener('pointercancel', onPointerLift)
+          doc.addEventListener('touchcancel', () => {
+            touchActive = false
+            rememberFreshReader()
             scheduleRead(false, 10)
           })
 
           doc.addEventListener('selectionchange', () => {
             if (!touchSelecting) return
             rememberFreshReader()
+            /* while the finger is down the handle is moving: the palette
+             * leaves with it at once and returns at the final range on lift.
+             * A selectionchange after the lift (the browser settling late)
+             * keeps the palette up, and a colour tap still flushes it live */
+            if (touchActive) {
+              selectionOpenRef.current = false
+              setSelection(null)
+            }
             /* moving a handle fires a burst: the palette follows the last one,
              * and waits for it, without taking the selection out of the hand */
             scheduleRead(false, 250)

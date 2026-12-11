@@ -340,6 +340,7 @@ export function ReaderSettingsSpecimen() {
     lineHeight: 1.55,
     theme: 'paper',
     margins: 'normal',
+    pageSwipe: 'steady',
   })
 
   return (
@@ -347,7 +348,7 @@ export function ReaderSettingsSpecimen() {
       <div className="flex flex-col items-center gap-3">
         <ReaderSettings value={settings} onChange={setSettings} />
         <p className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
-          {settings.size}% · {settings.lineHeight.toFixed(2)}× · {settings.theme} · {settings.margins}
+          {settings.size}% · {settings.lineHeight.toFixed(2)}× · {settings.theme} · {settings.margins} · {settings.pageSwipe}
         </p>
       </div>
       <div className="flex flex-col items-center gap-3">

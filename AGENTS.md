@@ -238,12 +238,16 @@ A component is not done until all five steps are in:
 - Engine: `foliate-js`, MIT, plain ES modules, no types, no releases or tags — pinned by commit
   SHA `78914aef` under `public/vendor/foliate-js/`. `VENDORED.md` records the source, the patch and
   the update procedure; ADR-0021 records the decision.
-- **The vendored engine carries three code patches**, all commented inline and listed in
+- **The vendored engine carries four code patches**, all commented inline and listed in
   `VENDORED.md`: `pdf.js` resolves its assets from a static base and keeps the trailing slash
   (otherwise the dev server answers 500, then a MIME error, then a worker 404 — ADR-0015);
   `fixed-layout.js` hands each page document a painter; `pdf.js` clears the text layer before
-  rebuilding it (ADR-0034). Drop the last two and a PDF highlight silently never paints — nothing
-  throws, the draw is simply skipped.
+  rebuilding it (ADR-0034); `paginator.js` leaves a selection-handle drag alone — no scroll or
+  snap under the finger, no page turn on the focus placement at grab — and defaults to a
+  steadier page swipe behind the `page-swipe` attribute (ADR-0059). Drop the painter and
+  text-layer patches and a PDF highlight silently never paints — nothing throws, the draw is
+  simply skipped; drop the paginator patch and dragging a handle at the top of a page jumps
+  back a page or a section.
 - **The engine is precached by `public/sw.js`** at install (a hard-coded list of its modules).
   `vendor/pdfjs/` is a second, separate list — the renderer, its worker, the two style sheets and
   `standard_fonts/` — warmed into the same cache when a PDF is **saved**, never at install: a

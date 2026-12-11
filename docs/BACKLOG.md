@@ -51,7 +51,9 @@ or verify from a Linux box. It is recorded here so none of it is mistaken for do
   pre-paginated EPUB at a zoom ≠ 100% and select text — gap 7's fix is verified on a
   single-page fixture in Chromium, and both derivations are per-frame but unmeasured on
   WebKit layout. `offsetWidth` under a CSS transform in a shadow iframe is the one assumption
-  only a device can confirm.
+  only a device can confirm. The magnifier a phone shows while a selection handle is dragged
+  is native OS chrome — no page code draws it and no CSS removes it while the native handles
+  stay (ADR-0059); it stays unless custom-drawn handles are ever decided on.
 - **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
   a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
   prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by
