@@ -163,7 +163,7 @@ docker compose up -d --build
 ```
 
 Then repoint the proxy host at the port or the network above, and set `COOKIE_SECURE=true`. A browser
-client picks the new build up on its next load. (The PWA was retired in ADR-0063: no worker, no
+client picks the new build up on its next load. (The PWA was retired in ADR-0064: no worker, no
 manifest, no installed web app. Offline reading is the Android app's, below.)
 
 The image is built in stages — the toolchain that compiles `better-sqlite3` never reaches the
@@ -212,13 +212,13 @@ in pages of 200 and the client walks them, so a book with a thousand notes is bo
 rather than one (ADR-0047). A CFI is never reused across books (ADR-0010, ADR-0022). The Android
 reader writes positions in a second dialect — Readium locators, in the `dialect` column — so this
 reader filters locator annotations out, never paints them, and resumes a locator progress by its
-`fraction` instead of resolving it as a CFI (ADR-0065).
+`fraction` instead of resolving it as a CFI (ADR-0066).
 
 ### The Android app
 
 `mobile/` is a native Android client: Expo SDK 58 with `expo prebuild` (the generated `android/`
 project is gitignored and rebuilt, never committed), React Native, and the Readium engine
-(`react-native-readium` 5.3.0 on Readium Kotlin 3.3.0 with pdfium; ADR-0064). There is no EAS.
+(`react-native-readium` 5.3.0 on Readium Kotlin 3.3.0 with pdfium; ADR-0065). There is no EAS.
 `mobile/app.config.js` takes `version` from the root `package.json` and derives `versionCode` as
 `major*10000 + minor*100 + patch` (0.3.2 → 302); `compileSdk` 37, `targetSdk` 36, `minSdk` 24.
 
@@ -227,7 +227,7 @@ a per-device bearer token (`POST /api/auth/device`) that the app keeps in the pl
 store. The token has a fixed 90-day life (`DEVICE_TOKEN_DAYS`, no sliding) and can be listed and
 revoked from another device (`GET`/`DELETE /api/auth/devices[/:id]`); rotating the credential
 revokes every token. The web's `httpOnly` cookie is untouched, and a bearer the server refuses
-never falls back to a cookie beside it (ADR-0064).
+never falls back to a cookie beside it (ADR-0065).
 
 The reader is Readium's, not the sheet's: EPUB opens in Readium's navigator with native text selection and a
 menu offering the four highlight colours (Moss, Sage, Sand, Opal) and Note, whose composer edits
@@ -237,13 +237,13 @@ Progress is debounced 900 ms and flushed when the app backgrounds and on unmount
 limits, both stated in the app: a PDF opens through pdfium but is read-only — Android's PDF
 navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
 Highlights and notes live in the desktop app*; bookmarks exist in both formats. And AZW3 is not
-read here at all: its route answers *AZW3 can only be read on the desktop app* (ADR-0065).
+read here at all: its route answers *AZW3 can only be read on the desktop app* (ADR-0066).
 
 Positions cross between engines in two dialects: the web writes CFIs, the phone writes Readium
 locators as JSON in the same `cfi` column with `dialect: 'locator'`. Each client paints only its
 own dialect. The phone lists desktop CFI annotations labelled *Created on the desktop reader*
 without painting them; the web filters locator rows out and resumes a locator progress by
-`fraction`/`section`, which is also how the two converge (ADR-0065).
+`fraction`/`section`, which is also how the two converge (ADR-0066).
 
 Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
 directory; an open that was never saved lands in the cache directory instead. Catalogue,
@@ -288,7 +288,7 @@ One release-only trap: R8 strips the Readium classes the native reader instantia
 reflection, and the release APK then crashes on entering the reader (`NoSuchMethodException` in
 `ReaderViewModel(Publication, Locator)`) while debug never reproduces it. `mobile/app.json` carries
 the keeps — `-keep class com.reactnativereadium.** { *; }` and `-keep class org.readium.** { *; }` —
-and they stay until a signed release build proves the reader opens without them (ADR-0066).
+and they stay until a signed release build proves the reader opens without them (ADR-0067).
 
 ### Desktop app
 
@@ -340,7 +340,7 @@ AAB in its own `android` job, and a publish job that needs `[package, android]` 
 `SHA256SUMS` over every installer and the Android artifacts and creates the GitHub Release with
 the `.deb`, the AppImage, the `.dmg`, the `.exe`, the `.apk`, the `.aab` and the sums attached;
 re-running it replaces the assets instead of duplicating the release. A pull-request build never
-packages — only the tag ships (ADR-0054, ADR-0056, ADR-0066; Android details under
+packages — only the tag ships (ADR-0054, ADR-0056, ADR-0067; Android details under
 [Android releases](#android-releases)). The installers are unsigned: macOS asks its usual
 unknown-developer question on first open and Windows SmartScreen warns about an unknown
 publisher, until the owner signs them with real certificates (ADR-0056).
@@ -390,7 +390,7 @@ reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
 (the moment the position was captured) and the server refuses one that is older than the stored row.
 A position or annotation may also carry `dialect` (`cfi`, the default, or `locator`); the string
-stays in the `cfi` field either way and the server treats it as opaque (ADR-0065). Device tokens
+stays in the `cfi` field either way and the server treats it as opaque (ADR-0066). Device tokens
 mint at `POST /api/auth/device` (username/password in, token out once) and authenticate as
 `Authorization: Bearer <token>` on every other route, ahead of the cookie.
 
@@ -698,11 +698,11 @@ public/
   vendor/foliate-js/      pinned engine + patched pdf.js, served as static ES modules
 mobile/
   app.config.js           version from the root package.json, derived versionCode, and the
-                          core-library-desugaring mod prebuild would otherwise drop (ADR-0064)
-  app.json                Expo base config: SDK levels, plugins, the R8 keeps (ADR-0066)
+                          core-library-desugaring mod prebuild would otherwise drop (ADR-0065)
+  app.json                Expo base config: SDK levels, plugins, the R8 keeps (ADR-0067)
   screens/                Setup, Login, Library, Book, Reader host, Settings
   reader/                 the Readium reader: pure rules (readerLogic.ts), route, screen
-  lib/offline/            SQLite store, files, queues and flush (ADR-0064)
+  lib/offline/            SQLite store, files, queues and flush (ADR-0065)
   theme/tokens.ts         generated by scripts/make-mobile-tokens.mjs (npm run tokens:mobile)
   assets/                 launcher icons generated by scripts/make-mobile-icons.mjs
 Dockerfile                one target: api (Node + SQLite + the built client)
@@ -749,7 +749,7 @@ guarded by that decision.
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 | `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
-| `mobile` | `mobile/`, `scripts/make-mobile-tokens.mjs`, `scripts/make-mobile-icons.mjs`, `scripts/check-tokens.mjs`, `package*.json` or a workflow changed | JDK 17 → `npm ci` (root and `mobile/`) → token guard → `typecheck:mobile` → `test:mobile` → `expo prebuild` → `./gradlew assembleDebug`. The debug APK is uploaded as a 7-day artifact. A native link failure never reaches `tsc`, so the build is compiled for real (ADR-0064) |
+| `mobile` | `mobile/`, `scripts/make-mobile-tokens.mjs`, `scripts/make-mobile-icons.mjs`, `scripts/check-tokens.mjs`, `package*.json` or a workflow changed | JDK 17 → `npm ci` (root and `mobile/`) → token guard → `typecheck:mobile` → `test:mobile` → `expo prebuild` → `./gradlew assembleDebug`. The debug APK is uploaded as a 7-day artifact. A native link failure never reaches `tsc`, so the build is compiled for real (ADR-0065) |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
 its required check, and a PR waiting on a check that will never appear is stuck forever — so the

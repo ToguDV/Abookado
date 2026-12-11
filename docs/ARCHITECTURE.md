@@ -10,7 +10,7 @@ metadata, uploads new books, and reads them in the browser (which is also the de
 window, online-only) or in the Android app. Progress, annotations and the books themselves live
 on the server and stay in sync across devices. There is no PWA any more: the worker, manifest
 and web offline store were retired when the desktop window made the browser client a renderer
-and offline reading moved to Android (ADR-0063).
+and offline reading moved to Android (ADR-0064).
 
 Formats in the actual library: **EPUB** (5 of 10 files), **PDF** (4), **AZW3** (1).
 
@@ -32,19 +32,19 @@ runtimes:
 ```
 src/            component sheet, served at /components — design system, simulated reading
 app/            the web client, served at / — session gate, library, imports, reader;
-                online-only, and the renderer the desktop window loads (ADR-0063)
+                online-only, and the renderer the desktop window loads (ADR-0064)
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped), which also
                 serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
 mobile/         the Android client: Expo prebuild, native Readium reader, per-book offline
-                (ADR-0064); android/ is generated and gitignored
+                (ADR-0065); android/ is generated and gitignored
 desktop/        the desktop shell's own screen: the address prompt, and nothing else (ADR-0050)
 electron/       the shell process: boot, the one address, the two windows and every policy they
                 obey, the menu — bundled by esbuild into dist-electron/ (ADR-0051)
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
                 the sheet is checked from its own registry (ADR-0035)
 public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules (and nothing
-                else under public/: no worker, no manifest, no icons — ADR-0063)
+                else under public/: no worker, no manifest, no icons — ADR-0064)
 ```
 
 The sheet is not the app. It is the visual contract the app will consume. Two Vite entries share
@@ -57,9 +57,9 @@ the project: the application answers `/`, the sheet answers `/components` (ADR-0
 | UI | React 19 + TypeScript 5.7 + Vite 6 + Tailwind 3 | already in place, token-guarded |
 | Server | Node/TS + SQLite (`better-sqlite3`) | one language, types shared with the client, synchronous SQLite is fast on local disk |
 | Reading engine | `foliate-js` (client-side) | see below |
-| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie; a per-device bearer token for the native client | one user; a door, not an identity system (ADR-0011, ADR-0017, ADR-0064) |
-| Web client | the same Vite build the server serves, loaded by the browser and by the Electron window | online-only renderer; offline moved to Android when the PWA retired (ADR-0063, ADR-0064) |
-| Android | Expo SDK 58 (prebuild, no EAS) + `react-native-readium` 5.3.0, StyleSheet on generated tokens | a native reader and a real offline store, where the web's worker was a second app (ADR-0064) |
+| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie; a per-device bearer token for the native client | one user; a door, not an identity system (ADR-0011, ADR-0017, ADR-0065) |
+| Web client | the same Vite build the server serves, loaded by the browser and by the Electron window | online-only renderer; offline moved to Android when the PWA retired (ADR-0064, ADR-0065) |
+| Android | Expo SDK 58 (prebuild, no EAS) + `react-native-readium` 5.3.0, StyleSheet on generated tokens | a native reader and a real offline store, where the web's worker was a second app (ADR-0065) |
 | Desktop shell | Electron 45 + electron-builder 26, the process bundled by esbuild | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050, ADR-0051) |
 
 ## The reader
@@ -134,7 +134,7 @@ surface, not the publisher's details.
 - A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
   opens at the text start.
 - **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the
-  default, every pre-existing row) or `'locator'` (migration 15, ADR-0065). The string stays in
+  default, every pre-existing row) or `'locator'` (migration 15, ADR-0066). The string stays in
   `cfi` either way and is opaque to the server. The web writes CFIs and filters locator
   annotations out of its list (never painted); Android writes Readium locator JSON, lists CFI
   annotations labelled *Created on the desktop reader* and never paints them. What converges
@@ -184,7 +184,7 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
 - **Device tokens (Android):** `POST /api/auth/device` verifies the same credential and mints a
   `ldt_` token (32 random bytes, base64url); the database keeps only its SHA-256, as with the
-  cookie (ADR-0064). The guard reads `Authorization: Bearer` **first and alone** — an invalid
+  cookie (ADR-0065). The guard reads `Authorization: Bearer` **first and alone** — an invalid
   bearer is a `401`, never a fall-through to a cookie beside it — and only a request with no
   `Authorization` header reaches the cookie. A token's expiry is **fixed** at mint
   (`DEVICE_TOKEN_DAYS`, 90 by default; it does not slide), revocation is a `revoked_at` stamp
@@ -261,7 +261,7 @@ Rules that are not optional:
 
 `app/` is one Vite entry served at `/`, no router. It asks `/api/auth/me` once, shows
 `LoginScreen` or the library, and keeps the cookie as the only source of session truth. It is
-**online-only** (ADR-0063): the same build is the desktop window's renderer, so it registers no
+**online-only** (ADR-0064): the same build is the desktop window's renderer, so it registers no
 worker, keeps no offline store and queues no writes. Everything below that needs a network is
 true of it; offline reading is Android's section, not this one's.
 
@@ -298,7 +298,7 @@ true of it; offline reading is Android's section, not this one's.
   to the API under the id the client minted; there is no queue and no *Not synced* state here.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
-- **Offline** — none, on purpose (ADR-0063). The worker, manifest, IndexedDB store and
+- **Offline** — none, on purpose (ADR-0064). The worker, manifest, IndexedDB store and
   `localStorage` snapshots are deleted; a dead network is a failed load, classified by the
   desktop shell (ADR-0055) or an error here. The offline implementation that was ADR-0031's
   subject now lives on Android, in a different shape (SQLite + files, next section).
@@ -308,7 +308,7 @@ true of it; offline reading is Android's section, not this one's.
   cannot resurrect what the other device removed. Neither difference reaches the client as a
   conflict prompt: the server orders the writes and the next list read is the merge (ADR-0040).
   Across engines the position string itself does not converge — only `fraction`/`section` and
-  capture time do (ADR-0065, gap 6).
+  capture time do (ADR-0066, gap 6).
 
 ## Android app (shipped)
 
@@ -319,7 +319,7 @@ CI; core-library desugaring is a local mod in `mobile/app.config.js` because the
 to build without it). No EAS. `version` comes from the root `package.json`; `versionCode` is
 `major*10000 + minor*100 + patch`. The engine is `react-native-readium` 5.3.0 (Readium Kotlin
 3.3.0 + pdfium, Nitro modules): `compileSdk` 37, `targetSdk` 36, `minSdk` 24, Kotlin 2.3.20,
-JitPack for Readium (ADR-0064).
+JitPack for Readium (ADR-0065).
 
 - **Connection** — Setup takes the server address, Login signs in once with username/password,
   and the app stores the minted device token in the platform secure store (never the password).
@@ -334,7 +334,7 @@ JitPack for Readium (ADR-0064).
   **read-only** — Android's PDF navigator exposes no selection — under the standing notice
   *PDFs are read-only on Android. Highlights and notes live in the desktop app*; bookmarks work
   in both formats. AZW3 is not read: `ReaderRoute` answers *AZW3 can only be read on the desktop
-  app* (ADR-0065). Desktop CFI annotations are listed, labelled *Created on the desktop reader*,
+  app* (ADR-0066). Desktop CFI annotations are listed, labelled *Created on the desktop reader*,
   and never painted (`mobile/reader/readerLogic.ts`).
 - **Offline (Android only)** — SQLite (`library.db`: catalogue capped at the newest 1000,
   positions, annotations, three queues) plus files: a saved book's bytes in `documentDirectory`,
@@ -355,7 +355,7 @@ JitPack for Readium (ADR-0064).
   `dist-packages/`; `release.yml`'s `android` job supplies JDK 17, the Android SDK and the four
   `ANDROID_*` secrets, and `publish` needs `[package, android]`. The R8 keeps for
   `com.reactnativereadium.**` and `org.readium.**` are load-bearing: without them the release
-  build crashes entering the reader and debug never reproduces it (ADR-0066).
+  build crashes entering the reader and debug never reproduces it (ADR-0067).
 
 ## Desktop shell (shipped)
 
@@ -384,7 +384,7 @@ main-frame load of the origin in force that fails is classified in `policy.ts` �
 or a certificate this machine refuses, or neither — and puts the setup window back with that
 sentence and the failing address on it, the library window closed rather than kept on Chromium's
 error page behind it; the setup window's own `app://` loads have no handler to recurse into
-(ADR-0055). There is no worker to answer an offline boot any more (ADR-0063).
+(ADR-0055). There is no worker to answer an offline boot any more (ADR-0064).
 
 Three platforms, each packaged on a runner of its own OS: `deb` and `AppImage` on Linux, a
 `dmg` on macOS, and an assisted per-user NSIS installer on Windows, all from `electron-builder`
@@ -394,7 +394,7 @@ into `dist-packages/` with the icon set each platform requires (`icon.png`, `ico
 `v*.*.*` tag, whose three-leg matrix builds each installer where its tools live, whose
 `android` job adds the signed APK and AAB, and whose publish job (`needs: [package, android]`)
 adds one `SHA256SUMS` over all of them and creates the GitHub Release (ADR-0054, ADR-0056,
-ADR-0066). The builds are unsigned — macOS states `identity: null` and `notarize: false`
+ADR-0067). The builds are unsigned — macOS states `identity: null` and `notarize: false`
 explicitly so CI never half-signs, and Windows simply configures no signing — so Gatekeeper
 and SmartScreen each ask their unknown-publisher question until the owner signs with real
 certificates, which is a manual step, not a build setting (ADR-0056).
@@ -499,7 +499,7 @@ A real Chromium against the same 128 MB / 0.25 core stack: sign in and the shelf
 opens in 1.1 s, and the 2 MB PDF paints its first page in 1.1 s over **eight** `206` responses,
 and no request fails. That check is `perf/browser.mjs`, and it is the one that found the
 deployment bug below. (Measured while the PWA existed; the worker it then exercised is retired
-— ADR-0063 — and the API numbers are unaffected.)
+— ADR-0064 — and the API numbers are unaffected.)
 
 The container that now serves both surfaces: **326 MB image**, **~30 MB** of its 512 MB ceiling at
 boot (cgroup `memory.current`/`memory.peak`, page cache counted) and **44 MB** after a page load,
@@ -552,7 +552,7 @@ the compression table), and no static file advertises a range at all (`acceptRan
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is Android-only and per book. The web client has no offline mode at all (ADR-0063):
+1. Offline is Android-only and per book. The web client has no offline mode at all (ADR-0064):
    a dead network is a failed load there. On the phone, a saved book carries the annotation list
    the device last read, so an offline open draws the highlights, notes and bookmarks it already
    had — plus the creates still waiting to send, minus the removals it already decided. The copy
@@ -601,18 +601,18 @@ this list by number.
 
 5. PDF annotations on Android. The phone opens PDFs read-only: Android's PDF navigator exposes
    no selection, so there are no highlights or notes there, only bookmarks and the standing
-   notice (ADR-0065). The same book's PDF annotations made on the desktop are locator-less CFIs
+   notice (ADR-0066). The same book's PDF annotations made on the desktop are locator-less CFIs
    this client cannot paint either (gap 6).
 
 6. Annotations do not cross engines. A highlight or note made on the web stores a CFI; made on
    Android it stores a Readium locator, and each client paints only its own dialect: the web
    filters locator rows out of its list, the phone lists CFI rows labelled *Created on the
-   desktop reader* and does not paint them (ADR-0065). The rows, excerpts, colours and notes
+   desktop reader* and does not paint them (ADR-0066). The rows, excerpts, colours and notes
    are all on the server and listed (web-side filtered); the passage is invisible in the other
    reader until a locator↔CFI mapping exists.
 
 7. AZW3 on Android. Readium here opens EPUB and PDF; an AZW3 book's route answers *AZW3 can
-   only be read on the desktop app* (ADR-0065). AZW3 remains readable in the web/desktop
+   only be read on the desktop app* (ADR-0066). AZW3 remains readable in the web/desktop
    reader over foliate-js.
 
 8. Reopening a paginated EPUB at a *range* CFI lands at the start of the range, not where

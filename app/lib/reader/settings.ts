@@ -53,6 +53,12 @@ export function applyReaderSettings(
 
   renderer.setAttribute('margin', `${marginPixels[value.margins]}px`)
   renderer.setAttribute('gap', '7%')
+  /* the paginator's settle slides (a swipe's lift, a toolbar/keyboard turn)
+     only animate when this attribute is present; without it every turn
+     teleported to the page boundary (ADR-0063). The engine drops the slide
+     to an instant jump under `prefers-reduced-motion`. Fixed-layout
+     rendering has no swipe or slide to switch on. */
+  renderer.setAttribute('animated', '')
 
   const background = readerColor(value.theme, 'bg')
   const ink = readerColor(value.theme, 'ink')

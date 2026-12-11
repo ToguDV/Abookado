@@ -18,7 +18,7 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | 8 | Resume a paginated EPUB at the exact position (gap 8) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-device e2e asserts the exact resume, not only end-of-exchange convergence. |
 
 Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 6 each change a decision in
-ADR-0065, so each carries its ADR in the same branch (`AGENTS.md`).
+ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`).
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
@@ -58,11 +58,11 @@ none of it is mistaken for done:
   stay (ADR-0059); it stays unless custom-drawn handles are ever decided on.
 - **Back up the Android keystore.** The keystore at `~/.config/abookado` (alias `abookado`)
   and its passwords, in a second place outside this machine and outside the repo. If they are
-  lost, no APK can ever update an installed one (ADR-0066). Done when a restore from the backup
+  lost, no APK can ever update an installed one (ADR-0067). Done when a restore from the backup
   alone can sign a build — tested, not eyeballed.
 - **Cut the first tag with the `android` job.** v0.3.2's APK/AAB were built and signed locally;
   the next `vX.Y.*` tag is the first run of `release.yml`'s android leg in CI. Watch it publish
-  the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0066).
+  the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0067).
 - **Run the APK on a real phone.** Install the signed APK on a physical Android device and do
   the touch paths no emulator proves: long-press selection and the colour menu, dragging a
   highlight's handles, an offline save + airplane-mode read + reconnect sync, and a PDF turning
@@ -87,7 +87,7 @@ none of it is mistaken for done:
   The sheet is the visual contract; wiring a parser into `src/` is a review reject.
 - **Re-vendoring `foliate-js`.** A procedure, not a feature: `public/vendor/foliate-js/VENDORED.md`
   owns it, including the `pdf.js` patches. There is no precache list to regenerate: the worker
-  was retired (ADR-0063).
+  was retired (ADR-0064).
 - **Golden images for the sheet.** The new spec asserts structure, the keyboard and the theme
   swap; a pixel baseline is still a separate decision (ADR-0035).
 - **A router, a state library, a CSS-in-JS runtime.** Out of scope by `AGENTS.md`, and nothing above

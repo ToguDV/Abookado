@@ -134,8 +134,8 @@ bind it; the eleven rules above bind `src/` (and, through composition, `app/`).
   table. The five registration steps in `AGENTS.md` are for `src/` components only. A new visual
   primitive the sheet needs still belongs in `src/` with its specimen; a phone-only arrangement
   belongs in `mobile/` and is proven by `npm run test:mobile` (and, for native changes, a
-  signed release build — ADR-0066), not by the sheet.
+  signed release build — ADR-0067), not by the sheet.
 - **Reader rules carry over.** Positions and annotations are keyed by book id; the phone writes
-  the `locator` dialect and never interprets a CFI (ADR-0065), and an annotation's id is minted
+  the `locator` dialect and never interprets a CFI (ADR-0066), and an annotation's id is minted
   where it is created. The pure decisions live in `mobile/reader/readerLogic.ts` and
   `mobile/lib/offline/queue.ts` so plain Node tests can reach them.

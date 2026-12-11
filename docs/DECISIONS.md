@@ -1018,7 +1018,7 @@ importers never look inside a book. The engine does.
 
 ## ADR-0031 — The shell is a service worker; a book is offline only when saved
 
-**Status** Superseded by ADR-0063 · 2026-12-02 · implements ADR-0012
+**Status** Superseded by ADR-0064 · 2026-12-02 · implements ADR-0012
 
 **Context.** ADR-0012 decided the shape — installable shell, explicit per-book download, last
 write wins — and then nothing was built. The app could only be used with a network: a cold start
@@ -1340,7 +1340,7 @@ fine and the bundle still builds.
 
 ## ADR-0036 — pdf.js is warmed when a PDF is saved, not at install
 
-**Status** Superseded by ADR-0063 · 2026-12-05 · amends the precache in ADR-0031, narrows gap 1
+**Status** Superseded by ADR-0064 · 2026-12-05 · amends the precache in ADR-0031, narrows gap 1
 
 **Context.** ADR-0031 precached the foliate modules at install so a saved book opens on the first
 offline visit, and deliberately left `vendor/pdfjs/` out: 5.3 MB that "caches itself the first time
@@ -3552,10 +3552,74 @@ unchanged:
 - Real-device confirmation on the POCO remains on the manual list, as with ADR-0061:
   the harness drives synthesized touches, and the phone's own feel is the owner's
   verdict to give.
+## ADR-0063 — A swipe settles with a slide, across sections too
+
+**Status** Accepted · 2026-12-11
+
+**Context.** The paginator already owned a settle animation — `animate()` over 300 ms,
+gated on an `animated` attribute upstream demos set — but the app never set that
+attribute, so the gate was dead: a swipe's lift teleported. Measured in the smoke
+harness (frame x sampled from the lift): one sample at the drag's end (−1416), the
+next at the settled page (−2336), nothing between. Toolbar and keyboard turns jumped
+the same way. Within a section the finger drags the page directly, so the teleport
+was only ever the remainder of the turn; at a section edge it was worse, because the
+snap first slid (had it animated at all) onto the blank sentinel page past the
+section's last text page and then cut to the next section's first page.
+
+**Decision.**
+
+- **The app sets `animated` on the paginator renderer** in `applyReaderSettings`
+  (the fixed-layout renderer is untouched: it has no touch handlers and no slide).
+  The settle then applies in both `page-swipe` sensitivities — it is the finish of
+  the gesture, not its triggering.
+- **Paginator patch 5, extended (timing).** The slide's duration scales with the
+  travel left instead of taking a full page-turn's 300 ms for a few pixels: 90 ms
+  plus 210 ms per page of remaining distance for a default settle. A snap passes
+  velocity-aware timing: a flick (≥ 0.8 px/ms at the lift — above the 0.6 px/ms steady
+  synthesizes for a deliberate travel under ADR-0062, which is a commit signal, not a
+  speed) eases out from the
+  finger's own speed — `2 × distance / speed`, clamped to 90–320 ms, which is
+  easeOutQuad's opening speed — while a slow lift, which has no speed to continue,
+  accelerates gently from rest on easeInOutQuad and takes the distance-scaled
+  duration. A new touch or scroll command cancels a slide still settling (a
+  generation token on the paginator), so a fast second swipe takes the page from
+  the first instead of fighting its animation. Under `prefers-reduced-motion` the
+  slide is instant, as it already was on a hidden page.
+- **Paginator patch 5, extended (section edges).** A touch snap that commits to the
+  blank sentinel page past a section's edge no longer slides onto that blank and
+  cuts. It loads the adjacent section, places that section's sentinel blank at
+  exactly the partial travel the finger already made into the old section's blank
+  (the two blanks are the same page background, so the swap is invisible), and
+  slides the remainder into the first (or last) text page. One continuous turn
+  across the boundary, with no blank screen in between.
+- **The shell cache bumps** (`v5` → `v6`; ADR-0062 took `v5` for its retune) so the
+  patched precached engine replaces the old one on the first load after a deploy.
+
+**Consequences.**
+
+- **Anchors stay instant.** TOC jumps, search results and selection scrolling take
+  the non-`snap`, non-`smooth` path and never animated; only a swipe's settle and a
+  programmatic page turn slide.
+- **A programmatic turn at a section edge keeps the upstream sequence** — slide to
+  the sentinel blank, then the adjacent section placed on its first page. The
+  slide-through placement is a touch-snap behaviour: it needs the finger's partial
+  travel to preserve, which a button press does not have (it would still work with
+  a full page of travel, at the cost of a second full slide; not taken).
+- **Fixed layout (PDF, AZW3, pre-paginated EPUB) is unchanged:** its renderer has
+  no swipe handling at all, so there is no gesture to settle and a page swap stays
+  instant. Giving it one is a separate decision, not this one.
+- **Rapid programmatic turns are still dropped while one settles** (`#locked`);
+  a touch during a settle cancels the slide and drags from wherever the page is.
+- **The regression test samples the lift**: a flick forward and a slow snap-back
+  must each pass through intermediate frame positions in steps well below the
+  remaining distance (red on the old code: two samples, 920 px apart, no step
+  between), and a flick at Chapter 1's last page must land on Chapter 2's first
+  page — heading and counter — with the section on screen.
+
 
 ---
 
-## ADR-0063 — The browser is the desktop renderer's surface; the PWA is retired
+## ADR-0064 — The browser is the desktop renderer's surface; the PWA is retired
 
 **Status** Accepted · 2026-12-11 · supersedes ADR-0031 and ADR-0036
 
@@ -3568,7 +3632,7 @@ and the worker was a second copy of the app to keep in sync: two precache lists 
 `public/sw.js` that had to be hand-updated at every re-vendor, a shell-cache `VERSION` bump
 consequential enough that ADR-0060, ADR-0061 and ADR-0062 each recorded one, and a stale-while-
 revalidate shell that could serve yesterday's engine on a phone (ADR-0061's PWA-vs-tab note).
-Meanwhile offline reading got a real home: the Android client (ADR-0064) stores books as files
+Meanwhile offline reading got a real home: the Android client (ADR-0065) stores books as files
 and everything else as SQLite rows, with no cache-list to maintain.
 
 **Decision.**
@@ -3581,7 +3645,7 @@ and everything else as SQLite rows, with no cache-list to maintain.
 - **The web client's job is restated:** it is the renderer the Electron library window loads
   from the owner's server (ADR-0050), and the same build is what a browser gets. `/components`
   (the sheet) is unchanged.
-- **Offline reading is Android's** (ADR-0064): per-book files plus a SQLite store and queues
+- **Offline reading is Android's** (ADR-0065): per-book files plus a SQLite store and queues
   in `mobile/lib/offline/`, under the same capture-time and tombstone rules (ADR-0023,
   ADR-0040) the worker queues obeyed.
 
@@ -3602,11 +3666,11 @@ and everything else as SQLite rows, with no cache-list to maintain.
 
 ---
 
-## ADR-0064 — An Android client: Expo prebuild, the native Readium engine, a token per device
+## ADR-0065 — An Android client: Expo prebuild, the native Readium engine, a token per device
 
 **Status** Accepted · 2026-12-11
 
-**Context.** Offline reading needed a home that is not a browser cache (ADR-0063). The phone
+**Context.** Offline reading needed a home that is not a browser cache (ADR-0064). The phone
 also needs what the web reader cannot give it: a native text-selection surface with real
 annotations on Android, a PDF renderer that needs no 3.7 MB of JavaScript, and storage that
 survives the OS evicting caches — the Android contract, not the PWA one. Options were a
@@ -3657,7 +3721,7 @@ no cookie jar to keep and no reason to share with its browser.
   through pdfium → dark mode. The suites that prove the rest: 152 server tests, 31 browser
   smoke tests, 58 Electron tests, 43 mobile tests, four typechecks, token guard, `expo-doctor`
   20/20, and CI's prebuild + `assembleDebug`.
-- Two engines now read one book (ADR-0065), and the Android PDF navigator's limits (read-only)
+- Two engines now read one book (ADR-0066), and the Android PDF navigator's limits (read-only)
   and AZW3's absence (gaps 5 and 7) are the price of the native surface.
 - The token is a second credential to reason about — deliberately: fixed, hashed, revocable,
   and dead the moment the password rotates. `last_used_at` moves at most hourly so the lookup
@@ -3668,7 +3732,7 @@ no cookie jar to keep and no reason to share with its browser.
 
 ---
 
-## ADR-0065 — Two position dialects share one shelf
+## ADR-0066 — Two position dialects share one shelf
 
 **Status** Accepted · 2026-12-11
 
@@ -3715,7 +3779,7 @@ silent (a wrong restore, a highlight painted at a wrong passage) rather than thr
 
 ---
 
-## ADR-0066 — The Android release is signed in CI and publishes APK and AAB
+## ADR-0067 — The Android release is signed in CI and publishes APK and AAB
 
 **Status** Accepted · 2026-12-11
 
