@@ -23,11 +23,15 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
 4. `pdf.js` clears the page's `.textLayer` before rebuilding it. This handler used to append a
    second copy on every zoom; the old spans stayed in the document at the old scale, so a CFI
    built against them pointed at text that was no longer where it was drawn (ADR-0034).
-5. `paginator.js` leaves a selection-handle drag alone and swipes less eagerly (ADR-0059).
-   Once the browser reports the selection moving under a still-downed finger, the touch is a
-   handle drag: no scroll, no snap. The first selectionchange or two after `pointerdown` no
-   longer turn the page — the browser placing the focus can step momentarily backward at the
-   top of a page, and the old debounce answered it with `prev()` mid-gesture. With
+5. `paginator.js` leaves a selection-handle drag alone and swipes less eagerly (ADR-0059,
+   amended by ADR-0060). Once the browser reports the selection moving under a still-downed
+   finger, the touch is a handle drag: no scroll, no snap. No selectionchange under a held
+   finger turns the page at all — upstream's debounced `checkPointerSelection` answered a
+   selection past the visible range with `prev()`/`next()` mid-gesture, and ADR-0059's guard
+   (ignore the first change or two of a touch) did not survive a live input stream: a real
+   drag accumulates changes within moments, measured on a CDP-touch harness with genuine
+   browser selectionchanges (page identity moved backwards during a held-touch pause).
+   Extending a selection across a page is now: lift, turn the page, continue. With
    `page-swipe="steady"` (the default; the app's reader setting) a swipe must travel past
    24 px before the page follows the finger, a cross-axis-dominant gesture never engages,
    and a lift slower than 0.5 px/ms snaps by position alone; `page-swipe="sensitive"`

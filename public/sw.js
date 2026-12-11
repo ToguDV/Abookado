@@ -16,7 +16,7 @@
  * the address carries the jacket's version (ADR-0044). A bump is also what
  * evicts a `/` entry an older worker stored from a `/components/` visit.
  */
-const VERSION = 'v2'
+const VERSION = 'v3'
 const SHELL = `library-shell-${VERSION}`
 const COVERS = 'library-covers'
 
