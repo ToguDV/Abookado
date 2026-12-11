@@ -264,9 +264,14 @@ The display face is the system serif — Fraunces does not travel in the APK
 ```bash
 npm ci --prefix mobile
 npm --prefix mobile run prebuild   # generate mobile/android/ (CI does this too)
-npm --prefix mobile run android    # build and install on a connected device/emulator
 npm run typecheck:mobile && npm run test:mobile
+(cd mobile/android && ./gradlew assembleDebug)   # compile-only: proves the native link, as CI does
 ```
+
+Locally the app is compiled, never run in an emulator: `assembleDebug` above is the whole local
+native proof, the same step CI runs. To run the app, install the APK on a physical Android device.
+There is no emulator step on this PC (ADR-0068); an emulator on GitHub's runners is the one place
+one is still allowed.
 
 ### Android releases
 

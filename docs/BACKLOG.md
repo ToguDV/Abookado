@@ -63,11 +63,12 @@ none of it is mistaken for done:
 - **Cut the first tag with the `android` job.** v0.3.2's APK/AAB were built and signed locally;
   the next `vX.Y.*` tag is the first run of `release.yml`'s android leg in CI. Watch it publish
   the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0067).
-- **Run the APK on a real phone.** Install the signed APK on a physical Android device and do
-  the touch paths no emulator proves: long-press selection and the colour menu, dragging a
-  highlight's handles, an offline save + airplane-mode read + reconnect sync, and a PDF turning
-  pages read-only. The emulator pass (setup → login → EPUB → highlight synced → PDF → dark
-  mode) is the checklist; a device is the verdict.
+- **Run the APK on a real phone.** Install the signed APK on a physical Android device and walk
+  setup → login → EPUB → highlight synced → PDF → dark mode, then the touch paths only a real
+  device proves: long-press selection and the colour menu, dragging a highlight's handles, an
+  offline save + airplane-mode read + reconnect sync, and a PDF turning pages read-only. There is
+  no emulator pass to prepend locally — emulators are banned on this PC and allowed only on
+  GitHub's runners (ADR-0068); here a device is both the checklist and the verdict.
 - **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
   a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
   prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by
