@@ -271,7 +271,7 @@ npm run typecheck:mobile && npm run test:mobile
 ### Android releases
 
 Releasing is the same `vX.Y.Z` tag as the desktop installers. `release.yml`'s `android` job
-(JDK 17, `android-actions/setup-android`, `npm ci` at the root and in `mobile/`, then
+(JDK 17, the runner's preinstalled Android SDK, `npm ci` at the root and in `mobile/`, then
 `npm run android:release`) builds the signed APK and AAB; `publish` now needs `[package, android]`
 and adds both to `SHA256SUMS` and the GitHub Release. The artifacts are
 `Library-<version>-android.apk` (universal, ~117 MiB) and `Library-<version>-android.aab`

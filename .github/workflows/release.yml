@@ -143,7 +143,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      # The ubuntu runner ships the Android SDK and exports ANDROID_HOME;
+      # android-actions/setup-android@v3 dies asking sdkmanager for the removed
+      # `tools` package. Gradle downloads the platform/build-tools it needs.
 
       - name: The tag is the package version
         shell: bash
