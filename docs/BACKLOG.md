@@ -22,6 +22,40 @@ as well, and the table above is empty of technical items until the next one is t
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
 
+---
+
+## Manual — needs the owner's hand
+
+The table above is empty because nothing technical is queued: gaps 5–9 shipped (#58–#63) and
+the headless-last-wave ask shipped with them (#62). What remains is not code an agent can write
+or verify from a Linux box. It is recorded here so none of it is mistaken for done:
+
+- **Cut the next release by tag.** Bump `version` in `package.json` by PR, merge, then
+  `git tag vX.Y.Z && git push origin vX.Y.Z`. That push is also the first real run of the
+  macOS and Windows legs of `release.yml` (ADR-0056) — until a tag exists, those installers
+  have been configured and parsed, never built by CI.
+- **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
+  and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
+  `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
+  asks its unsigned-app question on first open.
+- **Sign the Windows installer.** A code-signing certificate as a CI secret plus the
+  `signtoolOptions` block it unlocks. Until then SmartScreen warns about an unknown publisher.
+- **Witness the first installs.** Install the `.dmg` on a real Mac (drag to Applications,
+  first-open Gatekeeper) and the `.exe` on a real Windows machine (per-user install, shortcuts)
+  once. CI builds both; nobody has run either on its own OS yet.
+- **Check the touch paths on a real WebKit device.** On iPhone/iPad Safari: long-press to
+  select, lift the finger (the ordering gap 6 was measured in a harness, and the fix is
+  verified in headless Chromium only), drag a handle and tap a colour while it settles, open
+  the palette and press Escape with it unfocused. While there, open a two-page-spread
+  pre-paginated EPUB at a zoom ≠ 100% and select text — gap 7's fix is verified on a
+  single-page fixture in Chromium, and both derivations are per-frame but unmeasured on
+  WebKit layout. `offsetWidth` under a CSS transform in a shadow iframe is the one assumption
+  only a device can confirm.
+- **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
+  a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
+  prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by
+  a human eye yet.
+
 
 ---
 
