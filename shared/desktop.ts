@@ -10,10 +10,39 @@
 
 export type DesktopSource = 'environment' | 'saved' | null
 
+/**
+ * Why a library load failed, in the three sentences the setup screen can
+ * act on differently: nothing answered, this machine refused the
+ * certificate, or something else went wrong before a page arrived.
+ *
+ * The kind is decided in the main process (`electron/policy.ts`); the
+ * sentences travel with it so the screen never re-derives a verdict from a
+ * net error code it should not know exists. `address` is the origin that
+ * failed — what the screen prefills and offers to retry — and `code` is
+ * Chromium's number, carried for the log line rather than for display.
+ */
+export type LoadFailureKind = 'unreachable' | 'certificate' | 'failed'
+
+export type LoadFailure = {
+  kind: LoadFailureKind
+  code: number
+  address: string
+  title: string
+  message: string
+}
+
 export type DesktopState = {
   server: string | null
   source: DesktopSource
   overrideError: string | null
+  /**
+   * The library load that just failed, when the setup window is being put
+   * back because of one. One-shot: the main process clears its copy on the
+   * first authorised `readState`, so a later read — the menu reopening this
+   * screen, a reload — does not resurrect a failure the owner has already
+   * been shown and acted on. Absent or `null` on every other read.
+   */
+  loadFailure?: LoadFailure | null
   configPath: string
   version: string
 }

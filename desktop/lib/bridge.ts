@@ -5,7 +5,14 @@
  *  types and the channel names both ends compile against. */
 import type { DesktopApi, DesktopState, Probe } from '../../shared/desktop'
 
-export type { DesktopApi, DesktopSource, DesktopState, Probe } from '../../shared/desktop'
+export type {
+  DesktopApi,
+  DesktopSource,
+  DesktopState,
+  LoadFailure,
+  LoadFailureKind,
+  Probe,
+} from '../../shared/desktop'
 
 declare global {
   interface Window {

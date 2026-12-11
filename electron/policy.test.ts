@@ -5,14 +5,23 @@
  * port added: the external handoff (which had no test there because its clock
  * was a static inside a function) and the `(n)` counter. `policy.ts`
  * imports nothing from `electron`, so `node:test` is enough to hold it to its
- * word.
+ * word. The load-failure classification (ADR-0055) is the last group: which
+ * sentence a dead address, a refused certificate and an unknown code each
+ * get, pinned by code because Chromium's numbers are the whole input.
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { allows, ExternalHandoff, externalTarget, file_name_for, unique } from './policy.ts'
+import {
+  allows,
+  classifyLoadFailure,
+  ExternalHandoff,
+  externalTarget,
+  file_name_for,
+  unique,
+} from './policy.ts'
 
 const ADDRESS = 'https://library.example'
 
@@ -165,4 +174,69 @@ test('a free name is taken, a busy one counts beside it', () => {
   /* a name with no extension is counted as a whole */
   writeFileSync(join(dir, 'notes'), '')
   assert.equal(unique(join(dir, 'notes')), join(dir, 'notes (1)'))
+})
+
+test('a dead address is classified as one that did not answer', () => {
+  /* refused, unresolved, unreachable, timed out — and the relatives that
+     mean the same thing at the other end of the same attempt */
+  for (const code of [-102, -105, -109, -118, -101, -137]) {
+    const failure = classifyLoadFailure(code, 'https://library.example/reader?book=7')
+    assert.equal(failure.kind, 'unreachable', `code ${code}`)
+    assert.equal(failure.code, code)
+    /* the address is the origin, without the path the window asked for */
+    assert.equal(failure.address, 'https://library.example')
+    assert.equal(failure.title, 'That address did not answer')
+  }
+})
+
+test('a certificate this machine refuses is classified as one', () => {
+  /* Chromium reserves -200…-299 for certificate errors: a name mismatch
+     (-200), a date outside validity (-201), an untrusted authority (-202),
+     errors in the certificate itself (-203) and the relatives beyond them */
+  for (const code of [-200, -201, -202, -203, -211, -214, -299]) {
+    const failure = classifyLoadFailure(code, 'https://library.example/')
+    assert.equal(failure.kind, 'certificate', `code ${code}`)
+    assert.equal(failure.title, 'The certificate was refused')
+  }
+  /* either side of the range is a different failure */
+  assert.equal(classifyLoadFailure(-199, ADDRESS).kind, 'failed')
+  assert.equal(classifyLoadFailure(-300, ADDRESS).kind, 'failed')
+})
+
+test('anything else is the generic failure, and says so', () => {
+  /* aborted, a TLS protocol error, a cache miss, no code at all, and a code
+     nobody has enumerated: the setup window still comes back, but the
+     sentence must not claim a cause the number does not carry */
+  for (const code of [-3, -107, -404, 0, 999, -9999]) {
+    const failure = classifyLoadFailure(code, 'https://library.example/')
+    assert.equal(failure.kind, 'failed', `code ${code}`)
+    assert.equal(failure.title, 'The library could not load')
+  }
+})
+
+test('the three kinds carry three different sentences', () => {
+  const titles = new Set([
+    classifyLoadFailure(-102, ADDRESS).title,
+    classifyLoadFailure(-202, ADDRESS).title,
+    classifyLoadFailure(-404, ADDRESS).title,
+  ])
+  assert.equal(titles.size, 3)
+  const messages = new Set([
+    classifyLoadFailure(-102, ADDRESS).message,
+    classifyLoadFailure(-202, ADDRESS).message,
+    classifyLoadFailure(-404, ADDRESS).message,
+  ])
+  assert.equal(messages.size, 3)
+})
+
+test('the failing address is the classification’s origin, whatever the URL carried', () => {
+  assert.equal(
+    classifyLoadFailure(-118, 'http://127.0.0.1:8787/reader?book=7#top').address,
+    'http://127.0.0.1:8787',
+  )
+  assert.equal(classifyLoadFailure(-105, ADDRESS).address, ADDRESS)
+  /* no http(s) origin to reduce to: the raw string is all there is, and
+     `windows.ts` never classifies one — it refuses a URL that is not the
+     origin in force before this is called */
+  assert.equal(classifyLoadFailure(-102, 'not a url').address, 'not a url')
 })

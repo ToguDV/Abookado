@@ -28,6 +28,10 @@
  *   `Content-Disposition`, and that name is the *server's* choice of a path on
  *   this machine: only its last component is kept, so a `..` in it cannot walk
  *   out of the download directory.
+ * - **A failed load is not a page.** When the library's main frame cannot load
+ *   at all, the window closes and the setup window comes back carrying the
+ *   classified failure (ADR-0055): Chromium's error page is a surface this
+ *   app does not ship, and the way out of it was only ever the menu.
  */
 import {
   BrowserWindow,
@@ -41,8 +45,9 @@ import {
 import { join } from 'node:path'
 import { APP_HOST, APP_SCHEME, SETUP_URL } from './appProtocol.ts'
 import type { Origin } from './config.ts'
-import { ExternalHandoff, allows, file_name_for, unique } from './policy.ts'
+import { classifyLoadFailure, ExternalHandoff, allows, file_name_for, unique } from './policy.ts'
 import * as state from './state.ts'
+import type { LoadFailure } from '../shared/desktop.ts'
 
 const SETUP_TITLE = 'Library — Connect'
 const SETUP_SIZE = { width: 760, height: 720, minWidth: 440, minHeight: 600 } as const
@@ -74,6 +79,26 @@ const PRIVILEGES: WebPreferences = {
 
 let setup: BrowserWindow | null = null
 let library: BrowserWindow | null = null
+
+/**
+ * The library load that most recently failed, held until the setup screen
+ * asks for state — the failure surface of ADR-0055, and main-process memory
+ * only: it is an event, not a setting, so nothing writes it to `desktop.json`
+ * and a relaunch starts with none pending. `main.ts` reads it through
+ * `takeLoadFailure`, which clears it: one-shot, because the screen copies
+ * the failure into its own state when it reads it, and a copy re-served on
+ * every later read would resurrect a stale danger over an address the owner
+ * has since corrected. While it sits unread — the setup window itself
+ * failed to open, say — it stays, because only a read consumes it.
+ */
+let pendingFailure: LoadFailure | null = null
+
+/**
+ * One failure is being handled at a time. Reopening the setup window and
+ * closing this one both stir further load events in the window being torn
+ * down; without the flag the handler would chase its own tail.
+ */
+let handlingFailure = false
 
 /**
  * Where the address in force is read from. `main.ts` owns it — an origin, the
@@ -151,7 +176,7 @@ export function libraryWindow(origin: Origin): BrowserWindow {
   const open = live(library)
   if (open !== null) {
     open.setTitle(titleFor(origin))
-    load(open, origin.href)
+    load(open, origin.href, true)
     open.show()
     open.focus()
     closeSetup()
@@ -178,6 +203,7 @@ export function libraryWindow(origin: Origin): BrowserWindow {
     event.preventDefault()
   })
   guard(window, permitsLibrary)
+  watchLoadFailures(window)
   hardenSession(window.webContents.session)
   state.track(window)
   keepsZoom(window)
@@ -185,7 +211,7 @@ export function libraryWindow(origin: Origin): BrowserWindow {
   window.on('closed', () => {
     library = null
   })
-  load(window, origin.href)
+  load(window, origin.href, true)
   closeSetup()
 
   return window
@@ -224,6 +250,21 @@ export function targetWindow(): BrowserWindow | null {
 export function setupContents(): WebContents | null {
   const open = live(setup)
   return open === null ? null : open.webContents
+}
+
+/**
+ * The pending load failure, taken: whoever reads it owns clearing it.
+ *
+ * `main.ts` calls this from `readState` — after its sender check, so a
+ * refused ask cannot consume a failure meant for the setup screen — and the
+ * screen it answers copies the failure into its own state, which is where
+ * it lives for as long as that page does. See `pendingFailure` for why the
+ * main-process copy is one-shot rather than kept.
+ */
+export function takeLoadFailure(): LoadFailure | null {
+  const failure = pendingFailure
+  pendingFailure = null
+  return failure
 }
 
 /**
@@ -402,12 +443,119 @@ function keepsZoom(window: BrowserWindow): void {
 }
 
 /**
- * A failed load is reported, never thrown: the window stays open on whatever
- * Chromium shows for the failure, and a rejected promise here would be an
- * unhandled one in a process nobody reads a stack from.
+ * The library window's failure surface (ADR-0055): a main-frame load that
+ * Chromium reports as failed puts the setup window back, carrying the
+ * classified failure, instead of leaving Chromium's own error page as the
+ * face of the app.
+ *
+ * Attached to the library window alone, at creation. The setup window loads
+ * `app://library/…` from this disk and gets no such handler, so a setup
+ * load failing can never recurse into reopening itself — it stays a logged
+ * line, below. And a reload the service worker answers offline (ADR-0031)
+ * is a *successful* load: `did-fail-load` does not fire for it, so nothing
+ * here fights the PWA's offline boot. This path is only for an origin the
+ * worker has never cached, which is the only way a main frame can fail
+ * while a server the owner already uses is merely down.
  */
-function load(window: BrowserWindow, url: string): void {
+function watchLoadFailures(window: BrowserWindow): void {
+  window.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      failLoad(window, errorCode, errorDescription, validatedURL, isMainFrame)
+    },
+  )
+}
+
+/**
+ * One failed load, handled exactly once.
+ *
+ * The refusals first, because each is a load that is not this window's
+ * failure to surface: a subresource (`isMainFrame` false — the engine's
+ * chapter frames fail on their own terms and the page reports them); a
+ * window that is no longer the library window; a failure already being
+ * handled; an aborted load (`-3`), which is a navigation superseded or this
+ * window closing rather than a server that did not answer; and a URL that
+ * is not the origin in force — a load of the previous server failing late,
+ * after the owner already connected to a new one, must not reopen the setup
+ * window over the library that replaced it. Only then is what remains a
+ * library the owner was actually looking at, failing to load.
+ *
+ * What happens to the library window is decided here and is the point:
+ * it is **closed**, not kept behind the setup window. A kept window leaves
+ * Chromium's error page one alt-tab away as a zombie surface — *Reload from
+ * server* would resurrect it, and its title still names a library that is
+ * not on screen — where a closed one leaves only the setup window, which
+ * is the honest picture of where the owner stands. The setup window is
+ * reopened *before* the close, so there is never a moment with no window:
+ * on Linux the last window closing quits the app, and closing first would
+ * make the failure page the reason the app exited.
+ *
+ * A setup window that already exists is reloaded rather than merely shown:
+ * it has no channel to learn of a new failure except `readState`, and
+ * showing the stale page it already holds would leave the pending failure
+ * unread behind a form that looks untouched. Reloading spends whatever the
+ * owner had typed into that hidden window — it was behind the library
+ * window, and the library window failing supersedes it.
+ */
+function failLoad(
+  window: BrowserWindow,
+  errorCode: number,
+  description: string,
+  validatedURL: string,
+  isMainFrame: boolean,
+): void {
+  if (!isMainFrame) return
+  if (live(library) !== window) return
+  if (handlingFailure || errorCode === -3) return
+
+  const origin = currentOrigin()
+  if (origin === null) return
+  let failedOrigin: string
+  try {
+    failedOrigin = new URL(validatedURL).origin
+  } catch {
+    return
+  }
+  if (failedOrigin !== origin.address) return
+
+  handlingFailure = true
+  try {
+    pendingFailure = classifyLoadFailure(errorCode, validatedURL)
+    console.error(`[library] could not load ${validatedURL}: ${description} (${errorCode})`)
+
+    const wasLive = live(setup) !== null
+    const reopened = setupWindow()
+    if (wasLive) reopened.reload()
+    /* the setup window exists now, so closing this one cannot be the last
+       window closing and quitting the app out from under its own failure page */
+    window.close()
+  } catch (error) {
+    /* the library window stays on its error page: a bad surface, but a
+       logged one, and preferable to throwing out of an event handler in a
+       process whose stack nobody reads */
+    console.error(`[library] could not reopen the connect window: ${describe(error)}`)
+  } finally {
+    handlingFailure = false
+  }
+}
+
+/**
+ * Loads a URL into a window, reporting a rejection rather than throwing it:
+ * a rejected promise here would be an unhandled one in a process nobody
+ * reads a stack from.
+ *
+ * The library window passes `handled`: its failures are already reported —
+ * with the net error code, and with the setup window reopened — by
+ * `watchLoadFailures`, and this rejection is the same failure arriving a
+ * second time, which would otherwise print the line twice and, for an
+ * aborted load, report a navigation nobody failed. The setup window does
+ * not pass it, and never gains a `did-fail-load` handler of its own: its
+ * loads can only fail with the app's own bundle, and the log line is the
+ * whole of what the owner can do about that from here.
+ */
+function load(window: BrowserWindow, url: string, handled = false): void {
   window.loadURL(url).catch((error: unknown) => {
+    if (handled) return
     console.error(`[library] could not load ${url}: ${describe(error)}`)
   })
 }

@@ -12,7 +12,12 @@
  * from the server. `/api/auth/me` is the signal: only the app's JavaScript asks
  * for it, so seeing it in the server's own log means the shell ran and the page
  * inside it signed in — a separate process on one display, not a page in a
- * browser the suite is holding.
+ * browser the suite is holding. A second launch in the same run points the
+ * shell at a port nothing listens on: the refused main-frame load must put
+ * the setup window back with the failure on it (ADR-0055), and because
+ * `xwininfo` reads window titles rather than page text, that launch alone
+ * opens a loopback debugging port so the suite can read the setup screen
+ * itself.
  *
  * A runner with no display skips: a check that cannot start a window says
  * nothing about whether one would open, and failing there would be a lie about
@@ -24,6 +29,7 @@
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { upsertOwner } from '../server/auth/service.ts'
 import { openDatabase } from '../server/db.ts'
@@ -131,15 +137,22 @@ function startServer(): ChildProcess {
   return server
 }
 
-function startApp(binary: string): ChildProcess {
+function startApp(binary: string, target = origin, debuggingPort?: number): ChildProcess {
   /*
    * Chromium refuses to start its sandbox as root, and a container running this
    * suite usually is root: without the switch the process dies before it opens
    * a window, which reads as "the shell is broken". Only root gets it — the
    * sandbox stays on everywhere a sandbox can actually run.
+   *
+   * The debugging port is the dead-origin launch's alone: `xwininfo` can
+   * prove the setup window came back, but only the DevTools protocol can
+   * read the failure written on the page inside it. It binds loopback, it
+   * lives for one throwaway launch against a port nothing listens on, and
+   * the ordinary launch opens no such port at all.
    */
   const args = ['.']
   if (process.getuid?.() === 0) args.push('--no-sandbox')
+  if (debuggingPort !== undefined) args.push(`--remote-debugging-port=${debuggingPort}`)
 
   const app = spawn(binary, args, {
     cwd: root,
@@ -148,7 +161,7 @@ function startApp(binary: string): ChildProcess {
     detached: true,
     env: {
       ...process.env,
-      LIBRARY_URL: origin,
+      LIBRARY_URL: target,
       /* its own profile: the run must not touch the owner's saved address,
          window bounds, session, worker cache or Chromium data */
       XDG_CONFIG_HOME: join(work, 'xdg/config'),
@@ -191,6 +204,130 @@ function windowTitles(): string[] {
       })
   } catch {
     return []
+  }
+}
+
+/**
+ * A port the OS has just handed out and released: nothing listens on it,
+ * which is the whole point — a connection to it is refused as surely as to
+ * a dead server, without depending on a guessed number being free.
+ *
+ * `excluding` keeps the debugging port from being handed the very port the
+ * dead origin must stay silent on: freed in sequence, the OS may offer the
+ * same ephemeral number twice, and a DevTools endpoint listening where the
+ * library window is about to knock would answer like a server.
+ */
+async function freePort(excluding?: number): Promise<number> {
+  for (;;) {
+    const port = await new Promise<number>((resolvePort, reject) => {
+      const probe = createServer()
+      probe.once('error', reject)
+      probe.listen(0, '127.0.0.1', () => {
+        const address = probe.address()
+        probe.close(() => {
+          if (address !== null && typeof address === 'object') resolvePort(address.port)
+          else reject(new Error('the probe server has no port'))
+        })
+      })
+    })
+    if (port !== excluding) return port
+  }
+}
+
+type SetupPage = { alert: string; input: string }
+
+type CdpReply = { result?: { result?: { value?: unknown } } }
+
+/**
+ * What the setup screen currently shows — its danger alert's text and the
+ * address field's value — read over the DevTools protocol, or `null` while
+ * there is no page to read yet.
+ *
+ * One attempt, not a wait: the caller polls, and every failure here (the
+ * port not open yet, the target still the dying library window, the socket
+ * refused mid-handshake) means "not yet" rather than "broken". The two
+ * expressions are the assertions this phase exists for: the alert is the
+ * classified failure, address and all, and the field is prefilled with the
+ * address that failed — the retry the screen offers starts from it. Titles
+ * from `xwininfo` cannot say either, which is why this launch opens the
+ * port and the ordinary one does not.
+ */
+async function readSetupPage(port: number): Promise<SetupPage | null> {
+  let socket: WebSocket | null = null
+  try {
+    const targets = (await (
+      await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })
+    ).json()) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>
+    const target = targets.find(
+      (candidate) => candidate.type === 'page' && candidate.url?.startsWith('app://'),
+    )
+    if (target?.webSocketDebuggerUrl === undefined) return null
+
+    const ws = new WebSocket(target.webSocketDebuggerUrl)
+    socket = ws
+    await new Promise<void>((done, fail) => {
+      const timer = setTimeout(() => fail(new Error(`timed out opening ${target.url}`)), 2000)
+      ws.addEventListener(
+        'open',
+        () => {
+          clearTimeout(timer)
+          done()
+        },
+        { once: true },
+      )
+      ws.addEventListener(
+        'error',
+        () => {
+          clearTimeout(timer)
+          fail(new Error(`could not open a socket to ${target.url}`))
+        },
+        { once: true },
+      )
+    })
+
+    let nextId = 0
+    const pending = new Map<number, (reply: CdpReply) => void>()
+    ws.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data)) as { id?: number } & CdpReply
+      if (message.id !== undefined) {
+        pending.get(message.id)?.(message)
+        pending.delete(message.id)
+      }
+    })
+    const evaluate = async (expression: string): Promise<string> => {
+      nextId += 1
+      const id = nextId
+      ws.send(
+        JSON.stringify({
+          id,
+          method: 'Runtime.evaluate',
+          params: { expression, returnByValue: true },
+        }),
+      )
+      /* raced, not just awaited: a reply that never comes must read as
+         "not yet" to the polling caller, not hang this attempt past the
+         caller's own deadline */
+      const reply = await Promise.race([
+        new Promise<CdpReply>((done) => pending.set(id, done)),
+        new Promise<never>((_done, fail) =>
+          setTimeout(() => fail(new Error(`timed out evaluating in ${target.url}`)), 2000),
+        ),
+      ])
+      const value = reply.result?.result?.value
+      return typeof value === 'string' ? value : ''
+    }
+
+    const alert = await evaluate(
+      "document.querySelector('[role=\"alert\"]')?.textContent ?? ''",
+    )
+    const input = await evaluate(
+      "document.querySelector('input[name=\"server\"]')?.value ?? ''",
+    )
+    return { alert, input }
+  } catch {
+    return null
+  } finally {
+    socket?.close()
   }
 }
 
@@ -300,6 +437,75 @@ async function main(): Promise<void> {
       windowTitles().some((title) => title.includes('Library') && title.includes('127.0.0.1')),
     )
     note('the window title carries the origin')
+
+    /*
+     * The failure page (ADR-0055): the same bundled app, pointed at a port
+     * nothing listens on, so the library window's first load is refused
+     * (ERR_CONNECTION_REFUSED) before any worker could cache the origin.
+     * What the owner must get instead of Chromium's error page is the
+     * setup window, back, with the classified failure on it and the dead
+     * address in its field. Window titles prove the surface changed — the
+     * connect title present, the library title gone, because the library
+     * window was closed rather than kept behind the setup one — and the
+     * debugging port reads the page itself, since a title cannot say
+     * whether the alert rendered. The server above is still listening on
+     * its own port throughout: only the address is dead.
+     */
+    await stop(app)
+    app = null
+
+    const deadPort = await freePort()
+    const deadOrigin = `http://127.0.0.1:${deadPort}`
+    const debuggingPort = await freePort(deadPort)
+    app = startApp(binary, deadOrigin, debuggingPort)
+
+    let page: SetupPage | null = null
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (!alive(app)) throw new Error(`the app exited with ${app?.exitCode}:\n${appLog.join('')}`)
+      page = await readSetupPage(debuggingPort)
+      if (
+        page !== null &&
+        page.alert.includes('That address did not answer') &&
+        page.alert.includes(deadOrigin)
+      ) {
+        /* the page is read as soon as it renders, which can beat the
+           library window finishing its close: both titles are part of the
+           condition, so the break means the surface has actually changed */
+        const titlesNow = windowTitles()
+        if (
+          titlesNow.some((title) => title.startsWith('Library — Connect')) &&
+          !titlesNow.some((title) => title.startsWith('Library — 127.0.0.1'))
+        ) {
+          break
+        }
+      }
+      await wait(250)
+    }
+    if (
+      page === null ||
+      !page.alert.includes('That address did not answer') ||
+      !page.alert.includes(deadOrigin)
+    ) {
+      throw new Error(
+        `timed out waiting for the setup screen to show the failure for ${deadOrigin}: ` +
+          `${page === null ? 'no setup page read' : `alert was ${JSON.stringify(page.alert)}`}\n${appLog.join('')}`,
+      )
+    }
+    if (page.input !== deadOrigin) {
+      throw new Error(
+        `the setup field holds ${JSON.stringify(page.input)}, not the address that failed (${deadOrigin})`,
+      )
+    }
+    /* `startsWith`, not equality: `windowTitles` reads to a line's last quote, so its entries carry the class and instance behind the title — the title itself is the prefix */
+    const titles = windowTitles()
+    if (!titles.some((title) => title.startsWith('Library — Connect'))) {
+      throw new Error(`no connect window is up: titles are ${titles.join(', ')}`)
+    }
+    if (titles.some((title) => title.startsWith('Library — 127.0.0.1'))) {
+      throw new Error('the library window is still up behind the connect window')
+    }
+    note('a dead origin puts the connect window back, failure written on it')
 
     note('ok')
   } finally {
