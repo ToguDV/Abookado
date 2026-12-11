@@ -6,9 +6,11 @@ One page. If this file grows past two, it is documenting things that belong in c
 ## Product
 
 A personal virtual library. One user (the owner) signs in, browses a catalogue organised by
-metadata, uploads new books, and reads them in the browser, in the installed PWA or in the desktop
-app. Progress, annotations and the books themselves live on the server and stay in sync across
-devices.
+metadata, uploads new books, and reads them in the browser (which is also the desktop shell's
+window, online-only) or in the Android app. Progress, annotations and the books themselves live
+on the server and stay in sync across devices. There is no PWA any more: the worker, manifest
+and web offline store were retired when the desktop window made the browser client a renderer
+and offline reading moved to Android (ADR-0063).
 
 Formats in the actual library: **EPUB** (5 of 10 files), **PDF** (4), **AZW3** (1).
 
@@ -29,17 +31,20 @@ runtimes:
 
 ```
 src/            component sheet, served at /components — design system, simulated reading
-app/            the application client, served at / — session gate, library, imports, reader
+app/            the web client, served at / — session gate, library, imports, reader;
+                online-only, and the renderer the desktop window loads (ADR-0063)
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped), which also
                 serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
+mobile/         the Android client: Expo prebuild, native Readium reader, per-book offline
+                (ADR-0064); android/ is generated and gitignored
 desktop/        the desktop shell's own screen: the address prompt, and nothing else (ADR-0050)
 electron/       the shell process: boot, the one address, the two windows and every policy they
                 obey, the menu — bundled by esbuild into dist-electron/ (ADR-0051)
 e2e/            browser smoke suite: the real app, the real API, the real engine (ADR-0030);
                 the sheet is checked from its own registry (ADR-0035)
-public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules
-public/sw.js    the worker: shell cache, no API responses, engine precached (ADR-0031)
+public/vendor/  pinned foliate-js + patched pdf.js, served as static ES modules (and nothing
+                else under public/: no worker, no manifest, no icons — ADR-0063)
 ```
 
 The sheet is not the app. It is the visual contract the app will consume. Two Vite entries share
@@ -52,14 +57,18 @@ the project: the application answers `/`, the sheet answers `/components` (ADR-0
 | UI | React 19 + TypeScript 5.7 + Vite 6 + Tailwind 3 | already in place, token-guarded |
 | Server | Node/TS + SQLite (`better-sqlite3`) | one language, types shared with the client, synchronous SQLite is fast on local disk |
 | Reading engine | `foliate-js` (client-side) | see below |
-| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
-| PWA | hand-written worker + manifest, explicit per-book offline in IndexedDB | no Workbox, no build step; the shell and a saved book survive a dead network (ADR-0012, ADR-0031) |
+| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie; a per-device bearer token for the native client | one user; a door, not an identity system (ADR-0011, ADR-0017, ADR-0064) |
+| Web client | the same Vite build the server serves, loaded by the browser and by the Electron window | online-only renderer; offline moved to Android when the PWA retired (ADR-0063, ADR-0064) |
+| Android | Expo SDK 58 (prebuild, no EAS) + `react-native-readium` 5.3.0, StyleSheet on generated tokens | a native reader and a real offline store, where the web's worker was a second app (ADR-0064) |
 | Desktop shell | Electron 45 + electron-builder 26, the process bundled by esbuild | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050, ADR-0051) |
 
 ## The reader
 
-**Client-side rendering.** The server only stores and serves bytes; the browser parses and
-paginates. On a 1-core box this is the difference between a usable reader and a busy loop.
+**Client-side rendering.** The server only stores and serves bytes; the browser (and the phone)
+parses and paginates. On a 1-core box this is the difference between a usable reader and a busy
+loop. The web surface below is `foliate-js`; Android is a second, native surface on Readium,
+covered under *Android app* — the two share the catalogue, the routes and `shared/reader.ts`,
+not an engine or a position dialect.
 
 `foliate-js` is vendored at `78914aef` under `public/vendor/foliate-js/` and loaded lazily as a
 module script (ADR-0021). It handles EPUB, MOBI/AZW3, FB2, CBZ and PDF (through pdf.js) with **one
@@ -124,6 +133,14 @@ surface, not the publisher's details.
   replayed `POST` lands on the row it already made (ADR-0037).
 - A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
   opens at the text start.
+- **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the
+  default, every pre-existing row) or `'locator'` (migration 15, ADR-0065). The string stays in
+  `cfi` either way and is opaque to the server. The web writes CFIs and filters locator
+  annotations out of its list (never painted); Android writes Readium locator JSON, lists CFI
+  annotations labelled *Created on the desktop reader* and never paints them. What converges
+  across the engines is `fraction`/`section` plus capture time: the web resumes a locator
+  progress by `goToFraction`, and the phone opens a CFI progress at the nearest position to its
+  fraction.
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -144,6 +161,9 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 | `POST /api/auth/login` | sets `library_session` | `200` + user, `401` generic, `429` with `Retry-After` |
 | `POST /api/auth/logout` | clears it | `204`, deletes the row |
 | `GET /api/auth/me` | requires it | `200` + user, `401` |
+| `POST /api/auth/device` | username/password (throttled like login) | `201` + `{ token, device }` once; only the hash is stored |
+| `GET /api/auth/devices` | cookie or bearer | the owner's live devices (no hashes) |
+| `DELETE /api/auth/devices/:id` | cookie or bearer | `204`; revokes that device (idempotent) |
 | `GET /api/health` | — | `{ ok: true }` |
 
 - **Password:** scrypt (`N=2^15, r=8, p=1`, 32-byte key, 16-byte salt) in the format
@@ -162,6 +182,14 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 - **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
   `application/json`, which a cross-site form cannot send without a preflight we never allow.
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
+- **Device tokens (Android):** `POST /api/auth/device` verifies the same credential and mints a
+  `ldt_` token (32 random bytes, base64url); the database keeps only its SHA-256, as with the
+  cookie (ADR-0064). The guard reads `Authorization: Bearer` **first and alone** — an invalid
+  bearer is a `401`, never a fall-through to a cookie beside it — and only a request with no
+  `Authorization` header reaches the cookie. A token's expiry is **fixed** at mint
+  (`DEVICE_TOKEN_DAYS`, 90 by default; it does not slide), revocation is a `revoked_at` stamp
+  listed nowhere, and rotating the password (`upsertOwner`) revokes every device token with
+  every session. `last_used_at` moves at most once an hour, so a lookup stays a read.
 
 ## Catalogue (shipped)
 
@@ -179,7 +207,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
 | `GET /api/books/:id/progress` | the saved position or `null` |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`; forward-only on `captured_at` |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
@@ -232,7 +260,10 @@ Rules that are not optional:
 ## Client (shipped)
 
 `app/` is one Vite entry served at `/`, no router. It asks `/api/auth/me` once, shows
-`LoginScreen` or the library, and keeps the cookie as the only source of session truth.
+`LoginScreen` or the library, and keeps the cookie as the only source of session truth. It is
+**online-only** (ADR-0063): the same build is the desktop window's renderer, so it registers no
+worker, keeps no offline store and queues no writes. Everything below that needs a network is
+true of it; offline reading is Android's section, not this one's.
 
 - **LibraryScreen** — a **Continue reading** `Shelf` (unfinished books, most recently read first,
   real fraction and the file's own cover), then every loaded book on the same `Shelf` with `rows`:
@@ -240,7 +271,7 @@ Rules that are not optional:
   where it has one. The server answers one page of 60; `Load more` appends the next one and the
   header counts the filtered total, not the page. Search (title/authors/subjects/genres), format,
   genre and `needsReview` are query parameters, so a chip narrows the library rather than the
-  loaded page; `Offline` stays client-side because the saved set is a device fact. The rail is a
+  loaded page. The rail is a
   second, tiny query sorted by the progress clock. `BookSummary` carries `progress` /
   `lastReadAt` (ADR-0026, ADR-0039).
 - **Covers** — `CoverArt` from a derived tone/motif, with the jacket in force on top
@@ -258,27 +289,73 @@ Rules that are not optional:
   (`app/lib/reader/range.ts`), EPUB and AZW3 are downloaded with byte progress, and both are
   handed to the engine as a file-shaped source. TOC drawer, reading settings, page turns, keyboard
   arrows and a download link; `Escape` closes the reader unless a drawer or popover owns it.
-- **Memory** — on open the reader fetches the saved CFI and annotations, resolves the CFI
-  against this book, and drops it if it no longer resolves. Relocations are written back after
+- **Memory** — on open the reader fetches the saved position and annotations, resolves a CFI
+  against this book (a locator is never resolved as one), and drops a CFI that no longer resolves;
+  a locator progress resumes by `fraction` after `init`. Relocations are written back after
   900 ms and flushed on close/pagehide. Text selections create highlights or notes on both formats:
   a flowable EPUB inside reflowed text, a PDF inside the page's text layer (ADR-0034). A scanned
-  page has no text to select, so it gets page bookmarks and nothing else. A create the API cannot
-  take yet is queued with the id it was minted with, and the drawer marks the card as not synced
-  until the flush lands.
+  page has no text to select, so it gets page bookmarks and nothing else. A create goes straight
+  to the API under the id the client minted; there is no queue and no *Not synced* state here.
 - **Session loss** — any `401` from a catalogue call signs the app out instead of showing a
   broken screen.
-- **Offline** — the worker precaches the shell and the engine, `/api/*` is never cached, and a book
-  is downloaded only when the drawer says so (`app/lib/offline.tsx`). Bytes live in IndexedDB, the
-  catalogue/name/position snapshots in `localStorage`; the annotated set of a saved book is kept
-  beside its bytes and written on every read and every accepted write, so an offline open draws the
-  drawer that book had (ADR-0043); a position, an annotation or a removal captured without a
-  network queues and flushes on `online`; the shelf filter `Offline` lists what is on the device
-  (ADR-0031, ADR-0037).
+- **Offline** — none, on purpose (ADR-0063). The worker, manifest, IndexedDB store and
+  `localStorage` snapshots are deleted; a dead network is a failed load, classified by the
+  desktop shell (ADR-0055) or an error here. The offline implementation that was ADR-0031's
+  subject now lives on Android, in a different shape (SQLite + files, next section).
 - **Two devices on one book** — a position is one row per book, so the newest capture wins and a
   device whose write was refused adopts the stored row; an annotation set converges per id, and a
   delete is a tombstone carrying the moment it was captured, so a queued create replayed afterwards
   cannot resurrect what the other device removed. Neither difference reaches the client as a
   conflict prompt: the server orders the writes and the next list read is the merge (ADR-0040).
+  Across engines the position string itself does not converge — only `fraction`/`section` and
+  capture time do (ADR-0065, gap 6).
+
+## Android app (shipped)
+
+`mobile/` is a second client against the same API, not a port of the web one: Expo SDK 58.1.2 +
+React Native 0.88.2 with `expo prebuild` (`mobile/android/` is generated, gitignored, rebuilt by
+CI; core-library desugaring is a local mod in `mobile/app.config.js` because the installed
+`expo-build-properties` 58.0.12 schema has no such flag — Readium 3.3.0's AAR metadata refuses
+to build without it). No EAS. `version` comes from the root `package.json`; `versionCode` is
+`major*10000 + minor*100 + patch`. The engine is `react-native-readium` 5.3.0 (Readium Kotlin
+3.3.0 + pdfium, Nitro modules): `compileSdk` 37, `targetSdk` 36, `minSdk` 24, Kotlin 2.3.20,
+JitPack for Readium (ADR-0064).
+
+- **Connection** — Setup takes the server address, Login signs in once with username/password,
+  and the app stores the minted device token in the platform secure store (never the password).
+  Every call carries `Authorization: Bearer`; a `401` signs the phone out. **Sign out** revokes
+  the token when reachable, forgets it, and keeps the local store. **Change server** forgets the
+  token *and* resets the store (`reset()`): catalogue, positions, annotations, queues and book
+  files all belong to the server that served them.
+- **Reader** — EPUB in Readium's navigator, native selection with Moss/Sage/Sand/Opal/Note, highlights as
+  Readium decorations, an editable note composer, TOC, and settings (size 16–28 mapped to
+  Readium's multiplier, line height, light/sepia/dark) persisted in `expo-sqlite/kv-store`.
+  Progress debounces 900 ms and flushes on background and unmount. A PDF opens through pdfium
+  **read-only** — Android's PDF navigator exposes no selection — under the standing notice
+  *PDFs are read-only on Android. Highlights and notes live in the desktop app*; bookmarks work
+  in both formats. AZW3 is not read: `ReaderRoute` answers *AZW3 can only be read on the desktop
+  app* (ADR-0065). Desktop CFI annotations are listed, labelled *Created on the desktop reader*,
+  and never painted (`mobile/reader/readerLogic.ts`).
+- **Offline (Android only)** — SQLite (`library.db`: catalogue capped at the newest 1000,
+  positions, annotations, three queues) plus files: a saved book's bytes in `documentDirectory`,
+  an unsaved open's in `cacheDirectory` (evictable, deleted without ceremony). Removing a saved
+  book deletes its file and row only; its position and annotations stay. Queues flush progress
+  first, then annotation creates, then deletes: one progress entry per book (newest capture
+  wins), a `409` create superseded by a tombstone dropped, a `404` delete counted as done, a
+  `401` stopping the whole flush, other `4xx` dropped as permanent refusals, network/`5xx`
+  keeping their place. Triggers: network back, app foreground, session landing, mount, and every
+  30 s while online work remains (`mobile/lib/offline/`).
+- **Visual system** — `scripts/make-mobile-tokens.mjs` generates `mobile/theme/tokens.ts` from
+  `src/lib/palette.json`, the `:root`/`.dark` blocks of `src/index.css` and `tailwind.config.js`;
+  `scripts/check-tokens.mjs` scans `mobile/` too (hex, `[NNpx]`, `text-[`, `shadow-[`, numeric
+  `fontSize`). Pure `StyleSheet`, no NativeWind; display type is the system serif (Fraunces is
+  not in the APK). Icons are generated by `scripts/make-mobile-icons.mjs`.
+- **Release** — `scripts/android/release.mjs` prebuilds, injects the env-fed signing config
+  (`sign.mjs`) into the generated Gradle file, and builds the signed APK + AAB into
+  `dist-packages/`; `release.yml`'s `android` job supplies JDK 17, the Android SDK and the four
+  `ANDROID_*` secrets, and `publish` needs `[package, android]`. The R8 keeps for
+  `com.reactnativereadium.**` and `org.readium.**` are load-bearing: without them the release
+  build crashes entering the reader and debug never reproduces it (ADR-0066).
 
 ## Desktop shell (shipped)
 
@@ -306,17 +383,18 @@ of the name `Content-Disposition` gave it, `(n)`-suffixed when the name is alrea
 main-frame load of the origin in force that fails is classified in `policy.ts` — nothing answered,
 or a certificate this machine refuses, or neither — and puts the setup window back with that
 sentence and the failing address on it, the library window closed rather than kept on Chromium's
-error page behind it; an offline boot the worker answers is a successful load and never reaches
-that path, and the setup window's own `app://` loads have no handler to recurse into (ADR-0055).
+error page behind it; the setup window's own `app://` loads have no handler to recurse into
+(ADR-0055). There is no worker to answer an offline boot any more (ADR-0063).
 
 Three platforms, each packaged on a runner of its own OS: `deb` and `AppImage` on Linux, a
 `dmg` on macOS, and an assisted per-user NSIS installer on Windows, all from `electron-builder`
 into `dist-packages/` with the icon set each platform requires (`icon.png`, `icon.icns`,
 `icon.ico`, redrawn by `scripts/make-icons.mjs`) — locally by `desktop:build` (or
 `desktop:build:mac` / `desktop:build:win`), or by `.github/workflows/release.yml` from a
-`v*.*.*` tag, whose three-leg matrix builds each installer where its tools live and whose
-publish job adds one `SHA256SUMS` over all of them and creates the GitHub Release (ADR-0054,
-ADR-0056). The builds are unsigned — macOS states `identity: null` and `notarize: false`
+`v*.*.*` tag, whose three-leg matrix builds each installer where its tools live, whose
+`android` job adds the signed APK and AAB, and whose publish job (`needs: [package, android]`)
+adds one `SHA256SUMS` over all of them and creates the GitHub Release (ADR-0054, ADR-0056,
+ADR-0066). The builds are unsigned — macOS states `identity: null` and `notarize: false`
 explicitly so CI never half-signs, and Windows simply configures no signing — so Gatekeeper
 and SmartScreen each ask their unknown-publisher question until the owner signs with real
 certificates, which is a manual step, not a build setting (ADR-0056).
@@ -326,14 +404,16 @@ its own.
 
 ## Data model
 
-Shipped: `user`, `session`, `login_failure`, `person`, `book`, `book_author`, `tag`, `book_tag`,
-`progress`, `annot`.
+Shipped: `user`, `session`, `login_failure`, `device_token`, `person`, `book`, `book_author`,
+`tag`, `book_tag`, `progress`, `annot`.
 
 ```
 
 user          id (always 1), username, password_hash, created_at, updated_at
 session       token_hash (pk), user_id, created_at, expires_at, renewed_at, user_agent
-login_failure key (pk: the client address), count, reset_at
+login_failure key (pk: the client address), count, reset_at, probe_at
+device_token id (uuid, pk), user_id, token_hash (unique; only the SHA-256),
+              label, created_at, last_used_at, expires_at (fixed), revoked_at
 person        id, name (unique, nocase), sort_name, created_at
 book          id, title, format, path, size, hash, original_name, language,
               cover_path, cover_mime, custom_cover_path, custom_cover_mime, cover_version,
@@ -341,9 +421,11 @@ book          id, title, format, path, size, hash, original_name, language,
 book_author   book_id, person_id, position
 tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id
-progress      book_id (pk), cfi, fraction, section, updated_at, captured_at
+progress      book_id (pk), cfi, dialect ('cfi'|'locator', default 'cfi'), fraction,
+              section, updated_at, captured_at
 annot         id (uuid: the client mints it, the server mints one for an older shell),
-              book_id, kind, cfi, excerpt, note, color,
+              book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
+              excerpt, note, color,
               created_at (client clock, clamped to +24 h), updated_at (server clock),
               deleted_at (client clock of the delete, clamped; NULL while the row is live)
 
@@ -414,9 +496,10 @@ stayed under the ceiling in all of them (82 MB of a 128 MB cap, 127 MB of 512 MB
 itself grows with the work, not the library.
 
 A real Chromium against the same 128 MB / 0.25 core stack: sign in and the shelf in 1.2 s, an EPUB
-opens in 1.1 s, and the 2 MB PDF paints its first page in 1.1 s over **eight** `206` responses. The
-service worker installs, so the precached engine is served correctly, and no request fails. That
-last check is `perf/browser.mjs`, and it is the one that found the deployment bug below.
+opens in 1.1 s, and the 2 MB PDF paints its first page in 1.1 s over **eight** `206` responses,
+and no request fails. That check is `perf/browser.mjs`, and it is the one that found the
+deployment bug below. (Measured while the PWA existed; the worker it then exercised is retired
+— ADR-0063 — and the API numbers are unaffected.)
 
 The container that now serves both surfaces: **326 MB image**, **~30 MB** of its 512 MB ceiling at
 boot (cgroup `memory.current`/`memory.peak`, page cache counted) and **44 MB** after a page load,
@@ -469,21 +552,21 @@ the compression table), and no static file advertises a range at all (`acceptRan
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is per book. A saved book carries the annotation list this device last read, so an
-   offline open draws the highlights, notes and bookmarks it already had — with no *Not synced*
-   badge, because they are in the library, the library is simply unreachable — plus the creates
-   still waiting to send, minus the removals it already decided (ADR-0043). The copy is as fresh as
-   the last read: a row another device deleted while this one was offline is shown until the
-   network returns. Two devices on the same book converge on one position and one annotation set
-   after both reconnect (ADR-0040). A saved PDF opens offline on its first try: pdf.js and the
-   standard fonts are warmed when the book is saved. Its CMaps (169 files, 1.7 MB of CJK tables) are
-   not, so a CID-font PDF caches that table on its first online open (ADR-0036).
+1. Offline is Android-only and per book. The web client has no offline mode at all (ADR-0063):
+   a dead network is a failed load there. On the phone, a saved book carries the annotation list
+   the device last read, so an offline open draws the highlights, notes and bookmarks it already
+   had — plus the creates still waiting to send, minus the removals it already decided. The copy
+   is as fresh as the last read: a row another device deleted while this phone was offline is
+   shown until the network returns. Two devices on the same book converge on one position and one
+   annotation set after both reconnect (ADR-0040). An unsaved open's bytes sit in the cache
+   directory and may be evicted by the system; only a saved book is promised to survive.
 2. The browser coverage is a **smoke** suite, not a matrix. `e2e/app.spec.ts` signs in, imports a
    generated EPUB and PDF, turns pages, follows the TOC, bookmarks, highlights a passage in the
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
-   back, proves a padded PDF opens by ranges and that a closed open stops asking, and then saves a
-   book, kills the network, boots the shell from the worker, reads the saved copy and makes a
-   highlight that only syncs on reconnect.
+   back, proves a padded PDF opens by ranges and that a closed open stops asking, and proves two
+   devices converge on one position and one annotation set (convergence, not an exact resume —
+   gap 8). Android has its own suite (`mobile/test/`, 43 tests) over the pure queue, dialect and
+   settings rules, plus CI's `assembleDebug`; no emulator or device runs in CI.
    `e2e/sheet.spec.ts` opens `/components` and holds the visual contract: every section and every
    specimen the registry (`src/catalog/sections.ts`) lists renders with a non-empty stage, one
    overlay is walked with the keyboard (trap, `Esc`, focus restore), and the dark theme really
@@ -512,10 +595,28 @@ this list by number.
    over the folded title, authors and both tag spellings, and the genre chips probe
    `book_tag(tag_id)` (ADR-0046). What is still O(library) on a shelf load is the header's
    `count`/`sum` — ~0.2 ms at 3,000 books — and the first page's keyset is O(page) by
-   construction. The
-   `localStorage` catalogue snapshot keeps the newest 1000 of every book this device has seen,
-   merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
-   than the library; paging past the bound drops a book from the copy (a book is written into it
-   when it is saved for offline reading, so the Offline chip finds what the device holds).
+   construction. The phone's catalogue copy (SQLite, merged by book id) keeps the newest 1000
+   books this device has seen, so a cold offline boot on Android shows a smaller shelf than the
+   library; paging past the bound drops a book from the copy. The web has no such copy any more.
 
+5. PDF annotations on Android. The phone opens PDFs read-only: Android's PDF navigator exposes
+   no selection, so there are no highlights or notes there, only bookmarks and the standing
+   notice (ADR-0065). The same book's PDF annotations made on the desktop are locator-less CFIs
+   this client cannot paint either (gap 6).
 
+6. Annotations do not cross engines. A highlight or note made on the web stores a CFI; made on
+   Android it stores a Readium locator, and each client paints only its own dialect: the web
+   filters locator rows out of its list, the phone lists CFI rows labelled *Created on the
+   desktop reader* and does not paint them (ADR-0065). The rows, excerpts, colours and notes
+   are all on the server and listed (web-side filtered); the passage is invisible in the other
+   reader until a locator↔CFI mapping exists.
+
+7. AZW3 on Android. Readium here opens EPUB and PDF; an AZW3 book's route answers *AZW3 can
+   only be read on the desktop app* (ADR-0065). AZW3 remains readable in the web/desktop
+   reader over foliate-js.
+
+8. Reopening a paginated EPUB at a *range* CFI lands at the start of the range, not where
+   the reader stopped: the restore is a page before the fraction the readout showed, so
+   turning back or re-saving on reopen can recapture the earlier position (pre-existing, on
+   the web reader). The two-device e2e therefore proves convergence at the end of the
+   exchange, not an exact match on open.

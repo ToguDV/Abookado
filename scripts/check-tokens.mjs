@@ -30,6 +30,36 @@ const RULES = [
 /* stray hex in components: the palette lives in src/lib/palette.json */
 const HEX_IN_TSX = /#[0-9A-Fa-f]{6}\b/g
 
+/*
+ * The Android client has its own file set and its own rules, because its
+ * tokens are a generated TypeScript module rather than Tailwind classes. The
+ * generated module is the one file where a colour literal may live; a screen
+ * imports the token it needs. `app.json` is configuration (the launcher icon's
+ * colour), not a component.
+ */
+const MOBILE_TARGET = 'mobile'
+const MOBILE_EXTENSIONS = /\.(ts|tsx)$/
+const MOBILE_SKIP_DIRECTORIES = new Set(['node_modules', '.expo', 'android', 'ios', 'dist'])
+const MOBILE_SKIP_FILES = new Set(['theme/tokens.ts'])
+
+const MOBILE_RULES = [
+  [/#[0-9A-Fa-f]{3,8}\b/g, 'inline hex → import the colour from theme/tokens.ts'],
+  [/\[\s*\d+(?:\.\d+)?px\s*\]/g, 'px literal → a token from theme/tokens.ts'],
+  [/\btext-\[/g, 'arbitrary text size → type.token from theme/tokens.ts'],
+  [/\bshadow-\[/g, 'arbitrary shadow → a shadow token in theme/tokens.ts'],
+  [/\b(fontSize|lineHeight):\s*\d/g, 'hand-written type size → type.token.fontSize / .lineHeight'],
+]
+
+function walkMobile(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      return MOBILE_SKIP_DIRECTORIES.has(entry.name) ? [] : walkMobile(path)
+    }
+    return MOBILE_EXTENSIONS.test(entry.name) ? [path] : []
+  })
+}
+
 function walk(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name)
@@ -62,6 +92,31 @@ for (const file of files) {
       HEX_IN_TSX.lastIndex = 0
     }
   })
+}
+
+const mobileRoot = join(ROOT, MOBILE_TARGET)
+const mobileFiles = (() => {
+  try {
+    return statSync(mobileRoot).isDirectory() ? walkMobile(mobileRoot) : []
+  } catch {
+    return []
+  }
+})()
+
+for (const file of mobileFiles) {
+  const relative = file.slice(mobileRoot.length + 1).replace(/\\/g, '/')
+  if (MOBILE_SKIP_FILES.has(relative)) continue
+
+  readFileSync(file, 'utf8')
+    .split('\n')
+    .forEach((line, index) => {
+      for (const [pattern, message] of MOBILE_RULES) {
+        if (pattern.test(line)) {
+          problems.push(`${file.replace(ROOT, '')}:${index + 1}  ${message}\n    ${line.trim()}`)
+        }
+        pattern.lastIndex = 0
+      }
+    })
 }
 
 if (problems.length) {

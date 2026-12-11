@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /*
- * The install icons, drawn from `src/lib/palette.json` and written as PNGs —
- * plus the desktop shell's `electron/assets/icon.png`, `.icns` and `.ico`,
- * which are the same drawing at the sizes those formats carry.
+ * The desktop shell's icons, drawn from `src/lib/palette.json` and written to
+ * `electron/assets/icon.png`, `.icns` and `.ico` — the set electron-builder
+ * reads its Linux, macOS and Windows icons from.
  *
  * No dependency, no external image, no gradient: the same three spines and
- * plank as `Wordmark` on the accent colour, so the home-screen icon and the
- * desktop icon are the mark the interface already uses. Committed output,
- * regenerated with `npm run icons`.
+ * plank as `Wordmark` on the accent colour, so the desktop icon is the mark
+ * the interface already uses. Committed output, regenerated with
+ * `npm run icons`.
  *
  *   node scripts/make-icons.mjs
  */
@@ -17,7 +17,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const OUT = join(ROOT, 'public/icons')
 const palette = JSON.parse(readFileSync(join(ROOT, 'src/lib/palette.json'), 'utf8'))
 
 /** Supersampling factor: rects are drawn big and box-filtered down, so edges are smooth. */
@@ -153,10 +152,9 @@ function encodePng(size, rgba) {
 
 /**
  * The PNG at `size`, rendered once and shared by every container that carries
- * it — the web icons cache their 512 here so the desktop `.png` is the same
- * drawing, and the `.icns`/`.ico` entries below reuse a size instead of
- * rendering it twice. Fresh renders, never resizes: the mark is rectangles,
- * so it is redrawn sharp at 1024 rather than upscaled blurry from 512.
+ * it — the `.icns`/`.ico` entries below reuse a size instead of rendering it
+ * twice. Fresh renders, never resizes: the mark is rectangles, so it is
+ * redrawn sharp at 1024 rather than upscaled blurry from 512.
  */
 const pngCache = new Map()
 
@@ -239,32 +237,9 @@ function encodeIco(sizes) {
 
 /* ------------------------------------------------------------ output -- */
 
-mkdirSync(OUT, { recursive: true })
-
-/* `any`: the mark fills the tile, the way a home screen shows it. */
-const ANY_SIZES = [180, 192, 512]
-/* `maskable`: the safe zone is the inner 80% circle, so the mark is inset. */
-const MASKABLE_SIZE = 512
-
-for (const size of ANY_SIZES) {
-  const png = pngAt(size)
-  writeFileSync(join(OUT, `icon-${size}.png`), png)
-}
-
-const inset = MASKABLE_SIZE * 0.2
-const maskable = render(
-  MASKABLE_SIZE,
-  mark(MASKABLE_SIZE - inset * 2, inset),
-  INK.field,
-)
-writeFileSync(join(OUT, `icon-maskable-${MASKABLE_SIZE}.png`), encodePng(MASKABLE_SIZE, maskable))
-
-console.log(`✔ wrote ${ANY_SIZES.length + 1} icons to public/icons`)
-
 /*
  * The desktop shell's set, in the same directory electron-builder reads its
- * Linux, macOS and Windows icons from. `icon.png` is the cached 512 render the
- * web icon above is written from, so the two files stay byte-identical.
+ * Linux, macOS and Windows icons from.
  */
 const DESKTOP_OUT = join(ROOT, 'electron/assets')
 mkdirSync(DESKTOP_OUT, { recursive: true })

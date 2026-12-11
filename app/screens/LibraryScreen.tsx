@@ -1,5 +1,5 @@
 import { LogOut, Plus, SearchX } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   GENRES,
   genreLabel,
@@ -30,11 +30,9 @@ import {
 } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { renderPdfCover } from '../lib/pdfCover'
-import { formatBytes, formatDate } from '../lib/format'
-import { useOffline } from '../lib/offline'
-import type { SnapshotBook } from '../lib/offlineStore'
+import { formatBytes } from '../lib/format'
 import { useSession } from '../lib/session'
-import { useLibrary, matchesQuery, type LibraryQuery } from '../lib/useLibrary'
+import { useLibrary, type LibraryQuery } from '../lib/useLibrary'
 import { BookDrawer } from '../components/BookDrawer'
 import { EditBookDialog } from '../components/EditBookDialog'
 import { UploadDialog } from '../components/UploadDialog'
@@ -44,7 +42,6 @@ const FILTERS = [
   { value: 'epub', label: 'EPUB' },
   { value: 'pdf', label: 'PDF' },
   { value: 'azw3', label: 'AZW3' },
-  { value: 'offline', label: 'Offline' },
   { value: 'review', label: 'Unclassified' },
 ]
 
@@ -76,17 +73,14 @@ function SkeletonShelf() {
 export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
   const { user, signOut } = useSession()
   const { toast } = useToast()
-  const { online, saved, savedBooks, remove: removeOffline } = useOffline()
 
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [genre, setGenre] = useState('all')
   const [uploadOpen, setUploadOpen] = useState(false)
-  /* the drawer and the dialogs read a book off the shelf, which may be a copy
-     written before genres existed, so its `genres` may be absent */
-  const [selected, setSelected] = useState<SnapshotBook | null>(null)
-  const [editing, setEditing] = useState<SnapshotBook | null>(null)
-  const [deleting, setDeleting] = useState<SnapshotBook | null>(null)
+  const [selected, setSelected] = useState<BookSummary | null>(null)
+  const [editing, setEditing] = useState<BookSummary | null>(null)
+  const [deleting, setDeleting] = useState<BookSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
   /*
@@ -94,7 +88,6 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
    * the genre and the Unclassified chip are part of the request, so the shelf
    * still shows the set the client filter produced over the whole library — and
    * the count above it is the filtered total, not the loaded page (ADR-0039).
-   * The Offline chip cannot travel: what is on this device is not a server fact.
    */
   const libraryQuery = useMemo<LibraryQuery>(
     () => ({
@@ -120,7 +113,6 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     loadingMore,
     error,
     moreError,
-    stale,
     reload,
     loadMore,
     add,
@@ -133,21 +125,17 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     },
   })
 
-  /* Offline is the one chip the server cannot answer: its shelf is the device */
-  const offlineShelf = filter === 'offline'
-
   /*
    * The genre row is built from the library's genres (the response's facet) and
    * from the loaded books, so an edit that gives a book a new genre earns its
    * chip immediately. A genre no book carries any more cannot stay active: the
    * chip would vanish and leave an empty shelf with nothing pressed. That is
    * why the row, not the facet list, is what the active genre is reconciled
-   * against; the Offline chip draws its row from the books on this device,
-   * because those are the books it can show.
+   * against.
    */
   const genreItems = useMemo(() => {
-    const carried = new Set<Genre>(offlineShelf ? [] : facets)
-    for (const book of offlineShelf ? savedBooks : (books ?? [])) {
+    const carried = new Set<Genre>(facets)
+    for (const book of books ?? []) {
       for (const name of book.genres ?? []) carried.add(name)
     }
 
@@ -157,7 +145,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     }))
 
     return chips.length > 0 ? [{ value: 'all', label: 'All genres' }, ...chips] : []
-  }, [books, facets, offlineShelf, savedBooks])
+  }, [books, facets])
 
   useEffect(() => {
     if (genre === 'all' || loading) return
@@ -170,48 +158,14 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
    * Search and the chips that select a set are the query, so a live page is
    * already the answer and must not be filtered a second time by a narrower
    * rule (a live hit the client dropped is the shelf lying about its own
-   * header). The client's copy of the rule is for the two sets no request
-   * answered: the snapshot a cold offline boot shows, and the books saved on
-   * this device (ADR-0039).
+   * header) (ADR-0039).
    */
-  const visible = useMemo(() => {
-    if (offlineShelf) {
-      const deviceQuery: LibraryQuery = {
-        q: query,
-        genre: genre === 'all' ? undefined : (genre as Genre),
-      }
-      return savedBooks.filter((book) => matchesQuery(book, deviceQuery))
-    }
-
-    const loaded = books ?? []
-    return stale === null ? loaded : loaded.filter((book) => matchesQuery(book, libraryQuery))
-  }, [books, genre, libraryQuery, offlineShelf, query, savedBooks, stale])
+  const visible = books ?? []
 
   /* searching is about the grid, not about resuming: the rail steps aside */
   const railBooks = query ? [] : rail
 
-  /*
-   * The shelf's own count. Offline is the one chip the server cannot answer, so
-   * the shelf is the device's saved set and the sentence above it counts that
-   * set too: one sentence, one set (ADR-0039).
-   */
   const shown = visible.length
-  const savedBytes = useMemo(
-    () => savedBooks.reduce((sum, book) => sum + book.size, 0),
-    [savedBooks],
-  )
-
-  /* coming back online is the moment the snapshot stops being the truth */
-  const wasOffline = useRef(false)
-  useEffect(() => {
-    if (!online) {
-      wasOffline.current = true
-      return
-    }
-    if (!wasOffline.current) return
-    wasOffline.current = false
-    void reload()
-  }, [online, reload])
 
   function handleImported(result: UploadBookResponse) {
     add(result.book, { duplicate: result.duplicate })
@@ -259,8 +213,6 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     try {
       await deleteBook(target.id)
       remove(target.id)
-      /* the bytes on this device go with the book, not after it */
-      void removeOffline(target.id)
       setSelected((current) => (current?.id === target.id ? null : current))
       setDeleting(null)
       toast({ message: `Deleted "${target.title}"`, tone: 'success' })
@@ -318,16 +270,10 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         title="No books match"
         description={
           query
-            ? `Nothing matches “${query}”${offlineShelf ? ' among the books saved on this device' : ' with this filter'}.`
-            : offlineShelf
-              ? savedBooks.length === 0
-                ? online
-                  ? 'No book is saved on this device yet. Save one from its panel to read it without a network.'
-                  : 'This device has no book saved for offline reading, and the library server cannot be reached.'
-                : 'No book saved on this device carries this genre.'
-              : activeGenre !== 'all'
-                ? 'No book in the library carries this genre with the other filters.'
-                : 'No book in the library has this format or needs review.'
+            ? `Nothing matches “${query}” with this filter.`
+            : activeGenre !== 'all'
+              ? 'No book in the library carries this genre with the other filters.'
+              : 'No book in the library has this format or needs review.'
         }
         action={
           <Button variant="secondary" onClick={clearFilters}>
@@ -389,17 +335,10 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             <h1 className="mt-1.5 font-display text-display tracking-tight text-ink">Shelf</h1>
             <p className="mt-1 text-meta text-ink-soft">
               {books
-                ? offlineShelf
-                  ? `${
-                      shown === savedBooks.length
-                        ? `${savedBooks.length} ${savedBooks.length === 1 ? 'book' : 'books'}`
-                        : `${shown} of ${savedBooks.length} books`
-                    } saved on this device · ${formatBytes(savedBytes)}`
-                  : `${
-                      shown === total ? `${total} ${total === 1 ? 'book' : 'books'}` : `${shown} of ${total} books`
-                    } · ${formatBytes(totalBytes)} on the server`
+                ? `${
+                    shown === total ? `${total} ${total === 1 ? 'book' : 'books'}` : `${shown} of ${total} books`
+                  } · ${formatBytes(totalBytes)} on the server`
                 : 'Opening your shelf…'}
-              {saved.size > 0 && !offlineShelf && ` · ${saved.size} saved offline`}
               {user && ` · signed in as ${user.username}`}
             </p>
           </div>
@@ -412,8 +351,8 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
               className="w-full lg:w-80"
             />
             {/* both chip rows are named: the first one is not "formats", it also
-                carries Offline and Unclassified, so a screen reader needs the
-                label to tell the two groups apart */}
+                carries Unclassified, so a screen reader needs the label to
+                tell the two groups apart */}
             <div role="group" aria-label="Filter the shelf">
               <FilterChips items={FILTERS} value={filter} onChange={setFilter} />
             </div>
@@ -424,18 +363,6 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             )}
           </div>
         </div>
-
-        {stale !== null && (
-          <Alert
-            tone="warning"
-            title="Showing the catalogue saved on this device"
-            className="mb-6"
-          >
-            The library server cannot be reached. Saved books still open and your place is kept
-            here; everything else waits until the server answers. Last synced{' '}
-            {formatDate(stale)}.
-          </Alert>
-        )}
 
         {railBooks.length > 0 && (
           <Shelf
@@ -454,10 +381,8 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         {content}
 
         {/* A page is not the library: the shelf appends when the owner asks, and
-            the button is a real control, so the keyboard reaches it (ADR-0039).
-            The Offline shelf is the device's own set, not a page, so there is
-            nothing to load past it and no button to offer. */}
-        {cursor !== null && !offlineShelf && (
+            the button is a real control, so the keyboard reaches it (ADR-0039). */}
+        {cursor !== null && (
           <div className="mt-8 flex flex-col items-center gap-2.5">
             <Button
               variant="secondary"

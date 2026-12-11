@@ -46,21 +46,14 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
    apply in both modes: they fix a
    page jump, not a sensitivity. The patch is commented inline.
 
-## Offline precache
+## Serving
 
-`public/sw.js` lists these modules in `ENGINE` so a book saved for offline opens on the first
-visit: `view.js` imports the format handlers dynamically, and a precache of the entry point alone
-would cache nothing it needs. Adding or removing a file here means updating that list.
-
-`vendor/pdfjs/` is a second list in the same worker, `PDFJS`, and it is not precached at install:
-it is 3.7 MB only a PDF reader needs, so it is warmed into the same cache when a PDF is **saved**
-(ADR-0036). `PDFJS` is `pdf.mjs`, `pdf.worker.mjs`, the two style sheets and every file in
-`standard_fonts/` — the first two are the renderer, the CSS is read at module load, and the fonts
-are what a document using the standard 14 has no embedded copy of. `cmaps/` (169 files, 1.7 MB) is
-left to the fetch handler's cache-on-use: pdf.js asks for the single table it needs, which caches
-on the first online open of a CID-font document. Re-vendoring means regenerating `PDFJS` from
-`ls vendor/pdfjs/standard_fonts/`, or a saved PDF loses its standard fonts offline.
+These modules are served as plain static files under `/vendor/foliate-js/` (the engine is loaded
+with a module `<script>`, never through Vite). There is no precache list to maintain: `view.js`
+imports the format handlers dynamically, and pdf.js fetches its worker, style sheets,
+`standard_fonts/` and the single `cmaps/` table a CID-font document needs, all as ordinary
+requests against those files.
 
 Do not edit the other vendored files. Update by copying the same set from the new commit,
-re-applying patches 1, 3, 4 and 5, deleting the maps, updating the `ENGINE` and `PDFJS` lists in
-`public/sw.js`, and recording the new SHA here and in ADR-0021.
+re-applying patches 1, 3, 4 and 5, deleting the maps, and recording the new SHA here and in
+ADR-0021.

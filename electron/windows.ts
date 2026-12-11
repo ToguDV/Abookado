@@ -451,11 +451,8 @@ function keepsZoom(window: BrowserWindow): void {
  * Attached to the library window alone, at creation. The setup window loads
  * `app://library/…` from this disk and gets no such handler, so a setup
  * load failing can never recurse into reopening itself — it stays a logged
- * line, below. And a reload the service worker answers offline (ADR-0031)
- * is a *successful* load: `did-fail-load` does not fire for it, so nothing
- * here fights the PWA's offline boot. This path is only for an origin the
- * worker has never cached, which is the only way a main frame can fail
- * while a server the owner already uses is merely down.
+ * line, below. This path is for a main frame that cannot load at all, which
+ * is how a server that is down presents to this window.
  */
 function watchLoadFailures(window: BrowserWindow): void {
   window.webContents.on(

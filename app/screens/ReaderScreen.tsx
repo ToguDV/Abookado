@@ -31,6 +31,7 @@ import {
   bookFileUrl,
   createAnnotation,
   deleteAnnotation,
+  downloadBookFile,
   getBook,
   getProgress,
   libraryErrorMessage,
@@ -40,23 +41,6 @@ import {
 } from '../lib/api'
 import { formatBytes } from '../lib/format'
 import { mintId } from '../lib/ids'
-import { useOffline } from '../lib/offline'
-import {
-  forgetSnapshotAnnotation,
-  mergeAnnotationList,
-  OfflineBookError,
-  openBookFile,
-  pendingAnnotationDeleteIds,
-  pendingAnnotations,
-  queueOfflineProgress,
-  readOfflineDetail,
-  readOfflineFile,
-  recallAnnotations,
-  recallPosition,
-  rememberAnnotations,
-  rememberPosition,
-  rememberSnapshotAnnotation,
-} from '../lib/offlineStore'
 import {
   createFoliateView,
   loadFoliate,
@@ -163,11 +147,8 @@ function newestAtCfi(
 }
 
 function readerError(error: unknown): string {
-  if (error instanceof OfflineBookError) {
-    return 'This book is not saved on this device, and the library cannot be reached. Save it from the shelf while you have a connection.'
-  }
   if (error instanceof ApiError && error.code === 'network_error') {
-    return 'The library cannot be reached, and this book is not saved on this device. Reconnect, or save it for offline from the shelf.'
+    return 'The library cannot be reached. Reconnect and try again.'
   }
   if (error instanceof ApiError && error.status === 404) {
     return 'This book is no longer on the server. It may have been deleted.'
@@ -193,7 +174,6 @@ type PendingProgress = {
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
   const { signOut } = useSession()
   const { toast } = useToast()
-  const { pending, superseded, queueAnnotation, forgetAnnotation, queueDelete } = useOffline()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<FoliateView | null>(null)
   const closeRef = useRef(onClose)
@@ -251,17 +231,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /* the range the engine currently displays; bookmark identity is positional */
   const visibleRangeRef = useRef<Range | null>(null)
 
-  /* A create the flush lost to a delete recorded on another device is not in the
-   * library, and this reader may be painting it: the provider says which ids,
-   * and the row goes back out the way a delete here would take it (ADR-0040).
-   * The effect runs on a change of the set, not of the set's identity alone. */
-  useEffect(() => {
-    if (superseded.size === 0) return
-    for (const annotation of annotationsRef.current) {
-      if (superseded.has(annotation.id)) hideAnnotation(annotation)
-    }
-  }, [superseded])
-
   const progressTimer = useRef<number | null>(null)
   const pendingProgress = useRef<PendingProgress | null>(null)
   /* the debounced path is single-flight; a keepalive flush may overlap it */
@@ -316,28 +285,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         keepalive,
         signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
       })
-        .then(({ progress: stored }) => {
-          /* The stored row is the library's answer whether or not the capture
-           * won: a refused write still has to reach the snapshot, or this
-           * device keeps the position it lost and an offline open of the book
-           * resumes there while the library holds another one (ADR-0040;
-           * `flushOfflineProgress` adopts it the same way). */
-          rememberPosition(pending.bookId, stored)
+        .then(() => {
+          /* a refused write (`applied: false`) needs nothing here: the next
+           * open reads the library's row, which is the newer capture */
         })
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
             void signOut()
-            return
-          }
-
-          /* No network is not a lost position: the write goes to the device's
-           * queue and leaves when the API answers again (ADR-0031). */
-          if (failure instanceof ApiError && failure.code === 'network_error') {
-            queueOfflineProgress(pending.bookId, pending.progress)
-            notifyProgressFailure(
-              'Offline: your reading position stays on this device and syncs when the library is reachable.',
-              'info',
-            )
             return
           }
 
@@ -386,9 +340,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         sequence: progressSequence.current,
         attempts: 0,
       }
-      /* the device's own copy of the position: an offline open resumes here
-       * even if the write never leaves */
-      rememberPosition(id, { bookId: id, ...next, updatedAt: progressCapture.current })
       armFlush(900)
     },
     [armFlush],
@@ -440,16 +391,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
          * and saving it would overwrite the position that is actually stored. */
         const loadProgress = async (): Promise<ReadingProgress | null> => {
           try {
-            const stored = await getProgress(bookId)
-            if (stored) rememberPosition(bookId, stored)
-            return stored
+            return await getProgress(bookId)
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 401) throw failure
-            /* offline: the position the device remembers is the newest one this
-             * reader captured, which is exactly what an offline open wants */
-            if (failure instanceof ApiError && failure.code === 'network_error') {
-              return recallPosition(bookId)
-            }
             if (!disposed) {
               progressWritable.current = false
               notifyProgressFailure(
@@ -460,49 +404,18 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
-        /* The drawer cannot open a book it knows nothing about; the copy saved
-         * for offline carries the detail it was saved with (ADR-0031). */
-        const loadDetail = async (): Promise<BookDetail> => {
-          try {
-            return await getBook(bookId)
-          } catch (failure) {
-            if (failure instanceof ApiError && failure.status === 401) throw failure
-            if (failure instanceof ApiError && failure.code === 'network_error') {
-              const saved = await readOfflineDetail(bookId)
-              if (saved) return saved
-            }
-            throw failure
-          }
-        }
-
-        /* The server's list is the truth, and a create the API has not taken
-         * yet is prepended with the id it will keep. A queued id the server
-         * already holds is a create whose answer was lost: the entry goes.
-         * A removal still waiting is subtracted, so a reopen before the flush
-         * does not show a row this device already removed. With no network the
-         * list read last time — kept beside the saved bytes — stands in for the
-         * answer, which is what lets a drawer open offline over the highlights
-         * this book already has (ADR-0043). */
+        /* Two position dialects share this shelf: the web reader writes CFIs
+         * (`dialect: 'cfi'`, the default), Android writes Readium locators
+         * (`dialect: 'locator'`). A locator is not a CFI, so locator
+         * annotations are never painted here — the engine would fail on them —
+         * and a locator progress resumes by fraction below instead of by CFI. */
         const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
-          const queued = pendingAnnotations(bookId)
-          const removing = pendingAnnotationDeleteIds(bookId)
-          try {
-            const stored = await listAnnotations(bookId)
-            const storedIds = new Set(stored.map((annotation) => annotation.id))
-            for (const annotation of queued) {
-              if (storedIds.has(annotation.id)) forgetAnnotation(annotation.id)
-            }
-            /* the copy the next offline open of this book reads */
-            await rememberAnnotations(bookId, stored)
-            return mergeAnnotationList(stored, queued, removing)
-          } catch (failure) {
-            if (failure instanceof ApiError && failure.status === 401) throw failure
-            return mergeAnnotationList((await recallAnnotations(bookId)) ?? [], queued, removing)
-          }
+          const stored = await listAnnotations(bookId)
+          return stored.filter((annotation) => annotation.dialect !== 'locator')
         }
 
         const [detail, savedProgress, savedAnnotations] = await Promise.all([
-          loadDetail(),
+          getBook(bookId),
           loadProgress(),
           loadAnnotations(),
         ])
@@ -517,39 +430,24 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         /* A PDF is fetched by ranges, because pdf.js only wants the pages it
          * shows (ADR-0033). Everything else — an EPUB's zip directory sits at
-         * the end of the file — is still fetched whole (ADR-0014). */
+         * the end of the file — is still fetched whole (ADR-0014), as an
+         * authenticated download the engine reads as a `File`. */
         let file: FoliateSource
-        let fromCache = false
 
-        if (pdf && navigator.onLine) {
+        if (pdf) {
           setPhase('opening')
-          try {
-            file = await openPdfRange(bookId, detail.size, { signal: controller.signal })
-          } catch (failure) {
-            if (controller.signal.aborted) throw failure
-            if (failure instanceof ApiError && failure.status === 401) throw failure
-            /* the range failed before the engine saw a byte: open the saved
-             * copy, exactly as a failed download would */
-            const saved = await readOfflineFile(bookId)
-            if (!saved) throw failure
-            file = saved
-            fromCache = true
-          }
+          file = await openPdfRange(bookId, detail.size, { signal: controller.signal })
         } else {
           setPhase('downloading')
-          const opened = await openBookFile(bookId, {
+          file = await downloadBookFile(bookId, {
             signal: controller.signal,
             onProgress: (value) => {
               if (!disposed) setProgress(value)
             },
           })
-          file = opened.file
-          fromCache = opened.source === 'cache'
         }
 
         if (disposed) return
-        /* a saved copy is already here: the progress bar has nothing to report */
-        if (fromCache) setProgress(1)
         setPhase('preparing')
 
         await loadFoliate()
@@ -830,7 +728,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * annotations on the same passage land in the slot last. The list is
            * newest first, so walking it backwards is oldest first */
           const paintable = annotationsRef.current
-            .filter((annotation) => annotation.kind !== 'bookmark')
+            .filter(
+              (annotation) => annotation.kind !== 'bookmark' && annotation.dialect !== 'locator',
+            )
             .reverse()
 
           for (const annotation of paintable) {
@@ -877,9 +777,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         applyReaderSettings(mounted, settingsRef.current, fixed)
         setChapters(toChapters(mounted.book?.toc ?? []))
 
-        /* A saved CFI is only valid inside this book; resolve before trusting it. */
+        /* A saved CFI is only valid inside this book; resolve before trusting it.
+         * A locator progress carries no CFI to resolve: it resumes by fraction
+         * after init, which is the shared position both dialects agree on. */
         let lastLocation: string | undefined
-        if (savedProgress?.cfi) {
+        if (savedProgress?.cfi && savedProgress.dialect !== 'locator') {
           try {
             if (mounted.resolveNavigation(savedProgress.cfi)) lastLocation = savedProgress.cfi
           } catch {
@@ -891,6 +793,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           lastLocation,
           showTextStart: !lastLocation,
         })
+        if (!disposed && savedProgress?.dialect === 'locator' && savedProgress.fraction > 0) {
+          await mounted.goToFraction(savedProgress.fraction)
+        }
         if (disposed) {
           releaseFoliateView(mounted)
           return
@@ -915,7 +820,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     return () => {
       teardown()
     }
-  }, [bookId, forgetAnnotation, notifyProgressFailure, queueProgress, signOut])
+  }, [bookId, notifyProgressFailure, queueProgress, signOut])
 
   /* flush the last page on unload and on the way out */
   useEffect(() => {
@@ -1059,16 +964,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     toast({ message, tone: 'danger' })
   }
 
-  /**
-   * A create the server may yet take: no network, or a server that is unwell.
-   * Those are queued instead of thrown away, because a highlight is not a
-   * position — losing one silently is worse than a queue that outlives a
-   * restart (ADR-0037).
-   */
-  function retryableAnnotationFailure(failure: unknown): boolean {
-    return failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)
-  }
-
   /** Put a row in the list and paint it; the id is the one the server stores. */
   function showAnnotation(annotation: ReaderAnnotation) {
     const next = [annotation, ...annotationsRef.current]
@@ -1076,7 +971,12 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setAnnotations(next)
 
     const view = viewRef.current
-    if (view && annotation.kind !== 'bookmark' && cfiResolves(annotation.cfi)) {
+    if (
+      view &&
+      annotation.kind !== 'bookmark' &&
+      annotation.dialect !== 'locator' &&
+      cfiResolves(annotation.cfi)
+    ) {
       /* replaces the slot, so this annotation is the one painted */
       void view.addAnnotation({ value: annotation.cfi, ...annotation }).catch(() => undefined)
     }
@@ -1090,15 +990,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
   }
 
-  /**
-   * The library does not have the row any more — it was removed here, refused
-   * for good, or removed on another device — so the copy this device keeps for
-   * its next offline open drops it as well. Hiding it on screen only would make
-   * the deletion last until the network came back (ADR-0043).
-   */
+  /** The library does not have the row any more, so it leaves the screen. */
   function dropAnnotation(annotation: ReaderAnnotation) {
     hideAnnotation(annotation)
-    void forgetSnapshotAnnotation(bookId, annotation.id)
   }
 
   /** Does a CFI still resolve to a position? `resolveNavigation` is not an
@@ -1187,7 +1081,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const survivor = newestAtCfi(annotationsRef.current, cfi)
     /* the engine's async body throws on a CFI it cannot use, and the caller does
      * not await: every paint call carries its own catch */
-    if (survivor && cfiResolves(survivor.cfi)) {
+    if (survivor && survivor.dialect !== 'locator' && cfiResolves(survivor.cfi)) {
       void view
         .addAnnotation({ value: survivor.cfi, ...survivor })
         .catch(() => undefined)
@@ -1199,9 +1093,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   }
 
   /**
-   * The row exists before the request does: its id is minted here, because a
-   * highlight made with no network has to have one, and the server stores that
-   * id rather than minting its own (ADR-0037).
+   * The row exists before the request does: its id is minted here, and the
+   * server stores that id rather than minting its own (ADR-0037).
    */
   async function saveAnnotation(input: CreateAnnotationRequest) {
     if (annotationPending) return
@@ -1254,8 +1147,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       )
       annotationsRef.current = settled
       setAnnotations(settled)
-      /* in the library and in the copy this device reads offline (ADR-0043) */
-      void rememberSnapshotAnnotation(bookId, created)
 
       if (owner !== null && noteOwnerRef.current !== owner) return
       viewRef.current?.deselect()
@@ -1265,37 +1156,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         setNoteText('')
       }
     } catch (failure) {
-      /* deleted while the request was out: nothing to keep, and queueing it
-       * would bring it back on the next flush */
+      /* deleted while the request was out: nothing to keep */
       if (removedRef.current.has(draft.id)) return
 
-      if (retryableAnnotationFailure(failure)) {
-        /* the drawer marks it as not synced until the flush lands */
-        const kept = queueAnnotation(draft)
-        if (owner === null || noteOwnerRef.current === owner) {
-          viewRef.current?.deselect()
-          setSelection(null)
-        }
-        if (owner !== null && noteOwnerRef.current === owner) {
-          setNoteDraft(null)
-          setNoteText('')
-        }
-        if (!kept) {
-          /* nowhere to put it: saying "saved on this device" would be a lie */
-          hideAnnotation(draft)
-          toast({
-            message:
-              'There is no room on this device to keep the annotation, and the library could not be reached.',
-            tone: 'danger',
-          })
-          return
-        }
-        toast({
-          message: 'Saved on this device. It will sync when the library is reachable.',
-          tone: 'info',
-        })
-        return
-      }
       /* a delete recorded on another device is newer than this create: the
        * annotation is not this device's to keep any more (ADR-0040) */
       if (failure instanceof ApiError && failure.status === 409) {
@@ -1330,7 +1193,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       )
       annotationsRef.current = next
       setAnnotations(next)
-      void rememberSnapshotAnnotation(bookId, updated)
       if (noteOwnerRef.current !== owner) return
       setEditingNote(null)
       setNoteText('')
@@ -1342,10 +1204,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   }
 
   /**
-   * Removing is a write like any other: it carries the moment it was captured,
-   * it hides the row at once, and a network that is not there queues it instead
-   * of losing it (ADR-0040). A delete that never reaches the library is the one
-   * failure a reader would not notice until the annotation came back.
+   * Removing carries the moment it was captured (ADR-0040), and the row only
+   * leaves the screen once the library has recorded the removal: a delete
+   * that never lands must not look like one that did.
    */
   async function removeAnnotation(annotation: ReaderAnnotation) {
     /* a create still in flight must not be resurrected by its own answer */
@@ -1355,39 +1216,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
      * between making a highlight and deleting it still deletes it */
     const deletedAt = Math.max(Date.now(), annotation.createdAt + 1)
 
-    /* a create still in the queue was minted here, so the entry can go: the
-     * DELETE below is the intent, and it may land where the create did */
-    const wasPending = pending.has(annotation.id)
-    if (wasPending) forgetAnnotation(annotation.id)
-
     try {
       await deleteAnnotation(bookId, annotation.id, { deletedAt })
       dropAnnotation(annotation)
     } catch (failure) {
-      /* no such row: a create whose answer was lost, or one deleted elsewhere */
+      /* no such row: one deleted elsewhere */
       if (failure instanceof ApiError && failure.status === 404) {
         dropAnnotation(annotation)
-        return
-      }
-      if (retryableAnnotationFailure(failure)) {
-        if (!queueDelete({ bookId, id: annotation.id, deletedAt })) {
-          /* Nowhere to keep the intent: the row is still in the library, so it
-           * stays on screen. Hiding it here would show a removal that is not
-           * going to happen, and swallowing the queued create as well would
-           * lose the annotation entirely. */
-          if (wasPending) queueAnnotation(annotation)
-          toast({
-            message:
-              'There is no room on this device to keep the removal, and the library could not be reached. The annotation is still in the library.',
-            tone: 'danger',
-          })
-          return
-        }
-        dropAnnotation(annotation)
-        toast({
-          message: 'Removed on this device. It will sync when the library is reachable.',
-          tone: 'info',
-        })
         return
       }
       reportAnnotationError(failure, 'The annotation could not be removed. Try again.')
@@ -1467,7 +1302,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       note: annotation.note ?? undefined,
       color: annotation.color,
       createdAt: shortDate(annotation.createdAt),
-      pending: pending.has(annotation.id),
     }
   })
 

@@ -271,3 +271,75 @@ test('a write without a capture time keeps last-write-wins', async () => {
 
   await app.close()
 })
+
+test('progress carries its dialect: a locator round-trips, an omitted one is cfi, and a refused replay keeps the stored dialect', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Two Engines Book')
+
+  /* the Readium locator is opaque to the server: it round-trips verbatim,
+   * tagged with the dialect that says how to read it */
+  const locator = JSON.stringify({
+    href: 'chapter-1.xhtml',
+    type: 'text',
+    locations: { cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:16)', progression: 0.42 },
+  })
+
+  /* an older client sends no dialect: its position is a CFI, as it always was */
+  const legacy = await put(app, cookie, book.id, { cfi, fraction: 0.1, section: 1, updatedAt: 1_000 })
+  assert.equal(legacy.applied, true)
+  assert.equal(legacy.progress?.dialect, 'cfi')
+
+  const saved = await put(app, cookie, book.id, {
+    cfi: locator,
+    dialect: 'locator',
+    fraction: 0.42,
+    section: 1,
+    updatedAt: 2_000,
+  })
+  assert.equal(saved.applied, true)
+  assert.equal(saved.progress?.cfi, locator)
+  assert.equal(saved.progress?.dialect, 'locator')
+
+  const loaded = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+  })
+  assert.equal((loaded.json() as ProgressResponse).progress?.dialect, 'locator')
+  assert.equal((loaded.json() as ProgressResponse).progress?.cfi, locator)
+
+  /* a replay captured at the stored time is refused (ADR-0023), and the
+   * refusal answers the stored row: the locator and its dialect both stand,
+   * even though the late write claimed to be a CFI */
+  const refused = await put(app, cookie, book.id, {
+    cfi,
+    dialect: 'cfi',
+    fraction: 0.1,
+    section: 0,
+    updatedAt: 2_000,
+  })
+  assert.equal(refused.applied, false)
+  assert.equal(refused.progress?.cfi, locator)
+  assert.equal(refused.progress?.dialect, 'locator')
+
+  /* a newer write that omits the dialect is a CFI write, and says so */
+  const backToCfi = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.9,
+    section: 8,
+    updatedAt: 3_000,
+  })
+  assert.equal(backToCfi.applied, true)
+  assert.equal(backToCfi.progress?.dialect, 'cfi')
+
+  /* anything outside the enum is a client error, not a third dialect */
+  const invalid = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+    payload: { cfi, dialect: 'epub', fraction: 0.1, section: 0 },
+  })
+  assert.equal(invalid.statusCode, 400)
+
+  await app.close()
+})

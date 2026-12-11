@@ -6,10 +6,12 @@ name: Release
 # artifacts from package.json, so a mismatch would publish 0.1.0 packages under
 # a v0.2.0 tag — the version in the file name is the only version a download
 # carries), packages the deb and AppImage, the macOS dmg and the Windows NSIS
-# installer — each on a runner of its own OS, because a dmg needs hdiutil and
-# rcedit/NSIS are Windows citizens — checksums every artifact, and creates the
-# GitHub Release. Re-running a finished release replaces its assets instead of
-# failing on a duplicate.
+# installer — each desktop target on a runner of its own OS, because a dmg
+# needs hdiutil and rcedit/NSIS are Windows citizens — and the signed Android
+# APK and AAB on Ubuntu (JDK 17 + the Android SDK; the keystore arrives from
+# Secrets, see the `android` job below). It checksums every artifact and
+# creates the GitHub Release. Re-running a finished release replaces its
+# assets instead of failing on a duplicate.
 #
 # PR CI never packages: ci.yml's desktop job builds the two bundles and smokes
 # the window. Packaging happens only here, on the tag, from the merged commit
@@ -23,9 +25,9 @@ on:
 
 # Read-only by default, and the one job that writes says so itself: creating a
 # release and uploading its assets is contents, and the default read-only token
-# cannot. Scoped to the publish job, so the three packaging legs — the ones
-# that run `npm ci` — never hold a write token, and ci.yml keeps
-# `contents: read` as well.
+# cannot. Scoped to the publish job, so the packaging legs — the three
+# desktop OS legs and the Android leg, the ones that run `npm ci` — never
+# hold a write token, and ci.yml keeps `contents: read` as well.
 permissions:
   contents: read
 
@@ -42,8 +44,8 @@ jobs:
     timeout-minutes: 30
     strategy:
       # One leg failing names its OS in the run summary; cancelling the other
-      # two would only hide whether they were fine, and the publish job needs
-      # all three either way.
+      # legs would only hide whether they were fine, and the publish job needs
+      # every leg either way.
       fail-fast: false
       matrix:
         include:
@@ -113,16 +115,79 @@ jobs:
             dist-packages/*.exe
           if-no-files-found: error
 
+  # Android is a fourth packaging leg. It runs on Ubuntu because it needs no
+  # OS-native tool (unlike hdiutil or NSIS), but it does need JDK 17, the
+  # Android SDK and the release keystore. The keystore is supplied as a
+  # base64 Secret and is decoded only inside this job, into the runner's
+  # temp dir, by scripts/android/release.mjs — it is never written into the
+  # workspace. The tag check is repeated here rather than shared with the
+  # `package` matrix, because each leg must refuse a tag that disagrees with
+  # package.json on its own.
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: The tag is the package version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag v$tag does not match package.json $version — bump the version by PR onto main, or fix the tag"
+            exit 1
+          fi
+          echo "tag v$tag == package.json $version"
+
+      - name: Install
+        run: |
+          npm ci
+          npm ci --prefix mobile
+
+      - name: Package the signed APK and AAB
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: npm run android:release
+
+      - name: Upload the Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: library-android
+          path: |
+            dist-packages/*.apk
+            dist-packages/*.aab
+          if-no-files-found: error
+
   publish:
     name: GitHub Release
-    needs: package
+    needs: [package, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      # All three legs, merged into one directory: artifact names are unique
-      # per OS, and the file names inside cannot collide, because every one
+      # All legs, merged into one directory: artifact names are unique per
+      # OS, and the file names inside cannot collide, because every one
       # carries its platform's extension.
       - name: Collect the installers
         uses: actions/download-artifact@v4
@@ -130,15 +195,15 @@ jobs:
           path: dist-packages
           merge-multiple: true
 
-      # One sums file over all four artifacts, whichever OS built them — the
+      # One sums file over all six artifacts, whichever OS built them — the
       # extensions are the list, kept in step with the upload patterns above
-      # and the asset list below. `needs: package` is what guarantees every
-      # glob matches a real file.
+      # and the asset list below. `needs: [package, android]` is what
+      # guarantees every glob matches a real file.
       - name: Checksums
         run: |
           cd dist-packages
           ls -l
-          sha256sum *.deb *.AppImage *.dmg *.exe > SHA256SUMS
+          sha256sum *.deb *.AppImage *.dmg *.exe *.apk *.aab > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -151,7 +216,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          assets=(dist-packages/*.deb dist-packages/*.AppImage dist-packages/*.dmg dist-packages/*.exe dist-packages/SHA256SUMS)
+          assets=(dist-packages/*.deb dist-packages/*.AppImage dist-packages/*.dmg dist-packages/*.exe dist-packages/*.apk dist-packages/*.aab dist-packages/SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

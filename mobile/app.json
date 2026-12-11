@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "Abookado",
+    "slug": "abookado",
+    "version": "0.3.2",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "dev.library.mobile",
+      "predictiveBackGestureEnabled": true,
+      "adaptiveIcon": {
+        "backgroundColor": "#D7CBB2",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-image",
+      "expo-status-bar",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 37,
+            "targetSdkVersion": 36,
+            "minSdkVersion": 24,
+            "kotlinVersion": "2.3.20",
+            "enableCoreLibraryDesugaring": true,
+            "usesCleartextTraffic": true,
+            "extraMavenRepos": [
+              "https://jitpack.io"
+            ],
+            "extraProguardRules": "-keep class com.reactnativereadium.** { *; }\n-keep class org.readium.** { *; }"
+          }
+        }
+      ]
+    ]
+  }
+}

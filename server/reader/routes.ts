@@ -76,6 +76,9 @@ const progressBody = {
   required: ['cfi', 'fraction', 'section'],
   properties: {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
+    /* which engine wrote `cfi`: a foliate CFI by default, a Readium locator
+     * from the Android reader; absent is the CFI every older client sends */
+    dialect: { type: 'string', enum: ['cfi', 'locator'] },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
     /* the client's capture time in ms; 2100 is the ceiling, the repository
@@ -94,6 +97,7 @@ const createAnnotationBody = {
     id: { type: 'string', pattern: ANNOTATION_ID },
     kind: { type: 'string', enum: ['bookmark', 'highlight', 'note'] },
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
+    dialect: { type: 'string', enum: ['cfi', 'locator'] },
     excerpt: { type: 'string', maxLength: 4000 },
     note: { type: 'string', maxLength: 4000 },
     color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
@@ -144,6 +148,7 @@ export function registerReaderRoutes(
 
       const saved = saveProgress(db, request.params.id, {
         cfi,
+        dialect: request.body.dialect,
         fraction: request.body.fraction,
         section: request.body.section,
         updatedAt: request.body.updatedAt,
@@ -184,6 +189,7 @@ export function registerReaderRoutes(
         id: request.body.id,
         kind: request.body.kind as AnnotationKind,
         cfi,
+        dialect: request.body.dialect,
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
         note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,

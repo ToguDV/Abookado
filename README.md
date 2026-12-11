@@ -6,16 +6,18 @@ Personal e-book library — self-hosted, single user, one small VPS.
 [![License: MIT](https://img.shields.io/badge/license-MIT-4F5D43.svg)](./LICENSE)
 
 Abookado keeps your EPUB, PDF and AZW3 files together with your reading progress and annotations
-on a server you own, and lets you read them from the browser or from an installed PWA. Books,
-positions and highlights live server-side and sync, so a page opened on the phone continues on
-the laptop.
+on a server you own. Three clients read from it: the browser, the desktop shell's window over
+the server, and the Android app. Books, positions and highlights live server-side and sync, so
+a page opened on the phone continues on the laptop. The browser client is online-only — it is
+the renderer the desktop window loads — and offline reading lives in the Android app.
 
-It is being built in two stages, and this repository reflects both:
+This repository holds all of it:
 
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 components, light and dark, token-guarded | built | `src/`, documented below |
-| **Application** — Node/TS + SQLite server, real reader, offline | auth, catalogue, reader, memory, offline books and two-device convergence live | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Application** — Node/TS + SQLite server, real reader | auth, catalogue, reader and memory live; the web client is online-only and is the desktop shell's renderer | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
+| **Android app** — Expo (prebuild) + the native Readium engine | shelf, EPUB/PDF reader, per-book offline and sync live | `mobile/` |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -48,7 +50,14 @@ npm test              # server suite: node:test against fastify.inject
 npm run test:smoke    # browser suite: the real app and API, plus the sheet at /components
 npm run build         # check:tokens && typecheck (client + server + e2e + shell) && vite build
 npm run check:tokens  # token guard (runs as part of build)
-npm run icons         # redraws public/icons/*.png from src/lib/palette.json
+npm run icons         # redraws the desktop icons from src/lib/palette.json
+npm run typecheck:mobile # tsc for mobile/ alone
+npm run test:mobile   # the Android client's suite (no device, no emulator)
+npm run tokens:mobile # regenerate mobile/theme/tokens.ts from the sheet's tokens
+npm run icons:mobile  # redraws mobile/assets/ launcher icons from src/lib/palette.json
+npm ci --prefix mobile # install the Android client's own dependencies
+npm --prefix mobile run prebuild # generate mobile/android/ (gitignored; never committed)
+npm run android:release # signed APK + AAB into dist-packages/ (needs the keystore env, below)
 npm run desktop:dev   # the desktop shell, in a window, against your own server
                       # (closing the window, Ctrl+C or a closed terminal stops
                       #  Vite, the API and the window together)
@@ -153,9 +162,9 @@ git pull
 docker compose up -d --build
 ```
 
-Then repoint the proxy host at the port or the network above, and set `COOKIE_SECURE=true`. A device
-with the worker installed picks the new build up on its next navigation: `sw.js` and both shells are
-`no-cache`, and the hashed assets have new names.
+Then repoint the proxy host at the port or the network above, and set `COOKIE_SECURE=true`. A browser
+client picks the new build up on its next load. (The PWA was retired in ADR-0063: no worker, no
+manifest, no installed web app. Offline reading is the Android app's, below.)
 
 The image is built in stages — the toolchain that compiles `better-sqlite3` never reaches the
 runtime, and the browser's dependencies stay out of it because one `package.json` serves both
@@ -200,41 +209,86 @@ palette: four highlight colours or a note. That works in a reflowed EPUB and ins
 layer, and a fixed-layout page keeps a page bookmark as well. The annotations drawer lists
 bookmarks, highlights and notes, jumps to them and edits/deletes them (ADR-0034); the list arrives
 in pages of 200 and the client walks them, so a book with a thousand notes is bounded answers
-rather than one (ADR-0047). A CFI is never reused across books (ADR-0010, ADR-0022).
+rather than one (ADR-0047). A CFI is never reused across books (ADR-0010, ADR-0022). The Android
+reader writes positions in a second dialect — Readium locators, in the `dialect` column — so this
+reader filters locator annotations out, never paints them, and resumes a locator progress by its
+`fraction` instead of resolving it as a CFI (ADR-0065).
 
-### Install and read offline
+### The Android app
 
-The app is a PWA: `public/manifest.webmanifest` plus icons generated from `palette.json`
-(`npm run icons`), and `public/sw.js`, a hand-written worker with no build step. The worker
-precaches the shell document, the manifest, the icons and the `foliate-js` modules (~250 KB), so
-the first offline boot has an app and an engine. It **never** caches `/api/*` — a cached `401` or
-catalogue would be a lie the client cannot see through — with one exception, book covers, which
-never change under an address: the URL carries the jacket's version, so a replaced cover is a new
-one (ADR-0044).
+`mobile/` is a native Android client: Expo SDK 58 with `expo prebuild` (the generated `android/`
+project is gitignored and rebuilt, never committed), React Native, and the Readium engine
+(`react-native-readium` 5.3.0 on Readium Kotlin 3.3.0 with pdfium; ADR-0064). There is no EAS.
+`mobile/app.config.js` takes `version` from the root `package.json` and derives `versionCode` as
+`major*10000 + minor*100 + patch` (0.3.2 → 302); `compileSdk` 37, `targetSdk` 36, `minSdk` 24.
 
-pdf.js is 3.7 MB that only a PDF needs, so it is fetched when a PDF is **saved** and not at
-install: an EPUB-only reader pays nothing, the install never waits on it, and a saved PDF opens on
-the first offline visit instead of the second. Its CMaps (1.7 MB of CJK tables) are the one part
-left on the online-first path (ADR-0036).
+Connect once: enter the server address, sign in with username and password, and the server mints
+a per-device bearer token (`POST /api/auth/device`) that the app keeps in the platform secure
+store. The token has a fixed 90-day life (`DEVICE_TOKEN_DAYS`, no sliding) and can be listed and
+revoked from another device (`GET`/`DELETE /api/auth/devices[/:id]`); rotating the credential
+revokes every token. The web's `httpOnly` cookie is untouched, and a bearer the server refuses
+never falls back to a cookie beside it (ADR-0064).
 
-A book is offline only when you say so: the book drawer has a **Save** action with real download
-progress, and the **Offline** filter on the shelf lists what is on this device. Bytes go to
-IndexedDB (`app/lib/offlineStore.ts`), not to the worker's cache, so one book can be removed
-without touching the others. The last catalogue, the owner's name and the last position per book
-are snapshots in `localStorage`: that is what lets a cold start with no network show the shelf
-instead of the sign-in form, with the banner saying it is showing the saved copy. A position
-captured offline queues in `localStorage` and flushes when the API answers again; the server's
-capture-time guard settles the order (ADR-0023), so the queue never has to merge anything (ADR-0031).
+The reader is Readium's, not the sheet's: EPUB opens in Readium's navigator with native text selection and a
+menu offering the four highlight colours (Moss, Sage, Sand, Opal) and Note, whose composer edits
+the note text; highlights are painted as decorations. The table of contents jumps, and reading
+settings (size, line height, light/sepia/dark) persist on the device (`expo-sqlite/kv-store`).
+Progress is debounced 900 ms and flushed when the app backgrounds and on unmount. Two format
+limits, both stated in the app: a PDF opens through pdfium but is read-only — Android's PDF
+navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
+Highlights and notes live in the desktop app*; bookmarks exist in both formats. And AZW3 is not
+read here at all: its route answers *AZW3 can only be read on the desktop app* (ADR-0065).
 
-A saved book also carries its **annotated set**: one record per book, in the same IndexedDB, beside
-the bytes. Saving reads the list, every list read replaces it and every write the library accepts
-updates it, so an offline open draws the highlights, notes and bookmarks the book already had — no
-*Not synced* badge, because they are in the library, it is the network that is missing — and the
-creates still waiting on top with the badge they earn (ADR-0043).
+Positions cross between engines in two dialects: the web writes CFIs, the phone writes Readium
+locators as JSON in the same `cfi` column with `dialect: 'locator'`. Each client paints only its
+own dialect. The phone lists desktop CFI annotations labelled *Created on the desktop reader*
+without painting them; the web filters locator rows out and resumes a locator progress by
+`fraction`/`section`, which is also how the two converge (ADR-0065).
 
-The worker registers in a production build only (and in the smoke suite through
-`VITE_ENABLE_SW=1`), never in `npm run dev`: cache-first over Vite's module graph would serve
-yesterday's source. It needs HTTPS in production, which the reverse proxy already provides.
+Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
+directory; an open that was never saved lands in the cache directory instead. Catalogue,
+positions and annotations are rows in a local SQLite database (`library.db`), and writes made
+offline queue there: progress by capture time (newest wins), annotation creates before deletes,
+a `409` superseded create dropped, a `404` delete treated as done, a `401` stopping the flush.
+Queues replay when the network returns, when the app returns to the foreground, and every 30 s
+while online work remains. **Sign out** forgets the token but keeps the local store; **Change
+server** resets it, because the rows belong to the server that served them.
+
+The visual system is the sheet's, generated: `scripts/make-mobile-tokens.mjs` writes
+`mobile/theme/tokens.ts` from `src/lib/palette.json`, the `:root`/`.dark` blocks of
+`src/index.css` and `tailwind.config.js`; screens use `StyleSheet` and `useTheme`, no NativeWind.
+The display face is the system serif — Fraunces does not travel in the APK
+([`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md#7-mobile)). Launcher icons come from
+`scripts/make-mobile-icons.mjs` (`npm run icons:mobile`): three books on a shelf, moss on vanilla.
+
+```bash
+npm ci --prefix mobile
+npm --prefix mobile run prebuild   # generate mobile/android/ (CI does this too)
+npm --prefix mobile run android    # build and install on a connected device/emulator
+npm run typecheck:mobile && npm run test:mobile
+```
+
+### Android releases
+
+Releasing is the same `vX.Y.Z` tag as the desktop installers. `release.yml`'s `android` job
+(JDK 17, `android-actions/setup-android`, `npm ci` at the root and in `mobile/`, then
+`npm run android:release`) builds the signed APK and AAB; `publish` now needs `[package, android]`
+and adds both to `SHA256SUMS` and the GitHub Release. The artifacts are
+`Library-<version>-android.apk` (universal, ~117 MiB) and `Library-<version>-android.aab`
+(~77 MiB), with `versionName` from the root `package.json` and `versionCode` derived from it.
+
+The keystore never enters the repo. It arrives as the CI secrets
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` (alias `abookado`), is decoded only into the runner's temp dir by
+`scripts/android/release.mjs`, and signs through `scripts/android/sign.mjs`. The keystore itself
+lives outside the repo (`~/.config/abookado`) with a local backup: **back it up** — if it is lost,
+an installed APK cannot be updated, because no other key can sign its successor.
+
+One release-only trap: R8 strips the Readium classes the native reader instantiates by
+reflection, and the release APK then crashes on entering the reader (`NoSuchMethodException` in
+`ReaderViewModel(Publication, Locator)`) while debug never reproduces it. `mobile/app.json` carries
+the keeps — `-keep class com.reactnativereadium.** { *; }` and `-keep class org.readium.** { *; }` —
+and they stay until a signed release build proves the reader opens without them (ADR-0066).
 
 ### Desktop app
 
@@ -264,7 +318,7 @@ credential into the served HTML and never into a build, and the smoke suite clea
 login screen is part of what it proves (see `.env.example`).
 
 The first run asks for one address and saves it as `desktop.json` in `~/.config/Library` — the
-app's own profile, which is also where Chromium keeps the session cookie and the worker cache;
+app's own profile, which is also where Chromium keeps the session cookie;
 `LIBRARY_URL` overrides the address for a run and is never written back. Three platforms: `deb` and `AppImage` on Linux, a `dmg` on macOS and an
 assisted per-user NSIS installer on Windows, each built on its own OS. What the window will and will not do — the navigation and download policy, the
 menu, and why the library window gets no preload — is in
@@ -281,11 +335,13 @@ git push origin vX.Y.Z
 
 `.github/workflows/release.yml` refuses a tag that disagrees with `package.json`, runs
 `desktop:check` on each of three OS runners, packages with that OS's `desktop:build` script
-(`desktop:build`, `desktop:build:mac`, `desktop:build:win`), and a publish job that needs all
-three legs writes one `SHA256SUMS` over every installer and creates the GitHub Release with
-the `.deb`, the AppImage, the `.dmg`, the `.exe` and the sums attached; re-running it replaces
-the assets instead of duplicating the release. A pull-request build never packages — only the
-tag ships (ADR-0054, ADR-0056). The installers are unsigned: macOS asks its usual
+(`desktop:build`, `desktop:build:mac`, `desktop:build:win`), builds the signed Android APK and
+AAB in its own `android` job, and a publish job that needs `[package, android]` writes one
+`SHA256SUMS` over every installer and the Android artifacts and creates the GitHub Release with
+the `.deb`, the AppImage, the `.dmg`, the `.exe`, the `.apk`, the `.aab` and the sums attached;
+re-running it replaces the assets instead of duplicating the release. A pull-request build never
+packages — only the tag ships (ADR-0054, ADR-0056, ADR-0066; Android details under
+[Android releases](#android-releases)). The installers are unsigned: macOS asks its usual
 unknown-developer question on first open and Windows SmartScreen warns about an unknown
 publisher, until the owner signs them with real certificates (ADR-0056).
 
@@ -333,6 +389,10 @@ reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
 (the moment the position was captured) and the server refuses one that is older than the stored row.
+A position or annotation may also carry `dialect` (`cfi`, the default, or `locator`); the string
+stays in the `cfi` field either way and the server treats it as opaque (ADR-0065). Device tokens
+mint at `POST /api/auth/device` (username/password in, token out once) and authenticate as
+`Authorization: Bearer <token>` on every other route, ahead of the cookie.
 
 ```bash
 curl -b cookies.txt http://localhost:8787/api/books/1/progress
@@ -604,8 +664,6 @@ app/
   lib/api.ts              typed fetch for auth + catalogue, XHR upload with progress
   lib/session.tsx         SessionProvider / useSession (cookie is the source of truth)
   lib/useLibrary.ts       the catalogue page, appended on demand, patched locally after edits
-  lib/offline.tsx         OfflineProvider / useOffline: save, remove, online state, write queue
-  lib/offlineStore.ts     IndexedDB bytes and annotated set, localStorage snapshots, the worker
   lib/covers.ts           tone/motif derived from a book's identity, plus its real position
   lib/format.ts           bytes, dates
 server/
@@ -631,16 +689,22 @@ shared/
 e2e/
   env.ts                  the smoke suite's ports, credential and throwaway directory
   seed.ts                 wipes .tmp/smoke and writes the owner credential
-  app.spec.ts             sign in, import, read EPUB and PDF, remember the position, read offline
+  app.spec.ts             sign in, import, read EPUB and PDF, remember the position
   sheet.spec.ts           the sheet from its registry: every specimen, one overlay's keyboard, dark
   desktop.ts              the shell end to end: a throwaway library, the real API, the bundled app
 playwright.config.ts      two real servers, one Chromium project, trace on failure
 vite.desktop.config.ts    the shell's screen only, so the deployment's dist/ gains no page
 public/
-  manifest.webmanifest    install surface: name, icons, theme colours
-  sw.js                   the shell cache: navigations, assets, covers, engine (ADR-0031),
-                          pdf.js warmed when a PDF is saved (ADR-0036)
-  icons/                  generated PNGs (npm run icons)
+  vendor/foliate-js/      pinned engine + patched pdf.js, served as static ES modules
+mobile/
+  app.config.js           version from the root package.json, derived versionCode, and the
+                          core-library-desugaring mod prebuild would otherwise drop (ADR-0064)
+  app.json                Expo base config: SDK levels, plugins, the R8 keeps (ADR-0066)
+  screens/                Setup, Login, Library, Book, Reader host, Settings
+  reader/                 the Readium reader: pure rules (readerLogic.ts), route, screen
+  lib/offline/            SQLite store, files, queues and flush (ADR-0064)
+  theme/tokens.ts         generated by scripts/make-mobile-tokens.mjs (npm run tokens:mobile)
+  assets/                 launcher icons generated by scripts/make-mobile-icons.mjs
 Dockerfile                one target: api (Node + SQLite + the built client)
 docker-compose.yml        the deployment: api, the library-data volume, the `library` network
 perf/
@@ -648,13 +712,17 @@ perf/
   load.mjs                request shapes, latency percentiles, one JSON line per run
   import.mjs              seeds the catalogue through POST /api/books
   upload.mjs              concurrent 30 MB imports, deleted again afterwards
-  browser.mjs             the real client against the container (MIME, ranges, worker install)
+  browser.mjs             the real client against the container (MIME, ranges)
   cpu-cost.sh             CPU per request, read from the container's own cgroup
   run-phase.sh            recreate the stack under limits, then run scenarios
 scripts/
   docker-smoke.sh         what the deployment promises, checked over HTTP against the containers
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
-  make-icons.mjs          draws the web and desktop icons from palette.json, no dependency
+  make-icons.mjs          draws the desktop icons from palette.json, no dependency
+  make-mobile-tokens.mjs  generates mobile/theme/tokens.ts from palette, index.css, tailwind.config.js
+  make-mobile-icons.mjs   draws the Android launcher icons from palette.json (npm run icons:mobile)
+  android/release.mjs     signed APK + AAB into dist-packages/ (npm run android:release)
+  android/sign.mjs        injects the env-fed release signing config into the generated build.gradle
   check-links.mjs         guard against relative links in Markdown pointing at nothing
   electron-build.mjs      bundles electron/ into dist-electron/ (main + preload, CJS)
   desktop-dev.mjs         the shell's dev loop: vite + api + bundle + window, one command
@@ -664,15 +732,16 @@ docs/
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
-  workflows/release.yml   on a v*.*.* tag: version guard, then a Linux/macOS/Windows packaging matrix, one SHA256SUMS, GitHub Release
+  workflows/release.yml   on a v*.*.* tag: version guard, then desktop packaging legs plus the signed Android job, one SHA256SUMS, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
 ```
 
 ## Continuous integration
 
-Four jobs, and each one only runs when it has something to say. `changes` diffs the branch
-against its base and decides; `build`, `smoke`, `desktop` and `docs` are guarded by that decision.
+Each job only runs when it has something to say. `changes` diffs the branch
+against its base and decides; `build`, `smoke`, `desktop`, `mobile`, `docker` and `docs` are
+guarded by that decision.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
@@ -680,6 +749,7 @@ against its base and decides; `build`, `smoke`, `desktop` and `docs` are guarded
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
 | `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
+| `mobile` | `mobile/`, `scripts/make-mobile-tokens.mjs`, `scripts/make-mobile-icons.mjs`, `scripts/check-tokens.mjs`, `package*.json` or a workflow changed | JDK 17 → `npm ci` (root and `mobile/`) → token guard → `typecheck:mobile` → `test:mobile` → `expo prebuild` → `./gradlew assembleDebug`. The debug APK is uploaded as a 7-day artifact. A native link failure never reaches `tsc`, so the build is compiled for real (ADR-0064) |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
 its required check, and a PR waiting on a check that will never appear is stuck forever — so the
@@ -690,6 +760,8 @@ Run it locally before pushing:
 ```bash
 npm run build                # the same guards as the build job
 npm run test:smoke           # the smoke job (npx playwright install chromium once)
+npm run typecheck:mobile     # the mobile job, minus the Gradle build
+npm run test:mobile          # the mobile job's suite
 node scripts/check-links.mjs # the docs job
 ```
 

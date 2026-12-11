@@ -10,14 +10,15 @@ breaks; the order is a judgement about return, not a promise to finish in sequen
 when its **Done when** line is green, not when the code is written. Finished items are deleted, not
 ticked — git keeps the history, and a backlog that grows a graveyard stops being read.
 
-| # | Item | Size | The one-line reason |
-| --- | --- | --- | --- |
+| # | Item | Size | The one-line reason | Done when |
+| --- | --- | --- | --- | --- |
+| 5 | Make PDFs annotable on Android (gap 5) | large | The phone reads PDFs read-only; highlights and notes are desktop-only there. | A selection in a PDF on Android creates a highlight that paints after reload, syncs to the server, and shows in the annotations list; the read-only notice is gone because it is no longer true. |
+| 6 | Converge annotations across engines (gap 6) | large | A web CFI highlight is unpainted on the phone; a locator highlight is unlisted on the web. | A highlight made on either client is painted at the same passage on the other, proven by a test in each direction; no client lists a row it cannot place without saying so. |
+| 7 | Read AZW3 on Android (gap 7) | medium | AZW3 answers *can only be read on the desktop app* in the Android reader route. | An AZW3 book opens in the Android reader, turns pages and saves progress; the desktop-only message is removed because the route no longer needs it. |
+| 8 | Resume a paginated EPUB at the exact position (gap 8) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-device e2e asserts the exact resume, not only end-of-exchange convergence. |
 
-The four items that were here before — the paged shelf, the sliding session, the two-device merge and
-the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and a short list is a state
-worth being able to read. The item that stood above it — the palette's anchor on a zoomed
-fixed-layout EPUB (ex-gap 7), from the review of the touch-selection fix (#46) — has shipped
-as well, and the table above is empty of technical items until the next one is taken up.
+Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 6 each change a decision in
+ADR-0065, so each carries its ADR in the same branch (`AGENTS.md`).
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
@@ -26,9 +27,8 @@ specimen or two, **large** is an ADR before a line of code.
 
 ## Manual — needs the owner's hand
 
-The table above is empty because nothing technical is queued: gaps 5–9 shipped (#58–#63) and
-the headless-last-wave ask shipped with them (#62). What remains is not code an agent can write
-or verify from a Linux box. It is recorded here so none of it is mistaken for done:
+What remains is not code an agent can write or verify from a Linux box. It is recorded here so
+none of it is mistaken for done:
 
 - **Cut releases by tag.** Done for v0.2.0, v0.3.0, v0.3.1 and v0.3.2: version bumped by PR
   (#65, #69, #72, #75), tag pushed from the merged commit, and the three-OS matrix
@@ -56,6 +56,18 @@ or verify from a Linux box. It is recorded here so none of it is mistaken for do
   only a device can confirm. The magnifier a phone shows while a selection handle is dragged
   is native OS chrome — no page code draws it and no CSS removes it while the native handles
   stay (ADR-0059); it stays unless custom-drawn handles are ever decided on.
+- **Back up the Android keystore.** The keystore at `~/.config/abookado` (alias `abookado`)
+  and its passwords, in a second place outside this machine and outside the repo. If they are
+  lost, no APK can ever update an installed one (ADR-0066). Done when a restore from the backup
+  alone can sign a build — tested, not eyeballed.
+- **Cut the first tag with the `android` job.** v0.3.2's APK/AAB were built and signed locally;
+  the next `vX.Y.*` tag is the first run of `release.yml`'s android leg in CI. Watch it publish
+  the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0066).
+- **Run the APK on a real phone.** Install the signed APK on a physical Android device and do
+  the touch paths no emulator proves: long-press selection and the colour menu, dragging a
+  highlight's handles, an offline save + airplane-mode read + reconnect sync, and a PDF turning
+  pages read-only. The emulator pass (setup → login → EPUB → highlight synced → PDF → dark
+  mode) is the checklist; a device is the verdict.
 - **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
   a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
   prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by
@@ -74,7 +86,8 @@ or verify from a Linux box. It is recorded here so none of it is mistaken for do
 - **Real parsing in the sheet.** Upload progress and `BookPage` are simulated on purpose (ADR-0015).
   The sheet is the visual contract; wiring a parser into `src/` is a review reject.
 - **Re-vendoring `foliate-js`.** A procedure, not a feature: `public/vendor/foliate-js/VENDORED.md`
-  owns it, including the two `pdf.js` patches and the two precache lists in `public/sw.js`.
+  owns it, including the `pdf.js` patches. There is no precache list to regenerate: the worker
+  was retired (ADR-0063).
 - **Golden images for the sheet.** The new spec asserts structure, the keyboard and the theme
   swap; a pixel baseline is still a separate decision (ADR-0035).
 - **A router, a state library, a CSS-in-JS runtime.** Out of scope by `AGENTS.md`, and nothing above

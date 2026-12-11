@@ -30,6 +30,15 @@ export type Config = {
   sessionTtlMs: number
   /** Minimum gap between two renewals of the same session. */
   sessionRenewMs: number
+  /**
+   * Device-token lifetime in days (`DEVICE_TOKEN_DAYS`), the bearer credential
+   * a native client (Android) uses instead of the session cookie. Unlike a
+   * session it does not slide: it expires this long after it was minted, or
+   * when it is revoked.
+   */
+  deviceTokenDays: number
+  /** The same lifetime as a duration, which is what minting multiplies by. */
+  deviceTokenTtlMs: number
   cookieName: string
   cookieSecure: boolean
   trustProxy: boolean
@@ -58,6 +67,10 @@ function flag(name: string, fallback: boolean): boolean {
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const isProduction = process.env.NODE_ENV === 'production'
+  const deviceTokenDays = overrides.deviceTokenDays ?? positiveInt('DEVICE_TOKEN_DAYS', 90)
+  /* an explicit millisecond override wins over the days, in the order the
+   * spreads below apply them; either one alone keeps the pair in step */
+  const deviceTokenTtlMs = overrides.deviceTokenTtlMs ?? deviceTokenDays * 24 * 60 * 60 * 1000
 
   return {
     host: process.env.HOST ?? '127.0.0.1',
@@ -69,6 +82,8 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     maxCoverBytes: positiveInt('MAX_COVER_MB', 8) * 1024 * 1024,
     sessionTtlMs: positiveInt('SESSION_TTL_HOURS', 24 * 7) * 60 * 60 * 1000,
     sessionRenewMs: positiveInt('SESSION_RENEW_HOURS', 24) * 60 * 60 * 1000,
+    deviceTokenDays,
+    deviceTokenTtlMs,
     cookieName: 'library_session',
     cookieSecure: flag('COOKIE_SECURE', isProduction),
     trustProxy: flag('TRUST_PROXY', isProduction),
