@@ -3,7 +3,7 @@ import { expect, test, type Frame, type Page } from '@playwright/test'
 import Database from 'better-sqlite3'
 import { resolve } from 'node:path'
 import { openDatabase } from '../server/db.ts'
-import { buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
+import { buildFixedLayoutEpub, buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
 
 /**
@@ -20,6 +20,7 @@ import { smoke, webOrigin } from './env'
  */
 
 const EPUB_TITLE = 'Smoke EPUB'
+const FXL_TITLE = 'Smoke Fixed EPUB'
 const PDF_TITLE = 'Smoke PDF'
 /** The same fixture with a comment after the header, so objects sit megabytes in. */
 const PADDED_PDF_TITLE = 'Padded PDF'
@@ -569,6 +570,128 @@ test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highligh
   await expect(card).toHaveCount(0)
   await page.getByRole('button', { name: 'Close panel' }).click()
   await expect.poll(() => paintedRects(page)).toBe(0)
+})
+
+/**
+ * A pre-paginated EPUB opens in `foliate-fxl`, whose iframe is laid out at the
+ * page's unscaled size and then CSS-scaled by the zoom (`fixed-layout.js`:
+ * `transform: scale(zoom)`, origin `top left`), while a range rect inside the
+ * frame stays in unscaled pixels. The palette used those pixels raw, so at
+ * any zoom but 100% it sat a zoom factor away from the selection (ex-gap 7). This
+ * imports its own book, so it depends on no predecessor; the expected anchor
+ * is computed from the renderer's zoom attribute and the in-frame range rect,
+ * not from the geometry the reader itself reads.
+ */
+test('a zoomed fixed-layout EPUB anchors the palette on the selection', async ({ page }) => {
+  await signIn(page)
+  await importBook(page, 'smoke-fixed.epub', buildFixedLayoutEpub({ title: FXL_TITLE }))
+  await openReader(page, FXL_TITLE)
+
+  /* fixed layout counts pages, and the fixture's passage is on the first one */
+  await expect(counter(page)).toHaveText('1 / 2')
+  await expect.poll(() => readerText(page)).toContain('A fixed-layout passage, page 1.')
+
+  const palette = page.getByRole('toolbar', { name: 'Add annotation' })
+
+  /* the zoom the reader's settings put on the renderer, and the renderer itself */
+  const rendererZoom = () =>
+    page.evaluate(() => {
+      const view = document.querySelector('foliate-view') as unknown as {
+        renderer?: HTMLElement
+      } | null
+      return {
+        localName: view?.renderer?.localName ?? null,
+        zoom: Number(view?.renderer?.getAttribute('zoom')),
+      }
+    })
+  await expect.poll(async () => (await rendererZoom()).localName).toBe('foliate-fxl')
+
+  /* the frame's own scale, three ways: bounding box over layout size, and the
+   * computed transform's first matrix component (ADR-0058) */
+  const frameScale = () =>
+    pageFrame(page).evaluate(() => {
+      const frame = window.frameElement as HTMLElement
+      const rect = frame.getBoundingClientRect()
+      const transform = getComputedStyle(frame).transform.match(/matrix\(([^,]+)/)?.[1]
+      return {
+        scaleX: rect.width / frame.offsetWidth,
+        scaleY: rect.height / frame.offsetHeight,
+        transformScale: transform === undefined ? Number.NaN : Number(transform),
+      }
+    })
+
+  /* the mapped selection centre and edges: frame origin plus the in-frame
+   * range rect scaled by the renderer's zoom */
+  const mappedSelection = async (scale: number) =>
+    pageFrame(page).evaluate((zoomScale) => {
+      const selection = document.getSelection()
+      if (!selection || selection.rangeCount === 0) throw new Error('no selection to map')
+      const rect = selection.getRangeAt(0).getBoundingClientRect()
+      const frameRect = (window.frameElement as HTMLElement).getBoundingClientRect()
+      return {
+        centreX: frameRect.left + (rect.left + rect.width / 2) * zoomScale,
+        top: frameRect.top + rect.top * zoomScale,
+        bottom: frameRect.top + rect.bottom * zoomScale,
+      }
+    }, scale)
+
+  const selectPassage = async () => {
+    const frame = await visibleBookFrame(page)
+    await frame.evaluate(() => {
+      const text = document.querySelector('p')?.firstChild
+      if (!text?.textContent) throw new Error('the fixed passage has no text')
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, Math.min(24, text.textContent.length))
+      const selection = document.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
+  }
+
+  /* the fixed-layout zoom path: the Reading settings slider (End is its
+   * maximum, Home its minimum) */
+  const setZoom = async (key: 'End' | 'Home', percent: number) => {
+    await page.getByRole('button', { name: 'Reading settings' }).click()
+    const slider = page.getByLabel('Zoom', { exact: true })
+    await slider.focus()
+    await page.keyboard.press(key)
+    await expect(slider).toHaveAttribute('aria-valuetext', `${percent}%`)
+    await page.getByRole('button', { name: 'Done' }).click()
+    await expect.poll(async () => (await rendererZoom()).zoom).toBe(percent / 100)
+    await expect
+      .poll(async () => Math.abs((await frameScale()).scaleX - percent / 100))
+      .toBeLessThanOrEqual(0.01)
+  }
+
+  for (const [key, percent] of [
+    ['End', 200],
+    ['Home', 50],
+  ] as const) {
+    await setZoom(key, percent)
+
+    /* the geometry the mapping assumes really is the renderer's zoom */
+    const geometry = await frameScale()
+    expect(Math.abs(geometry.scaleY - percent / 100)).toBeLessThanOrEqual(0.01)
+    expect(Math.abs(geometry.transformScale - percent / 100)).toBeLessThanOrEqual(0.01)
+
+    await selectPassage()
+    await expect(palette).toBeVisible()
+
+    /* anchored on the selection: centred on its mapped centre horizontally,
+     * and flush against its mapped bottom (or, flipped, its top) vertically */
+    const mapped = await mappedSelection(percent / 100)
+    const box = await palette.boundingBox()
+    expect(box).not.toBeNull()
+    expect(Math.abs(box!.x + box!.width / 2 - mapped.centreX)).toBeLessThanOrEqual(4)
+    const below = Math.abs(box!.y - (mapped.bottom + 8))
+    const above = Math.abs(box!.y + box!.height - (mapped.top - 8))
+    expect(Math.min(below, above)).toBeLessThanOrEqual(4)
+  }
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
 
 /** The genre set the server holds for one book, read straight from the catalogue. */

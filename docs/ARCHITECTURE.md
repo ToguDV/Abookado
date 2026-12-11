@@ -517,11 +517,5 @@ this list by number.
    merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
    than the library; paging past the bound drops a book from the copy (a book is written into it
    when it is saved for offline reading, so the Offline chip finds what the device holds).
-7. The palette's anchor ignores the fixed-layout renderer's CSS scale. `readSelection` maps a range as
-   `frameRect.left + rect.left`; for a pre-paginated EPUB the iframe carries `transform: scale(zoom)`
-   and the range rect stays in unscaled pixels, so the palette is displaced by the zoom factor (up to
-   a page width) at any zoom but 100%. PDF pages are exempt because pdf.js scales the iframe itself
-   (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
-   Found reviewing the touch fix (#46).
 
 

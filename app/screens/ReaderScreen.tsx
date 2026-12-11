@@ -641,12 +641,32 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             const frame = doc.defaultView?.frameElement as HTMLElement | null
             const frameRect = frame?.getBoundingClientRect()
 
+            /* A range rect is in the frame document's own pixels, and a
+             * pre-paginated EPUB's iframe carries `transform: scale(zoom)` in
+             * this window — `fixed-layout.js` sizes it at the unscaled page
+             * size with `transformOrigin: 'top left'`, so the rect has to be
+             * scaled before it lands here. The bounding rect is the
+             * transformed box and `offsetWidth` the untransformed one, so
+             * their ratio is that scale, read live: a zoom changed while the
+             * palette is open is picked up by the next read. A PDF iframe is
+             * sized by pdf.js instead (`onZoom`, transform `none`), so its
+             * ratio is 1 and it maps exactly as before, as does the
+             * paginator's untransformed frame. */
+            const scaleX =
+              frame && frameRect && frame.offsetWidth > 0
+                ? frameRect.width / frame.offsetWidth
+                : 1
+            const scaleY =
+              frame && frameRect && frame.offsetHeight > 0
+                ? frameRect.height / frame.offsetHeight
+                : 1
+
             return {
               cfi,
               excerpt,
-              left: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
-              top: (frameRect?.top ?? 0) + rect.top,
-              bottom: (frameRect?.top ?? 0) + rect.bottom,
+              left: (frameRect?.left ?? 0) + (rect.left + rect.width / 2) * scaleX,
+              top: (frameRect?.top ?? 0) + rect.top * scaleY,
+              bottom: (frameRect?.top ?? 0) + rect.bottom * scaleY,
             }
           }
 

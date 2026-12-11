@@ -578,6 +578,104 @@ export function buildReadableEpub(
 }
 
 /**
+ * A pre-paginated EPUB the engine opens in its fixed-layout renderer:
+ * `rendition:layout` routes `foliate-view` to `foliate-fxl`, and the viewport
+ * meta is the page size that renderer reads. The passage sits at a fixed
+ * offset from the page's top left on purpose — a selection there is displaced
+ * by a whole page offset when the frame's zoom scale is dropped, which is
+ * what the palette-anchor test measures (ex-gap 7). `rendition:spread` is
+ * `none`, so one page is on screen at a time whatever the window's shape.
+ */
+export function buildFixedLayoutEpub(
+  options: {
+    title?: string
+    authors?: string[]
+    subjects?: string[]
+    pages?: number
+  } = {},
+): Buffer {
+  const {
+    title = 'A Fixed-Layout Book',
+    authors = ['Ada Lovelace'],
+    subjects = [],
+    pages = 2,
+  } = options
+
+  const pageIds = Array.from({ length: pages }, (_, index) => `page${index + 1}`)
+
+  const pageDocument = (label: string, passage: string): string => `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+  <head>
+    <title>${escapeXml(label)}</title>
+    <meta name="viewport" content="width=400, height=600"/>
+  </head>
+  <body style="margin:0">
+    <p style="position:absolute;left:140px;top:260px;margin:0;white-space:nowrap;font-size:20px">${escapeXml(passage)}</p>
+  </body>
+</html>`
+
+  const nav =
+    `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        ${pageIds.map((id, index) => `<li><a href="text/${id}.xhtml">Page ${index + 1}</a></li>`).join('\n        ')}
+      </ol>
+    </nav>
+  </body>
+</html>`
+
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:00000000-0000-4000-8000-00000000fixed</dc:identifier>
+    <dc:title>${escapeXml(title)}</dc:title>
+    ${authors.map((author) => `<dc:creator>${escapeXml(author)}</dc:creator>`).join('\n    ')}
+    ${subjects.map((subject) => `<dc:subject>${escapeXml(subject)}</dc:subject>`).join('\n    ')}
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:spread">none</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover-image" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    ${pageIds.map((id) => `<item id="${id}" href="text/${id}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
+  </manifest>
+  <spine>
+    ${pageIds.map((id) => `<itemref idref="${id}"/>`).join('\n    ')}
+  </spine>
+</package>`
+
+  const container = `<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+
+  const entries: ZipInput[] = [
+    { name: 'mimetype', data: 'application/epub+zip' },
+    { name: 'META-INF/container.xml', data: container, deflate: true },
+    { name: 'OEBPS/content.opf', data: opf, deflate: true },
+    { name: 'OEBPS/nav.xhtml', data: nav, deflate: true },
+    { name: 'OEBPS/images/cover.png', data: TINY_PNG },
+    ...pageIds.map((id, index) => ({
+      name: `OEBPS/text/${id}.xhtml`,
+      data: pageDocument(`Page ${index + 1}`, `A fixed-layout passage, page ${index + 1}.`),
+      deflate: true,
+    })),
+  ]
+
+  return writeZip(entries)
+}
+
+/**
  * A PDF with real pages: pdf.js needs a cross-reference table and a page with a
  * content stream, not the trailer-only file the metadata tests use.
  */
