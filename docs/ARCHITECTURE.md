@@ -304,7 +304,9 @@ once per three seconds, every other scheme is refused, a new window is denied an
 externally, and a download lands in the platform download directory under the last path component
 of the name `Content-Disposition` gave it, `(n)`-suffixed when the name is already taken.
 
-Linux only: `deb` and `AppImage` from electron-builder into `dist-packages/` (gap 9).
+Linux only: `deb` and `AppImage` from electron-builder into `dist-packages/` (gap 9) — locally
+by `desktop:build`, or by `.github/workflows/release.yml` from a `v*.*.*` tag, which adds
+`SHA256SUMS` and publishes the GitHub Release (ADR-0054).
 `e2e/desktop.ts` is its check — a real API, a throwaway library, the bundled app, and a window
 whose title `xwininfo` reads back — because Playwright drives a browser and this is a process of
 its own.

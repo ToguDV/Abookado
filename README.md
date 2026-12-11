@@ -264,6 +264,20 @@ menu, and why the library window gets no preload — is in
 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) § *Desktop shell*; why it is shaped that way is
 ADR-0050, and why it is Electron is ADR-0051.
 
+Releasing is a tag, once the version is on `main`: bump `version` in `package.json` by PR, merge,
+then
+
+```bash
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+`.github/workflows/release.yml` refuses a tag that disagrees with `package.json`, runs
+`desktop:check`, packages with `desktop:build`, writes `SHA256SUMS` and creates the GitHub
+Release with the `.deb`, the AppImage and the sums attached; re-running it replaces the assets
+instead of duplicating the release. A pull-request build never packages — only the tag ships
+(ADR-0054).
+
 ### Catalogue API
 
 ```bash
@@ -638,6 +652,7 @@ docs/
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
+  workflows/release.yml   on a v*.*.* tag: version guard, desktop:check, deb + AppImage, checksums, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
 ```
@@ -652,7 +667,7 @@ against its base and decides; `build`, `smoke`, `desktop` and `docs` are guarded
 | `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
-| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged: `desktop:build` is a local command, not a job |
+| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb` and AppImage when a `v*.*.*` tag is pushed |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
 its required check, and a PR waiting on a check that will never appear is stuck forever — so the
