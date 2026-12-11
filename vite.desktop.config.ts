@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { fileURLToPath } from 'node:url'
 
 /**
  * The desktop shell's own screen, built apart from the deployment's `dist/`.
@@ -13,11 +14,14 @@ import react from '@vitejs/plugin-react'
  * an absolute `/assets/…` is a path on nothing.
  */
 export default defineConfig({
-  root: new URL('./desktop', import.meta.url).pathname,
+  /* `fileURLToPath`, not `new URL(...).pathname`: on Windows the pathname
+     keeps its leading slash (`/D:/…`), and Vite resolves that against the
+     cwd as if it were relative — the Windows release leg's first failure. */
+  root: fileURLToPath(new URL('./desktop', import.meta.url)),
   base: './',
   plugins: [react()],
   build: {
-    outDir: new URL('./dist-desktop', import.meta.url).pathname,
+    outDir: fileURLToPath(new URL('./dist-desktop', import.meta.url)),
     emptyOutDir: true,
   },
 })

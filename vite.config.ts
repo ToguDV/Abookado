@@ -1,7 +1,11 @@
 import { createLogger, defineConfig, loadEnv, type Connect, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { fileURLToPath } from 'node:url'
 
-const root = new URL('.', import.meta.url).pathname
+/* `fileURLToPath`, not `.pathname` (which keeps a leading slash on Windows
+   drive paths and sends Vite looking relative to the cwd) — see
+   `vite.desktop.config.ts` */
+const root = fileURLToPath(new URL('.', import.meta.url))
 
 /* the API is a separate process; point it elsewhere with API_URL */
 const apiTarget = process.env.API_URL ?? 'http://127.0.0.1:8787'
@@ -168,8 +172,8 @@ export default defineConfig(({ mode }) => ({
   build: {
     rollupOptions: {
       input: {
-        app: new URL('./index.html', import.meta.url).pathname,
-        sheet: new URL('./components/index.html', import.meta.url).pathname,
+        app: fileURLToPath(new URL('./index.html', import.meta.url)),
+        sheet: fileURLToPath(new URL('./components/index.html', import.meta.url)),
       },
     },
   },
