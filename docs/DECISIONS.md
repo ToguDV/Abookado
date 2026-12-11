@@ -3809,7 +3809,7 @@ nothing references statically. Debug never reproduced it; CI's PR job builds onl
 - **Versioning is derived, never typed twice.** `versionName` is the root `package.json`
   version; `mobile/app.config.js` derives `versionCode` as
   `major*10000 + minor*100 + patch` (0.3.2 → 302). `release.yml`'s `android` job (JDK 17,
-  `android-actions/setup-android`, `npm ci` at root and in `mobile/`) repeats the
+  the runner's preinstalled Android SDK, `npm ci` at root and in `mobile/`) repeats the
   tag-vs-`package.json` guard on its own leg, and `publish` now needs `[package, android]`:
   one `SHA256SUMS` covers the desktop installers and both Android artifacts (~117 MiB APK,
   ~77 MiB AAB at 0.3.2, signed `CN=Abookado` — verified with `apksigner`).
