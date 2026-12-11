@@ -36,9 +36,14 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
    browser selectionchanges (page identity moved backwards during a held-touch pause).
    Extending a selection across a page is now: lift, turn the page, continue. With
    `page-swipe="steady"` (the default; the app's reader setting) a swipe must travel past
-   24 px before the page follows the finger, a cross-axis-dominant gesture never engages,
-   and a lift slower than 0.5 px/ms snaps by position alone; `page-swipe="sensitive"`
-   restores the upstream thresholds. The selection rules apply in both modes: they fix a
+   8 px before the page follows the finger — and the travel spent deciding is then repaid,
+   so the page sits under the finger instead of lagging it — a gesture dominated by the
+   cross-page axis (more than 1.5× the along-axis travel, so a thumb's natural diagonal arc
+   still swipes) never engages, a lift slower than 0.2 px/ms gives no velocity, and a net
+   travel of 15% of the page turns it at any speed; `page-swipe="sensitive"`
+   restores the upstream thresholds (ADR-0062 retunes ADR-0059's 24 px / 0.5 px/ms, which
+   made an ordinary slow swipe pull the page out and put it back). The selection rules
+   apply in both modes: they fix a
    page jump, not a sensitivity. The patch is commented inline.
 
 ## Offline precache

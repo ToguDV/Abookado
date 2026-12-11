@@ -779,13 +779,13 @@ test('a touch pause on a handle at the top of a page does not turn back', async 
 })
 
 /**
- * Page swipes answer every touchmove the engine sees, so a small finger
- * error scrolls the page under the hand and a jittery lift can snap it back
- * or forward a page. The default sensitivity waits for a deliberate travel
- * before the page starts to follow and ignores a slow lift's velocity; a
- * deliberate swipe still turns the page (ADR-0059).
+ * Page swipes answer every touchmove the engine sees, so a jittery lift must
+ * not snap a page away — but the page has to follow the finger from the
+ * first few pixels, a thumb's diagonal arc must still swipe, and a slow
+ * deliberate drag must turn by its travel rather than bounce back for want
+ * of a flick (ADR-0062 retunes ADR-0059's thresholds).
  */
-test('a small accidental swipe does not scroll the page, a deliberate one turns it', async ({
+test('a small accidental swipe snaps back, a slow diagonal one turns the page', async ({
   page,
 }) => {
   await signIn(page)
@@ -793,7 +793,7 @@ test('a small accidental swipe does not scroll the page, a deliberate one turns 
   const settled = await turnToMidChapter2(page)
   expect(settled).toMatch(/^\d+%$/)
 
-  const frame = await visibleBookFrameStable(page)
+  let frame = await visibleBookFrameStable(page)
   const frameX = async () => (await (await frame.frameElement()).boundingBox())?.x ?? Number.NaN
   const beforeX = await frameX()
 
@@ -852,9 +852,10 @@ test('a small accidental swipe does not scroll the page, a deliberate one turns 
     )
   }
 
-  /* a finger error: 18 px to the right over two slow moves. The page must
-   * not follow the finger at all — measured with the finger still down,
-   * before the lift's snap realigns the page either way */
+  /* a finger error: 18 px to the right over two slow moves. The page follows
+   * the finger at once now — the deciding travel is repaid, not eaten —
+   * but the lift is slow and the travel tiny, so the snap puts the page
+   * back and the counter never moves */
   await swipe(
     [
       [500, 400],
@@ -864,23 +865,48 @@ test('a small accidental swipe does not scroll the page, a deliberate one turns 
     [60, 80],
   )
 
-  expect(Math.abs((await frameX()) - beforeX)).toBeLessThan(2)
+  expect(Math.abs((await frameX()) - beforeX)).toBeGreaterThan(8)
   await lift(518, 405)
   await page.waitForTimeout(500)
   await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(settled)
 
-  /* a deliberate swipe: 240 px to the left, lifted at speed */
+  /* a deliberate swipe on a thumb's natural arc: 160 px along the page and
+   * 180 px across it. Cross-axis travel larger than along-axis used to lock
+   * the gesture out entirely; dominance now needs a 1.5x margin */
+  await swipe(
+    [
+      [640, 380],
+      [560, 470],
+      [480, 560],
+    ],
+    [120, 120],
+  )
+  await lift(480, 560)
+
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(settled)
+  const afterDiagonal = await counterTextOf(page)
+  frame = await visibleBookFrameStable(page)
+
+  /* a slow, straight drag: 240 px at 0.15 px/ms, under the velocity floor,
+   * so only the travel itself can turn the page — 15% of a page or more
+   * counts as intent at any speed (ADR-0062) */
   await swipe(
     [
       [640, 400],
-      [520, 404],
-      [400, 408],
+      [610, 402],
+      [580, 404],
+      [550, 406],
+      [520, 408],
+      [490, 410],
+      [460, 412],
+      [430, 414],
+      [400, 416],
     ],
-    [40, 40],
+    [200, 200, 200, 200, 200, 200, 200, 200],
   )
-  await lift(400, 408)
+  await lift(400, 416)
 
-  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(settled)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(afterDiagonal)
 
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()

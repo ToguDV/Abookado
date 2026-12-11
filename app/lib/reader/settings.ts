@@ -41,6 +41,11 @@ export function applyReaderSettings(
   const renderer = view.renderer
   if (!renderer) return
 
+  /* the swipe sensitivity is the paginator's in both layouts: PDF and
+     fixed-layout EPUB turn pages with the same touch handlers, so the
+     attribute must land before the fixed-layout return below (ADR-0062) */
+  renderer.setAttribute('page-swipe', value.pageSwipe ?? 'steady')
+
   if (fixedLayout) {
     renderer.setAttribute('zoom', String(value.size / 100))
     return
@@ -48,7 +53,6 @@ export function applyReaderSettings(
 
   renderer.setAttribute('margin', `${marginPixels[value.margins]}px`)
   renderer.setAttribute('gap', '7%')
-  renderer.setAttribute('page-swipe', value.pageSwipe ?? 'steady')
 
   const background = readerColor(value.theme, 'bg')
   const ink = readerColor(value.theme, 'ink')
