@@ -35,6 +35,11 @@ npmRebuild: false
 # because `package.json` is the repo's own manifest, shared with the server.
 extraMetadata:
   desktopName: library-desktop
+  # The deb's control file carries a HomePage, and electron-builder otherwise
+  # derives it by reading `.git/config` — a path that does not exist in a
+  # linked worktree, where `.git` is a file. Stated here, the build does not
+  # care how the checkout is laid out, and the URL is the repository's own.
+  homepage: https://github.com/ToguDV/Abookado
 
 asar: true
 
@@ -72,3 +77,54 @@ deb:
   # web client's own npm package, which is not what an owner types into apt and
   # not what the binary or the desktop entry are called. One name everywhere.
   packageName: library-desktop
+
+# macOS: a dmg for a manual install — drag the app to Applications, which is the
+# whole ceremony a personal app needs. A zip sits beside a dmg in most Electron
+# releases only to feed an auto-updater, and this app has none, so there is no
+# zip here for electron-builder to keep in sync with the dmg.
+mac:
+  target:
+    - dmg
+  # A reading app files itself under Books on macOS, as it files itself under
+  # Office on Linux.
+  category: public.app-category.books
+  icon: electron/assets/icon.icns
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  # Unsigned, stated rather than left to chance. `identity: null` is what stops
+  # electron-builder hunting the keychain for a certificate CI does not have,
+  # and `notarize: false` stops it asking Apple about a build nobody signed.
+  # Either one half-configured fails a release leg with a signing error that
+  # looks like a code break; both spelled out build the same unsigned app
+  # every time. Signing and notarizing from a paid Developer ID is a manual
+  # step for the owner, recorded in ADR-0056 — until then Gatekeeper asks the
+  # usual unsigned-app question on first open.
+  identity: null
+  notarize: false
+
+# Windows: the assisted NSIS installer below. The icon is a multi-size `.ico`;
+# electron-builder hands it to rcedit on the Windows runner, which bakes it
+# into the executable and the installer.
+win:
+  target:
+    - nsis
+  icon: electron/assets/icon.ico
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  # No signing configuration, deliberately unset rather than empty: an empty
+  # `signtoolOptions` reads like signing was meant to happen. The installer
+  # ships unsigned until the owner adds a code-signing certificate as a CI
+  # secret (ADR-0056), and SmartScreen's unknown-publisher prompt is the known
+  # cost of that, not a defect in the build.
+
+# The installer a personal app wants: assisted, per-user, in a directory the
+# owner can change. `perMachine: false` is the load-bearing line — it is what
+# keeps the install out of Program Files and away from an admin prompt, so a
+# second machine or a locked-down work laptop still takes the app. Assisted
+# (`oneClick: false`) over one-click because the directory choice is the one
+# decision on this screen an owner might actually want to make.
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: Library
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

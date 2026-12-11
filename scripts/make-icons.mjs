@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 /*
- * The install icons, drawn from `src/lib/palette.json` and written as PNGs.
+ * The install icons, drawn from `src/lib/palette.json` and written as PNGs —
+ * plus the desktop shell's `electron/assets/icon.png`, `.icns` and `.ico`,
+ * which are the same drawing at the sizes those formats carry.
  *
  * No dependency, no external image, no gradient: the same three spines and
- * plank as `Wordmark` on the accent colour, so the home-screen icon is the mark
- * the interface already uses. Committed output, regenerated with `npm run icons`.
+ * plank as `Wordmark` on the accent colour, so the home-screen icon and the
+ * desktop icon are the mark the interface already uses. Committed output,
+ * regenerated with `npm run icons`.
  *
  *   node scripts/make-icons.mjs
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = new URL('..', import.meta.url).pathname
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = join(ROOT, 'public/icons')
 const palette = JSON.parse(readFileSync(join(ROOT, 'src/lib/palette.json'), 'utf8'))
 
@@ -145,6 +149,94 @@ function encodePng(size, rgba) {
   ])
 }
 
+/* ---------------------------------------------- ico / icns containers -- */
+
+/**
+ * The PNG at `size`, rendered once and shared by every container that carries
+ * it — the web icons cache their 512 here so the desktop `.png` is the same
+ * drawing, and the `.icns`/`.ico` entries below reuse a size instead of
+ * rendering it twice. Fresh renders, never resizes: the mark is rectangles,
+ * so it is redrawn sharp at 1024 rather than upscaled blurry from 512.
+ */
+const pngCache = new Map()
+
+function pngAt(size) {
+  if (!pngCache.has(size)) {
+    pngCache.set(size, encodePng(size, render(size, mark(size, 0), INK.field)))
+  }
+  return pngCache.get(size)
+}
+
+/**
+ * Apple's container: the magic, the total length, then entries of a fixed
+ * four-letter type, their length (header included) and the PNG. The types are
+ * the sizes macOS asks for — `ic07`–`ic10` are 128–1024 px, `ic11`–`ic14` the
+ * same pictures at double density under their own names — and every payload
+ * is PNG, which is what an `.icns` has carried since 10.5. electron-builder
+ * wants a 512 px-or-larger entry to build the icon set from; 1024 is here.
+ */
+const ICNS_SIZES = [
+  ['icp4', 16],
+  ['icp5', 32],
+  ['icp6', 64],
+  ['ic07', 128],
+  ['ic08', 256],
+  ['ic09', 512],
+  ['ic10', 1024],
+  ['ic11', 32],
+  ['ic12', 64],
+  ['ic13', 256],
+  ['ic14', 512],
+]
+
+function encodeIcns(entries) {
+  const body = Buffer.concat(
+    entries.map(([type, size]) => {
+      const data = pngAt(size)
+      const header = Buffer.alloc(8)
+      header.write(type, 0, 'latin1')
+      header.writeUInt32BE(data.length + 8, 4)
+      return Buffer.concat([header, data])
+    }),
+  )
+  const header = Buffer.alloc(8)
+  header.write('icns', 0, 'latin1')
+  header.writeUInt32BE(body.length + 8, 4)
+  return Buffer.concat([header, body])
+}
+
+/**
+ * Windows' container: a header, one 16-byte directory entry per size, then the
+ * images at the offsets the directory promises. A size byte of 0 means 256 —
+ * a byte cannot say it plainly. The images are PNGs, which Windows has
+ * accepted for the large entries since Vista; rcedit and electron-builder
+ * read them as happily as a BMP, and the 256 px entry they insist on is here.
+ */
+const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+
+function encodeIco(sizes) {
+  const images = sizes.map(pngAt)
+  const header = Buffer.alloc(6 + sizes.length * 16)
+  /* reserved stays zero, the type is 1 (icon, not cursor) */
+  header.writeUInt16LE(1, 2)
+  header.writeUInt16LE(sizes.length, 4)
+
+  let offset = header.length
+  sizes.forEach((size, index) => {
+    const at = 6 + index * 16
+    header[at] = size === 256 ? 0 : size
+    header[at + 1] = size === 256 ? 0 : size
+    /* colour count and the reserved byte stay 0: 32-bit entries need no palette */
+    header.writeUInt16LE(1, at + 4) /* planes */
+    header.writeUInt16LE(32, at + 6) /* bits per pixel */
+    header.writeUInt32LE(images[index].length, at + 8)
+    header.writeUInt32LE(offset, at + 12)
+    offset += images[index].length
+  })
+
+  return Buffer.concat([header, ...images])
+}
+
 /* ------------------------------------------------------------ output -- */
 
 mkdirSync(OUT, { recursive: true })
@@ -155,8 +247,8 @@ const ANY_SIZES = [180, 192, 512]
 const MASKABLE_SIZE = 512
 
 for (const size of ANY_SIZES) {
-  const shapes = mark(size, 0)
-  writeFileSync(join(OUT, `icon-${size}.png`), encodePng(size, render(size, shapes, INK.field)))
+  const png = pngAt(size)
+  writeFileSync(join(OUT, `icon-${size}.png`), png)
 }
 
 const inset = MASKABLE_SIZE * 0.2
@@ -168,3 +260,15 @@ const maskable = render(
 writeFileSync(join(OUT, `icon-maskable-${MASKABLE_SIZE}.png`), encodePng(MASKABLE_SIZE, maskable))
 
 console.log(`✔ wrote ${ANY_SIZES.length + 1} icons to public/icons`)
+
+/*
+ * The desktop shell's set, in the same directory electron-builder reads its
+ * Linux, macOS and Windows icons from. `icon.png` is the cached 512 render the
+ * web icon above is written from, so the two files stay byte-identical.
+ */
+const DESKTOP_OUT = join(ROOT, 'electron/assets')
+mkdirSync(DESKTOP_OUT, { recursive: true })
+writeFileSync(join(DESKTOP_OUT, 'icon.png'), pngAt(512))
+writeFileSync(join(DESKTOP_OUT, 'icon.icns'), encodeIcns(ICNS_SIZES))
+writeFileSync(join(DESKTOP_OUT, 'icon.ico'), encodeIco(ICO_SIZES))
+console.log(`✔ wrote icon.png, icon.icns and icon.ico to electron/assets`)

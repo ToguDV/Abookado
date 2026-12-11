@@ -14,12 +14,11 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 | --- | --- | --- | --- |
 | 6 | Harden the touch palette against the engine's relocate and its own focus (gap 6) | medium | The palette can be torn down when the finger lifts on WebKit, a pending read can reopen it after a page turn, and Escape exits the reader instead of closing it |
 | 7 | Scale the palette's anchor on a zoomed fixed-layout EPUB (gap 7) | small | The range rect is unscaled; a pre-paginated EPUB at 50–200% draws the palette a zoom factor away from the selection |
-| 9 | Bundle the desktop shell for macOS and Windows (gap 9) | medium | The window exists and is verified on Linux; the other two platforms are two `electron-builder` targets, their icon sets and a CI matrix away, and the shell's own process is portable |
 
 The four items that were here before — the paged shelf, the sliding session, the two-device merge and
 the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and a short list is a state
 worth being able to read. The first two above came
-with the review of the touch-selection fix (#46), and the last with ADR-0050 — a platform.
+with the review of the touch-selection fix (#46).
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.

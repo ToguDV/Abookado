@@ -118,7 +118,7 @@ npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not i
 npm run desktop:bundle # esbuild: electron/ → dist-electron/main.cjs + preload.cjs
 npm run desktop:dev    # vite + api + the window in one command (hot reload); closing
                        # the window, Ctrl+C or a closed terminal (SIGHUP) stops all three
-npm run desktop:build  # deb + AppImage into dist-packages/
+npm run desktop:build  # deb + AppImage into dist-packages/ on Linux (`desktop:build:mac` / `:win` build the dmg / NSIS installer on their own OS)
 npm run desktop:check  # tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts
 npm run desktop:smoke  # the bundled app against a real API (needs a display; skips without one)
 # `DEV_LOGIN=user:password` in `.env` skips the sign-in form in dev only: the
@@ -190,7 +190,7 @@ Violating any of these is a review reject, not a style preference.
 | `e2e/desktop.ts` | the shell end to end: throwaway library, real API, the bundled app, one window |
 | `desktop/` | the shell's own screen — the address prompt. Built by `vite.desktop.config.ts` into `dist-desktop/`, packed inside the app; the deployment's `dist/` must not gain it |
 | `electron/` | the shell process: `main.ts` (boot, single instance, the three IPC channels), `config.ts` (the address rules + `desktop.json`), `probe.ts` (`/api/health`), `windows.ts` (the two windows, navigation, permissions, downloads), `policy.ts` (the pure rules they obey), `appProtocol.ts` + `assets.ts` (`app://library/`, its CSP and MIME), `menu.ts`, `state.ts` (the rectangle), `preload.ts` (the bridge the setup window alone gets — ADR-0051) |
-| `electron-builder.yml` | deb + appimage into `dist-packages/`, appId `dev.library.desktop`, one 512 px icon |
+| `electron-builder.yml` | deb + AppImage, dmg, NSIS installer into `dist-packages/`, appId `dev.library.desktop`, the icon set (`icon.png`/`.icns`/`.ico`) redrawn by `scripts/make-icons.mjs` |
 | `shared/desktop.ts` | the shell's wire types and IPC channel names, compiled by the shell and by its screen (no DOM, no node) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
 | `scripts/check-tokens.mjs` | the token guard |
@@ -337,7 +337,7 @@ green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` 
 changed, `npm run desktop:check` green when `electron/` or `shared/desktop.ts` changed (and
 `npm run desktop:assets` still builds when `desktop/` or a component it uses changed; packaging is
 `release.yml`'s job on a `v*.*.*` tag, from the merged commit; PR CI builds the two bundles and
-smokes the window, never the deb), the component appears as a specimen
+smokes the window, never packaging), the component appears as a specimen
 with its states, light and dark both correct, keyboard reachable, the README table updated, and no
 new arbitrary values.
 
