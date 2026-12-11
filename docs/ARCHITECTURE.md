@@ -517,21 +517,6 @@ this list by number.
    merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
    than the library; paging past the bound drops a book from the copy (a book is written into it
    when it is saved for offline reading, so the Offline chip finds what the device holds).
-6. The touch palette is not hardened against the engine's own page handling. A selection is read on
-   `selectionchange` and `touchend`, but the vendored paginator also handles `touchend`: it schedules
-   `snap()` in a `requestAnimationFrame`, which emits a `relocate`, and the reader clears the palette
-   on every relocate. Chromium runs the engine's frame before the reader's 10 ms read; WebKit can run
-   the read first, so on a WebKit browser the palette can open while the finger is down and be torn
-   down when it lifts (5 of 20 touch lifts in a harness that measured the two callbacks, against 20 of
-   20 the other way in Chromium). The same
-   pending read outlives a real page turn and can reopen the palette with the previous page's CFI,
-   and a colour tapped inside the 250 ms `selectionchange` debounce saves the range from before the
-   last handle move. The smoke suite cannot see any of this: the touch test dispatches `pointerdown`
-   and `selectionchange` but never `touchstart`/`touchend`, so a break in that branch ships green.
-   Two smaller consequences of the same policy: with the palette unfocused (the touch and pen paths),
-   Escape reaches the frame's key handler and closes the reader instead of the palette, and the
-   no-focus rule itself has no assertion. Found reviewing the touch fix (#46); nothing else depends
-   on it.
 7. The palette's anchor ignores the fixed-layout renderer's CSS scale. `readSelection` maps a range as
    `frameRect.left + rect.left`; for a pre-paginated EPUB the iframe carries `transform: scale(zoom)`
    and the range rect stays in unscaled pixels, so the palette is displaced by the zoom factor (up to

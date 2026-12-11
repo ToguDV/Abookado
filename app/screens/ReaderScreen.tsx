@@ -201,6 +201,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /* set by whoever read the selection: a settled mouse drag may hand the menu
    * focus, a finger still holding a selection handle may not */
   const selectionFocusRef = useRef(false)
+  /* mirror of `selection !== null` for the frame's own key handler, which lives
+   * in another document and cannot read React state: an unfocused palette
+   * (touch and pen take no focus) hears its Escape there, not in this window */
+  const selectionOpenRef = useRef(false)
+  /* the live read of the document the palette was opened from, registered by
+   * that document's listeners: a colour tapped while a touch handle is still
+   * settling flushes it instead of saving the range the palette captured */
+  const freshSelectionRef = useRef<(() => Selection | null) | null>(null)
 
   const [book, setBook] = useState<BookDetail | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -415,6 +423,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setFixedLayout(false)
       fixedRef.current = false
       setSelection(null)
+      selectionOpenRef.current = false
+      freshSelectionRef.current = null
       setNoteDraft(null)
       setEditingNote(null)
       annotationsRef.current = []
@@ -549,6 +559,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
         const mounted = view
 
+        /* Page identity for the selection paths. The vendored paginator answers
+         * a `touchend` with a `snap()` relocate (scheduled in a frame, which on
+         * WebKit can land after the reader's own touch read): when the snap
+         * lands back on the page the finger left, the visible range — and so
+         * its CFI — is unchanged, and that relocate must not tear down the
+         * palette the touch just opened. A relocate whose CFI moved is a real
+         * page or section turn: it bumps the generation, clears the palette,
+         * and every read scheduled before it aborts instead of reopening the
+         * palette with the previous page's range (ADR-0057). The CFI is the
+         * identity, not the fraction: a reflow moves the fraction while the
+         * page on screen stays the page on screen. */
+        let selectionGeneration = 0
+        let lastPageIdentity: string | null = null
+
         const onRelocate = (event: Event) => {
           const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
           const section = detail.section?.current ?? 0
@@ -559,8 +583,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           const cfi = fixedRef.current ? mounted.getCFI(section) : detail.cfi
           visibleRangeRef.current = detail.range ?? null
 
+          const pageIdentity = `${section}\n${cfi}`
+          const pageChanged = lastPageIdentity !== null && lastPageIdentity !== pageIdentity
+          lastPageIdentity = pageIdentity
+
           setCurrentHref(detail.tocItem?.href)
-          setSelection(null)
+          if (pageChanged) {
+            selectionGeneration += 1
+            selectionOpenRef.current = false
+            freshSelectionRef.current = null
+            setSelection(null)
+          }
           setPosition({
             cfi,
             fraction: detail.fraction ?? 0,
@@ -586,33 +619,83 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           let touchSelecting = false
           let settle: number | undefined
 
-          const readSelection = (focus: boolean) => {
+          /* The selection as the document holds it now, computed without
+           * touching palette state: the scheduled reads open the palette from
+           * it, and a palette tap flushes it (see `freshSelectionRef`). */
+          const computeSelection = (): Selection | null => {
             const selected = doc.getSelection()
-            if (!selected || selected.isCollapsed || selected.rangeCount === 0) return
+            if (!selected || selected.isCollapsed || selected.rangeCount === 0) return null
 
             const range = selected.getRangeAt(0)
             const excerpt = selected.toString().replace(/\s+/g, ' ').trim().slice(0, 4000)
-            if (excerpt.length < 2) return
+            if (excerpt.length < 2) return null
 
             let cfi: string
             try {
               cfi = mounted.getCFI(index, range)
             } catch {
-              return
+              return null
             }
 
             const rect = range.getBoundingClientRect()
             const frame = doc.defaultView?.frameElement as HTMLElement | null
             const frameRect = frame?.getBoundingClientRect()
 
-            selectionFocusRef.current = focus
-            setSelection({
+            return {
               cfi,
               excerpt,
               left: (frameRect?.left ?? 0) + rect.left + rect.width / 2,
               top: (frameRect?.top ?? 0) + rect.top,
               bottom: (frameRect?.top ?? 0) + rect.bottom,
-            })
+            }
+          }
+
+          const readSelection = (focus: boolean) => {
+            const current = computeSelection()
+            if (!current) return
+            selectionFocusRef.current = focus
+            selectionOpenRef.current = true
+            setSelection(current)
+          }
+
+          /* Every scheduled read goes through here — the mouseup and touchend
+           * reads at 10 ms and the selectionchange debounce at 250 ms — so each
+           * one is generation-checked the same way: a page turn between
+           * scheduling and firing aborts it, and so does this document's frame
+           * leaving the page, because the range it would read is no longer the
+           * one on screen. */
+          const scheduleRead = (focus: boolean, delay: number) => {
+            window.clearTimeout(settle)
+            const generation = selectionGeneration
+            settle = window.setTimeout(() => {
+              settle = undefined
+              if (generation !== selectionGeneration) return
+              const frame = doc.defaultView?.frameElement as HTMLElement | null | undefined
+              if (frame && !frame.isConnected) return
+              readSelection(focus)
+            }, delay)
+          }
+
+          /* Registering here, on the event itself, is what lets a palette tap
+           * read this document live: the flush also drops the pending debounce,
+           * so a settle read cannot reopen the palette over the annotation the
+           * tap is saving. */
+          const rememberFreshReader = () => {
+            freshSelectionRef.current = () => {
+              window.clearTimeout(settle)
+              settle = undefined
+              return computeSelection()
+            }
+          }
+
+          /* A new gesture supersedes whatever the last one scheduled: without
+           * cancelling it, a pending settle read would reopen the palette the
+           * pointerdown just dismissed. */
+          const clearSelection = () => {
+            window.clearTimeout(settle)
+            settle = undefined
+            selectionOpenRef.current = false
+            setSelection(null)
           }
 
           doc.addEventListener('keydown', (key) => {
@@ -624,7 +707,18 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               void mounted.goRight()
             } else if (key.key === 'Escape') {
               key.preventDefault()
-              closeRef.current()
+              /* An unfocused palette (touch and pen take no focus) hears Escape
+               * only here: the parent window's dismissal never sees a keydown
+               * in this document. With a palette open the first Escape closes
+               * it and the reader stays; with none open Escape leaves the
+               * reader, exactly as before. `stopPropagation` keeps the frame's
+               * own handlers from acting twice on the same press. */
+              if (selectionOpenRef.current) {
+                key.stopPropagation()
+                clearSelection()
+              } else {
+                closeRef.current()
+              }
             }
           })
 
@@ -637,31 +731,36 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * it is the tap on the page that closes it. */
           doc.addEventListener('pointerdown', (event) => {
             touchSelecting = (event as PointerEvent).pointerType !== 'mouse'
-            setSelection(null)
+            clearSelection()
           })
           /* a frame in an older WebKit has no pointer events to trust */
-          doc.addEventListener('touchstart', () => (touchSelecting = true), { passive: true })
-          doc.addEventListener('mousedown', () => setSelection(null))
+          doc.addEventListener('touchstart', () => {
+            touchSelecting = true
+            window.clearTimeout(settle)
+            settle = undefined
+          }, { passive: true })
+          doc.addEventListener('mousedown', clearSelection)
 
           doc.addEventListener('mouseup', () => {
             /* a touch has its own path below, and takes no focus */
             if (touchSelecting) return
+            rememberFreshReader()
             /* the selection is final after the mouseup has bubbled */
-            window.setTimeout(() => readSelection(true), 10)
+            scheduleRead(true, 10)
           })
 
           doc.addEventListener('touchend', () => {
+            rememberFreshReader()
             /* the selection is final after the finger has left */
-            window.clearTimeout(settle)
-            settle = window.setTimeout(() => readSelection(false), 10)
+            scheduleRead(false, 10)
           })
 
           doc.addEventListener('selectionchange', () => {
             if (!touchSelecting) return
+            rememberFreshReader()
             /* moving a handle fires a burst: the palette follows the last one,
              * and waits for it, without taking the selection out of the hand */
-            window.clearTimeout(settle)
-            settle = window.setTimeout(() => readSelection(false), 250)
+            scheduleRead(false, 250)
           })
         }
 
@@ -796,6 +895,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       fixedLayout,
     )
   }, [textSettings, zoom, fixedLayout])
+
+  /* keep the frame's key handler in step with clears that happen in this
+   * window (a save, the note dialog, the dismissal below); the frame's own
+   * paths set the ref synchronously, before the state commit lands */
+  useEffect(() => {
+    selectionOpenRef.current = selection !== null
+  }, [selection])
 
   /* keep the selection menu dismissible, and focused when a mouse left it */
   useEffect(() => {
@@ -1252,6 +1358,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     void viewRef.current?.goTo(annotation.cfi).then(() => setDrawer(null))
   }
 
+  /* The range a palette action saves is read live at the tap, not taken from
+   * the palette's state: a handle moved inside the 250 ms debounce has already
+   * changed the document's selection, and that range — not the one the palette
+   * opened with — is the one under the finger. The registered reader also drops
+   * the pending debounce, so it cannot reopen the palette over the annotation
+   * this tap is saving. Only when the document has no live range left does the
+   * captured one stand (ADR-0057). */
+  function liveSelection(captured: Selection): Selection {
+    return freshSelectionRef.current?.() ?? captured
+  }
+
   /* Each opening and closing of the note dialog claims it, so a response that
    * arrives later leaves the new draft alone. */
   function openNoteDraft(draft: Selection) {
@@ -1501,14 +1618,15 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                   type="button"
                   aria-label={`${color} highlight`}
                   disabled={annotationPending}
-                  onClick={() =>
+                  onClick={() => {
+                    const fresh = liveSelection(selection)
                     void saveAnnotation({
                       kind: 'highlight',
-                      cfi: selection.cfi,
-                      excerpt: selection.excerpt,
+                      cfi: fresh.cfi,
+                      excerpt: fresh.excerpt,
                       color,
                     })
-                  }
+                  }}
                   className="h-7 w-7 rounded-full ring-1 ring-inset ring-line transition-transform duration-fast ease-soft hover:scale-110"
                   style={{ backgroundColor: HIGHLIGHT_COLORS[color] }}
                 />
@@ -1516,9 +1634,11 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
               <button
                 type="button"
                 onClick={() => {
+                  const fresh = liveSelection(selection)
                   viewRef.current?.deselect()
-                  openNoteDraft(selection)
+                  openNoteDraft(fresh)
                   setSelection(null)
+                  selectionOpenRef.current = false
                 }}
                 disabled={annotationPending}
                 className="ml-1 inline-flex h-7 items-center gap-1 rounded-full px-2 text-meta text-ink-soft transition-colors duration-base hover:bg-wash hover:text-accent disabled:opacity-40"
