@@ -12,12 +12,12 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 7 | Scale the palette's anchor on a zoomed fixed-layout EPUB (gap 7) | small | The range rect is unscaled; a pre-paginated EPUB at 50–200% draws the palette a zoom factor away from the selection |
 
 The four items that were here before — the paged shelf, the sliding session, the two-device merge and
 the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and a short list is a state
-worth being able to read. The one above came
-with the review of the touch-selection fix (#46).
+worth being able to read. The item that stood above it — the palette's anchor on a zoomed
+fixed-layout EPUB (ex-gap 7), from the review of the touch-selection fix (#46) — has shipped
+as well, and the table above is empty of technical items until the next one is taken up.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
