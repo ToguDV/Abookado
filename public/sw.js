@@ -13,9 +13,10 @@
  *
  * Bump VERSION when the shell changes shape; the old caches are dropped on
  * activate. Covers survive a version bump: they are immutable per address, and
- * the address carries the jacket's version (ADR-0044).
+ * the address carries the jacket's version (ADR-0044). A bump is also what
+ * evicts a `/` entry an older worker stored from a `/components/` visit.
  */
-const VERSION = 'v1'
+const VERSION = 'v2'
 const SHELL = `library-shell-${VERSION}`
 const COVERS = 'library-covers'
 
@@ -150,7 +151,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(navigationFirst(request))
+    /* only `/` is a navigable shell: this worker also sees `/components/`
+       (same origin, same scope), and caching that document under `/` would
+       leave the installed app booting the sheet offline. Every other path
+       goes to the network untouched — never cached, and never answered
+       offline with the cached `/` document */
+    if (url.pathname === '/') {
+      event.respondWith(navigationFirst(request))
+    }
     return
   }
 
@@ -240,9 +248,9 @@ function unavailable() {
 
 /**
  * Network first so a reload always gets the current document (`?book=12` is a
- * navigation too), and the cached document when the network is gone. Every
- * navigation is stored under `/`: it is the same HTML, and the query string is
- * the app's business.
+ * navigation too), and the cached document when the network is gone. The
+ * fetch handler routes only `/` here, so storing under `/` is safe: it is the
+ * same HTML, and the query string is the app's business.
  */
 async function navigationFirst(request) {
   const cache = await caches.open(SHELL)

@@ -504,11 +504,6 @@ this list by number.
    merged by book id and never narrowed by a search, so a cold offline boot shows a smaller shelf
    than the library; paging past the bound drops a book from the copy (a book is written into it
    when it is saved for offline reading, so the Offline chip finds what the device holds).
-5. The worker's navigation cache is not scoped to the app. `public/sw.js` caches every navigation
-   first, so opening the component sheet once — `/components/`, same origin, same worker — leaves the
-   sheet stored under a key the installed app asks for; opened offline, the app shows the sheet. The
-   fix is one condition (only `/` is a navigable shell) and it is not in the Docker change that found
-   it. Found while reviewing ADR-0049; nothing else depends on it.
 6. The touch palette is not hardened against the engine's own page handling. A selection is read on
    `selectionchange` and `touchend`, but the vendored paginator also handles `touchend`: it schedules
    `snap()` in a `requestAnimationFrame`, which emits a `relocate`, and the reader clears the palette

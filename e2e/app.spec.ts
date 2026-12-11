@@ -689,6 +689,86 @@ test('a saved book opens with the network off, and its position syncs back', asy
     .toBe(shown)
 })
 
+/**
+ * The sheet shares this origin and worker scope, so a `/components/` visit is
+ * a navigation the worker sees. Only `/` is a navigable shell: caching the
+ * sheet under `/` once leaves the installed app booting the sheet with the
+ * network off. The cache is read directly as well as booted from, because the
+ * boot alone cannot say whether the sheet was stored and then overwritten.
+ */
+test('opening the component sheet does not become the offline shell', async ({
+  page,
+  context,
+}) => {
+  await signIn(page)
+
+  /* the worker must own the page and hold the shell before the sheet is
+     opened: the same waits the offline reading tests make */
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
+    .toBe(true)
+  await expect
+    .poll(() => page.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
+    .toBe(true)
+  /* a cold offline boot draws the session and the catalogue from this device:
+     both have to be written before the network can go away */
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          localStorage.getItem('library-session') !== null &&
+          localStorage.getItem('library-catalogue') !== null,
+      ),
+    )
+    .toBe(true)
+
+  await page.goto('/components/')
+  await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toBeVisible()
+
+  /* the document stored for `/` is still the app's, and the sheet's own
+     address holds no document at all: a navigation that is not `/` is not
+     cached under any key */
+  const cachedShell = await page.evaluate(async () => {
+    const hit = await caches.match('/', { ignoreVary: true })
+    return hit ? await hit.text() : null
+  })
+  expect(cachedShell).toContain('<title>Library</title>')
+  expect(cachedShell).not.toContain('<title>Library — Components</title>')
+  expect(
+    await page.evaluate(() => caches.match('/components/', { ignoreVary: true }).then(Boolean)),
+  ).toBe(false)
+
+  /* the entry scripts the cached document names are on the device too: they
+     were fetched before this worker controlled the page, so the handover
+     that warmed the shell has to have landed before the boot below needs
+     them */
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const hit = await caches.match('/', { ignoreVary: true })
+        if (!hit) return false
+        const html = await hit.text()
+        const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((match) => match[1])
+        if (srcs.length === 0) return false
+        const cached = await Promise.all(
+          srcs.map(async (src) => Boolean(await caches.match(src, { ignoreVary: true }))),
+        )
+        return cached.every(Boolean)
+      }),
+    )
+    .toBe(true)
+
+  await context.setOffline(true)
+  await page.goto('/')
+
+  /* the app boots, not the sheet it visited while online */
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toHaveCount(0)
+
+  await context.setOffline(false)
+})
+
 const OFFLINE_NOTES_TITLE = 'Offline Notes'
 
 /**

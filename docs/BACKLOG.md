@@ -12,7 +12,6 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason |
 | --- | --- | --- | --- |
-| 5 | Scope the worker's navigation cache to `/` (gap 5) | small | Opening the sheet once leaves the installed app showing the sheet when it is offline — one condition in `public/sw.js`, no ADR |
 | 6 | Harden the touch palette against the engine's relocate and its own focus (gap 6) | medium | The palette can be torn down when the finger lifts on WebKit, a pending read can reopen it after a page turn, and Escape exits the reader instead of closing it |
 | 7 | Scale the palette's anchor on a zoomed fixed-layout EPUB (gap 7) | small | The range rect is unscaled; a pre-paginated EPUB at 50–200% draws the palette a zoom factor away from the selection |
 | 8 | Give the shell a failure page for an origin it has never cached (gap 8) | small | A first run against a dead address, or a refused certificate, leaves Chromium's error page: the failed load is logged and nothing is drawn from it, so only the menu gets you out |
@@ -20,7 +19,7 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 The four items that were here before — the paged shelf, the sliding session, the two-device merge and
 the compressed PDF metadata — shipped in #33–#36. Git keeps the history, and a short list is a state
-worth being able to read. The first one above arrived with the review of ADR-0049; the next two came
+worth being able to read. The first two above came
 with the review of the touch-selection fix (#46), and the last two with ADR-0050 — a gap in the
 window's failure path, and a platform. Both of those survive the runtime swap: Electron reports a
 failed load where wry reported nothing, and that report is a log line, not a page (ADR-0051).
