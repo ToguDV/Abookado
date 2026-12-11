@@ -30,11 +30,12 @@ The table above is empty because nothing technical is queued: gaps 5–9 shipped
 the headless-last-wave ask shipped with them (#62). What remains is not code an agent can write
 or verify from a Linux box. It is recorded here so none of it is mistaken for done:
 
-- **Cut releases by tag.** Done for v0.2.0: version bumped by PR (#65), `v0.2.0` pushed, and
-  the three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS`
-  (ADR-0056). The first run failed every leg — the builder tried to publish itself and Vite
-  could not resolve a Windows path (#66) — and because nothing had published yet the tag was
-  moved to the fixed commit and re-pushed. The next release repeats the same two steps.
+- **Cut releases by tag.** Done for v0.2.0 and v0.3.0: version bumped by PR (#65, #69), tag
+  pushed from the merged commit, and the three-OS matrix published the deb, AppImage, dmg
+  and exe with one `SHA256SUMS` (ADR-0056). v0.2.0's first run failed every leg — the builder
+  tried to publish itself and Vite could not resolve a Windows path (#66) — and because
+  nothing had published yet the tag was moved to the fixed commit and re-pushed; v0.3.0
+  published clean on the first run. The next release repeats the same two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
