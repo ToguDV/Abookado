@@ -488,6 +488,471 @@ test('a colour tapped while a touch selection settles saves the latest range', a
     .toBe(before.length)
 })
 
+/**
+ * `visibleBookFrame`, retried: a page turn swaps the section frame underfoot,
+ * and reading the frame list mid-swap can detach the very frame being
+ * measured. The gesture tests fetch the frame right after turning.
+ */
+async function visibleBookFrameStable(page: Page): Promise<Frame> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      return await visibleBookFrame(page)
+    } catch (error) {
+      lastError = error
+      await page.waitForTimeout(250)
+    }
+  }
+  throw lastError
+}
+
+/**
+ * The toolbar counter as the tests read it: an empty string while the footer
+ * has not rendered, which callers treat as "unchanged" rather than a turn.
+ */
+async function counterTextOf(page: Page): Promise<string> {
+  try {
+    return (await counter(page).textContent({ timeout: 2000 }))?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Lands the book on a page past the first one of Chapter 2 and returns the
+ * counter there. The resume position is whatever the last test saved, and a
+ * turn requested while a section lays out is dropped by the engine, so both
+ * the landing and the turns are verified rather than assumed: the landing by
+ * the visible frame's heading, and "past the first page" by the counter
+ * having moved off the chapter's first-page value — the precondition the
+ * backward-snap and backward-selection gestures need to be observable at all.
+ */
+async function turnToMidChapter2(page: Page): Promise<string> {
+  const turnNext = async () => {
+    await visibleBookFrameStable(page)
+    const beforeText = await counterTextOf(page)
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await page.getByRole('button', { name: 'Next location' }).click({ timeout: 5000 })
+      try {
+        await expect
+          .poll(async () => (await counterTextOf(page)) || beforeText, { timeout: 3000 })
+          .not.toBe(beforeText)
+        return
+      } catch {
+        /* the turn was dropped: click again */
+      }
+    }
+    throw new Error('the page did not turn')
+  }
+
+  await page.getByRole('button', { name: 'Table of contents' }).click()
+  await page.getByRole('button', { name: 'Chapter 2' }).click()
+  await expect
+    .poll(async () => {
+      const frame = await visibleBookFrameStable(page).catch(() => null)
+      if (!frame) return ''
+      try {
+        return await frame.evaluate(() => document.querySelector('h1')?.textContent ?? '')
+      } catch {
+        return ''
+      }
+    })
+    .toContain('Chapter 2')
+
+  await expect.poll(() => counterTextOf(page)).toBeTruthy()
+  const landing = await counterTextOf(page)
+  for (let turn = 0; turn < 4; turn += 1) {
+    const settled = await counterTextOf(page)
+    if (settled && settled !== landing) return settled
+    await turnNext()
+  }
+  throw new Error('never reached the middle of Chapter 2')
+}
+
+/**
+ * Dragging a touch handle keeps the finger down for the whole gesture: the
+ * palette must stay hidden until the selection settles after the lift, and
+ * the engine must not answer the drag's touches with a scroll/snap of its
+ * own — a rightward drift on lift used to snap back a page (or a section),
+ * destroying the range being adjusted. The gesture is driven whole:
+ * pointerdown and touchstart, selectionchange bursts as the handle moves,
+ * touchmoves, and only then touchend. Page identity is the toolbar counter,
+ * the observable the import test already trusts.
+ */
+test('moving a touch handle does not turn the page or show the palette', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+  const settled = await turnToMidChapter2(page)
+  expect(settled).toMatch(/^\d+%$/)
+
+  const frame = await visibleBookFrameStable(page)
+  const palette = page.getByRole('toolbar', { name: 'Add annotation' })
+
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 300,
+      clientY: 300,
+      screenX: 300,
+      screenY: 300,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchstart', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touch],
+        changedTouches: [touch],
+      }),
+    )
+    const paragraphs = document.querySelectorAll('p')
+    const start = paragraphs[0]?.firstChild
+    const end = paragraphs[1]?.firstChild
+    if (!start?.textContent || !end?.textContent) throw new Error('no paragraphs to select')
+    const range = document.createRange()
+    range.setStart(start, 0)
+    range.setEnd(end, Math.min(4, end.textContent.length))
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+
+  /* the handle drags down and to the right, the selection grows with it, and
+   * the finger lifts at the end */
+  await frame.evaluate(() => {
+    const end = document.querySelectorAll('p')[1]?.firstChild
+    if (!end?.textContent) throw new Error('no second paragraph to grow into')
+    const selection = document.getSelection()!
+    for (const [x, y, offset] of [
+      [330, 330, 8],
+      [362, 366, 14],
+      [396, 402, 20],
+    ] as const) {
+      const touch = new Touch({
+        identifier: 1,
+        target: document.body,
+        clientX: x,
+        clientY: y,
+        screenX: x,
+        screenY: y,
+      })
+      document.dispatchEvent(
+        new TouchEvent('touchmove', {
+          bubbles: true,
+          cancelable: true,
+          touches: [touch],
+          changedTouches: [touch],
+        }),
+      )
+      const range = document.createRange()
+      range.setStart(document.querySelectorAll('p')[0].firstChild!, 0)
+      range.setEnd(end, Math.min(offset, end.textContent.length))
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    }
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 396,
+      clientY: 402,
+      screenX: 396,
+      screenY: 402,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touch],
+      }),
+    )
+  })
+
+  await page.waitForTimeout(700)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(settled)
+  await expect(palette).toBeVisible()
+
+  /* a new grab whose selectionchange settles while the finger is still down:
+   * the 250 ms read must not reopen the palette over the moving handle */
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 300,
+      clientY: 300,
+      screenX: 300,
+      screenY: 300,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchstart', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touch],
+        changedTouches: [touch],
+      }),
+    )
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  await page.waitForTimeout(400)
+  await expect(palette).toHaveCount(0)
+  await frame.evaluate(() => {
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 300,
+      clientY: 300,
+      screenX: 300,
+      screenY: 300,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touch],
+      }),
+    )
+  })
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * Grabbing the handle of a selection that starts at the top of the page can
+ * place the focus a momentary step behind the anchor — a backward selection
+ * reaching into the previous page. A pause to aim at the handle must not let
+ * the engine answer that transient with a page turn that destroys the frame
+ * under the finger: the first selectionchange or two on pointerdown is the
+ * browser placing the focus, not a drag past the page edge (ADR-0059).
+ */
+test('a touch pause on a handle at the top of a page does not turn back', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+  const settled = await turnToMidChapter2(page)
+  expect(settled).toMatch(/^\d+%$/)
+
+  const frame = await visibleBookFrameStable(page)
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+    const paragraphs = [...document.querySelectorAll('p')]
+    const first = paragraphs[0]?.firstChild
+    const last = paragraphs[paragraphs.length - 1]?.firstChild
+    if (!first?.textContent || !last?.textContent) throw new Error('no paragraphs to select')
+    /* backward: anchor at the chapter end, focus at its very first word,
+     * which sits before the visible range of the page on screen */
+    document.getSelection()!.setBaseAndExtent(last, last.textContent.length, first, 0)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+
+  await page.waitForTimeout(1100)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(settled)
+
+  await frame.evaluate(() => {
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 300,
+      clientY: 300,
+      screenX: 300,
+      screenY: 300,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touch],
+      }),
+    )
+  })
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * Page swipes answer every touchmove the engine sees, so a small finger
+ * error scrolls the page under the hand and a jittery lift can snap it back
+ * or forward a page. The default sensitivity waits for a deliberate travel
+ * before the page starts to follow and ignores a slow lift's velocity; a
+ * deliberate swipe still turns the page (ADR-0059).
+ */
+test('a small accidental swipe does not scroll the page, a deliberate one turns it', async ({
+  page,
+}) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+  const settled = await turnToMidChapter2(page)
+  expect(settled).toMatch(/^\d+%$/)
+
+  const frame = await visibleBookFrameStable(page)
+  const frameX = async () => (await (await frame.frameElement()).boundingBox())?.x ?? Number.NaN
+  const beforeX = await frameX()
+
+  const swipe = async (points: [number, number][], pauses: number[]) => {
+    await frame.evaluate(
+      async ({ points: pts, pauses: delays }) => {
+        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+        const touchAt = (x: number, y: number) =>
+          new Touch({
+            identifier: 1,
+            target: document.body,
+            clientX: x,
+            clientY: y,
+            screenX: x,
+            screenY: y,
+          })
+        const fire = (type: string, x: number, y: number) =>
+          document.dispatchEvent(
+            new TouchEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              touches: type === 'touchend' ? [] : [touchAt(x, y)],
+              changedTouches: [touchAt(x, y)],
+            }),
+          )
+        fire('touchstart', pts[0][0], pts[0][1])
+        for (let index = 1; index < pts.length; index += 1) {
+          await sleep(delays[index - 1])
+          fire('touchmove', pts[index][0], pts[index][1])
+        }
+      },
+      { points, pauses },
+    )
+  }
+
+  const lift = async (x: number, y: number) => {
+    await frame.evaluate(
+      ({ x: liftX, y: liftY }) => {
+        const touch = new Touch({
+          identifier: 1,
+          target: document.body,
+          clientX: liftX,
+          clientY: liftY,
+          screenX: liftX,
+          screenY: liftY,
+        })
+        document.dispatchEvent(
+          new TouchEvent('touchend', {
+            bubbles: true,
+            cancelable: true,
+            changedTouches: [touch],
+          }),
+        )
+      },
+      { x, y },
+    )
+  }
+
+  /* a finger error: 18 px to the right over two slow moves. The page must
+   * not follow the finger at all — measured with the finger still down,
+   * before the lift's snap realigns the page either way */
+  await swipe(
+    [
+      [500, 400],
+      [509, 402],
+      [518, 405],
+    ],
+    [60, 80],
+  )
+
+  expect(Math.abs((await frameX()) - beforeX)).toBeLessThan(2)
+  await lift(518, 405)
+  await page.waitForTimeout(500)
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).toBe(settled)
+
+  /* a deliberate swipe: 240 px to the left, lifted at speed */
+  await swipe(
+    [
+      [640, 400],
+      [520, 404],
+      [400, 408],
+    ],
+    [40, 40],
+  )
+  await lift(400, 408)
+
+  await expect.poll(() => counterTextOf(page), { timeout: 8000 }).not.toBe(settled)
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * The sensitive setting is the engine's upstream thresholds: the page starts
+ * following the finger on the first move again. Seeded into the persisted
+ * settings before the reader opens, which is also the wiring the attribute
+ * on the renderer is applied from (ADR-0059).
+ */
+test('the sensitive page-swipe setting restores immediate page scrolling', async ({ page }) => {
+  await signIn(page)
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      'library-reader-settings',
+      JSON.stringify({
+        size: 100,
+        lineHeight: 1.55,
+        theme: 'paper',
+        margins: 'normal',
+        pageSwipe: 'sensitive',
+      }),
+    )
+  })
+  await openReader(page, EPUB_TITLE)
+
+  const frame = await visibleBookFrameStable(page)
+  const frameX = async () => (await (await frame.frameElement()).boundingBox())?.x ?? Number.NaN
+  const beforeX = await frameX()
+
+  await frame.evaluate(() => {
+    const touchAt = (x: number, y: number) =>
+      new Touch({
+        identifier: 1,
+        target: document.body,
+        clientX: x,
+        clientY: y,
+        screenX: x,
+        screenY: y,
+      })
+    document.dispatchEvent(
+      new TouchEvent('touchstart', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touchAt(500, 400)],
+        changedTouches: [touchAt(500, 400)],
+      }),
+    )
+    document.dispatchEvent(
+      new TouchEvent('touchmove', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touchAt(518, 405)],
+        changedTouches: [touchAt(518, 405)],
+      }),
+    )
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touchAt(518, 405)],
+      }),
+    )
+  })
+
+  await page.waitForTimeout(400)
+  expect(Math.abs((await frameX()) - beforeX)).toBeGreaterThan(8)
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
 test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highlight', async ({
   page,
 }) => {

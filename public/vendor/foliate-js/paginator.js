@@ -448,6 +448,7 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    #pageSwipe = 'steady' // Abookado patch (ADR-0059): see VENDORED.md #5
     #lastVisibleRange
     constructor() {
         super()
@@ -594,7 +595,12 @@ export class Paginator extends HTMLElement {
         }, 700)
         this.addEventListener('load', ({ detail: { doc } }) => {
             let isPointerSelecting = false
-            doc.addEventListener('pointerdown', () => isPointerSelecting = true)
+            // Abookado patch (ADR-0059): selectionchanges seen by this touch
+            let pointerSelectionChanges = 0
+            doc.addEventListener('pointerdown', () => {
+                isPointerSelecting = true
+                pointerSelectionChanges = 0
+            })
             doc.addEventListener('pointerup', () => isPointerSelecting = false)
             let isKeyboardSelecting = false
             doc.addEventListener('keydown', () => isKeyboardSelecting = true)
@@ -605,8 +611,18 @@ export class Paginator extends HTMLElement {
                 if (!range) return
                 const sel = doc.getSelection()
                 if (!sel.rangeCount) return
-                if (isPointerSelecting && sel.type === 'Range')
-                    checkPointerSelection(range, sel)
+                if (isPointerSelecting && sel.type === 'Range') {
+                    pointerSelectionChanges++
+                    if (!sel.isCollapsed && this.#touchState)
+                        this.#touchState.selecting = true
+                    // Abookado patch (ADR-0059): the first change or two
+                    // after pointerdown is the browser placing the focus
+                    // under the finger — often a momentary backward step at
+                    // the top of a page — not a drag past the page edge;
+                    // only a continued drag may turn the page
+                    if (pointerSelectionChanges > 2)
+                        checkPointerSelection(range, sel)
+                }
                 else if (isKeyboardSelecting) {
                     const selRange = sel.getRangeAt(0).cloneRange()
                     const backward = selectionIsBackward(sel)
@@ -635,6 +651,10 @@ export class Paginator extends HTMLElement {
             case 'max-block-size':
             case 'max-column-count':
                 this.#top.style.setProperty('--_' + name, value)
+                break
+            case 'page-swipe':
+                // Abookado patch (ADR-0059): 'steady' or 'sensitive'
+                this.#pageSwipe = value === 'sensitive' ? 'sensitive' : 'steady'
                 break
             case 'max-inline-size':
                 // needs explicit `render()` as it doesn't necessarily resize
@@ -824,8 +844,10 @@ export class Paginator extends HTMLElement {
         const touch = e.changedTouches[0]
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
+            sx: touch?.screenX, sy: touch?.screenY,
             t: e.timeStamp,
             vx: 0, xy: 0,
+            selecting: false, engaged: false, vertical: false,
         }
     }
     #onTouchMove(e) {
@@ -837,7 +859,6 @@ export class Paginator extends HTMLElement {
             if (this.#touchScrolled) e.preventDefault()
             return
         }
-        e.preventDefault()
         const touch = e.changedTouches[0]
         const x = touch.screenX, y = touch.screenY
         const dx = state.x - x, dy = state.y - y
@@ -847,19 +868,50 @@ export class Paginator extends HTMLElement {
         state.t = e.timeStamp
         state.vx = dx / dt
         state.vy = dy / dt
+        // Abookado patch (ADR-0059): once the browser reports the selection
+        // moving under a still-downed finger, this gesture is a handle drag,
+        // not a page swipe — scrolling here drags the page under the handle
+        // and can snap back a section on lift
+        if (state.selecting) return
+        if (this.#pageSwipe === 'steady') {
+            // Abookado patch (ADR-0059): steady mode waits for a deliberate
+            // travel before the page follows the finger, and a gesture
+            // dominated by the cross-page axis — the usual handle drag —
+            // never engages the page turn at all
+            if (!state.engaged) {
+                const along = this.#vertical ? Math.abs(state.sy - y) : Math.abs(state.sx - x)
+                const across = this.#vertical ? Math.abs(state.sx - x) : Math.abs(state.sy - y)
+                if (along <= 24 && across <= 24) return
+                state.engaged = true
+                state.vertical = across > along
+            }
+            if (state.vertical) return
+        }
+        e.preventDefault()
         this.#touchScrolled = true
         this.scrollBy(dx, dy)
     }
     #onTouchEnd() {
         this.#touchScrolled = false
         if (this.scrolled) return
+        // Abookado patch (ADR-0059): a handle drag ends without a snap, and
+        // neither does a steady-mode cross-axis gesture
+        if (this.#touchState?.selecting || this.#touchState?.vertical) return
 
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
         requestAnimationFrame(() => {
-            if (globalThis.visualViewport.scale === 1)
-                this.snap(this.#touchState.vx, this.#touchState.vy)
+            if (globalThis.visualViewport.scale === 1) {
+                let { vx, vy } = this.#touchState
+                // Abookado patch (ADR-0059): in steady mode a slow lift's
+                // velocity is finger jitter, not a flick — snap by position
+                if (this.#pageSwipe === 'steady') {
+                    if (Math.abs(vx) < 0.5) vx = 0
+                    if (Math.abs(vy) < 0.5) vy = 0
+                }
+                this.snap(vx, vy)
+            }
         })
     }
     // allows one to process rects as if they were LTR and horizontal

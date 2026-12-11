@@ -7,12 +7,15 @@ import { Slider } from './Slider'
 
 export type ReaderTheme = 'paper' | 'sepia' | 'night'
 export type ReaderMargin = 'narrow' | 'normal' | 'wide'
+/** `steady` needs a deliberate travel before a swipe turns the page; `sensitive` is the engine's upstream immediacy */
+export type ReaderPageSwipe = 'steady' | 'sensitive'
 
 export type ReaderSettingsValue = {
   size: number
   lineHeight: number
   theme: ReaderTheme
   margins: ReaderMargin
+  pageSwipe: ReaderPageSwipe
 }
 
 export const readerPresets = {
@@ -33,6 +36,11 @@ const marginTabs: { value: ReaderMargin; label: string }[] = [
   { value: 'narrow', label: 'Narrow' },
   { value: 'normal', label: 'Normal' },
   { value: 'wide', label: 'Wide' },
+]
+
+const pageSwipeTabs: { value: ReaderPageSwipe; label: string }[] = [
+  { value: 'steady', label: 'Steady' },
+  { value: 'sensitive', label: 'Sensitive' },
 ]
 
 const marginPadding: Record<ReaderMargin, string> = {
@@ -101,7 +109,7 @@ export function ReaderSettings({
                 update(
                   variant === 'pdf'
                     ? { size: 100 }
-                    : { size: 100, lineHeight: 1.55, theme: 'paper', margins: 'normal' },
+                    : { size: 100, lineHeight: 1.55, theme: 'paper', margins: 'normal', pageSwipe: 'steady' },
                 )
               }
               className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 font-mono text-eyebrow uppercase tracking-widest text-ink-muted transition-colors duration-base hover:text-accent"
@@ -153,6 +161,16 @@ export function ReaderSettings({
                   tabs={marginTabs}
                   value={value.margins}
                   onChange={(margins) => update({ margins })}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <p className="mb-1.5 font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">Page swipe</p>
+                <SegmentedTabs
+                  tabs={pageSwipeTabs}
+                  value={value.pageSwipe}
+                  onChange={(pageSwipe) => update({ pageSwipe })}
                   className="w-full"
                 />
               </div>

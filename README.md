@@ -509,7 +509,7 @@ the metadata, edit and delete. The grid of jackets (`BookCard`) is gone, not kep
 | `BookPage` | `components/BookPage.tsx` | `book`, `number` |
 | `ReaderToolbar` | `components/ReaderToolbar.tsx` | `page`, `pages`, `counter`, `unit`, `canPrev`, `canNext`, `onPrev`, `onNext`, `onDecrease`, `onIncrease`, `bookmarked`, `onBookmark`, `onDownload` |
 | `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
-| `ReaderSettings` | `components/ReaderSettings.tsx` | `value`, `onChange`, `presets`, `variant` (`text`/`pdf`) |
+| `ReaderSettings` | `components/ReaderSettings.tsx` | `value` (`pageSwipe`: `steady`/`sensitive`), `onChange`, `presets`, `variant` (`text`/`pdf`) |
 | `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete`, `emptyDescription` |
 | `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation` (`pending` marks one made on this device and not yet in the library: it carries a badge, offers no Edit and reduces Delete to dropping the queue entry), `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |

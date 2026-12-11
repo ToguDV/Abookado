@@ -23,6 +23,16 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
 4. `pdf.js` clears the page's `.textLayer` before rebuilding it. This handler used to append a
    second copy on every zoom; the old spans stayed in the document at the old scale, so a CFI
    built against them pointed at text that was no longer where it was drawn (ADR-0034).
+5. `paginator.js` leaves a selection-handle drag alone and swipes less eagerly (ADR-0059).
+   Once the browser reports the selection moving under a still-downed finger, the touch is a
+   handle drag: no scroll, no snap. The first selectionchange or two after `pointerdown` no
+   longer turn the page — the browser placing the focus can step momentarily backward at the
+   top of a page, and the old debounce answered it with `prev()` mid-gesture. With
+   `page-swipe="steady"` (the default; the app's reader setting) a swipe must travel past
+   24 px before the page follows the finger, a cross-axis-dominant gesture never engages,
+   and a lift slower than 0.5 px/ms snaps by position alone; `page-swipe="sensitive"`
+   restores the upstream thresholds. The selection rules apply in both modes: they fix a
+   page jump, not a sensitivity. The patch is commented inline.
 
 ## Offline precache
 
@@ -40,5 +50,5 @@ on the first online open of a CID-font document. Re-vendoring means regenerating
 `ls vendor/pdfjs/standard_fonts/`, or a saved PDF loses its standard fonts offline.
 
 Do not edit the other vendored files. Update by copying the same set from the new commit,
-re-applying patches 1, 3 and 4, deleting the maps, updating the `ENGINE` and `PDFJS` lists in
+re-applying patches 1, 3, 4 and 5, deleting the maps, updating the `ENGINE` and `PDFJS` lists in
 `public/sw.js`, and recording the new SHA here and in ADR-0021.

@@ -10,6 +10,7 @@ export const defaultReaderSettings: ReaderSettingsValue = {
   lineHeight: 1.55,
   theme: 'paper',
   margins: 'normal',
+  pageSwipe: 'steady',
 }
 
 const marginPixels: Record<ReaderMargin, number> = {
@@ -47,6 +48,7 @@ export function applyReaderSettings(
 
   renderer.setAttribute('margin', `${marginPixels[value.margins]}px`)
   renderer.setAttribute('gap', '7%')
+  renderer.setAttribute('page-swipe', value.pageSwipe ?? 'steady')
 
   const background = readerColor(value.theme, 'bg')
   const ink = readerColor(value.theme, 'ink')
