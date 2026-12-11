@@ -44,7 +44,17 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
    restores the upstream thresholds (ADR-0062 retunes ADR-0059's 24 px / 0.5 px/ms, which
    made an ordinary slow swipe pull the page out and put it back). The selection rules
    apply in both modes: they fix a
-   page jump, not a sensitivity. The patch is commented inline.
+   page jump, not a sensitivity. The lift's settle is also part of the patch (ADR-0063):
+   the app sets the `animated` attribute (upstream's gate for its 300 ms slide, never set
+   by this app until then, so every lift teleported — measured: settled in one frame, no
+   intermediate position), the slide's duration scales with the travel left (90 ms plus
+   210 ms per page), a flick eases out from the finger's speed while a slow lift settles
+   easeInOut from rest, a new touch or scroll command cancels a slide still running, and
+   `prefers-reduced-motion` makes it instant. A touch snap that commits past a section's
+   edge does not slide onto the sentinel blank and cut: it loads the adjacent section,
+   places its sentinel blank at the finger's partial travel into the old one, and slides
+   the remainder into the first/last text page. Anchors (TOC, search, selection) stay
+   instant, as upstream. The patch is commented inline.
 
 ## Offline precache
 
