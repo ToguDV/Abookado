@@ -106,6 +106,7 @@ npm run auth:create    # create/rotate the credential (prompts, typed blind)
 npm run dev            # app + sheet :5173 and API :8787 together, /api proxied
 npm run dev:web        # only the Vite server
 npm run dev:server     # only the API, watch mode
+npm run dev:stop       # kill whatever the dev loop left behind (-- --dry-run to only look)
 npm run start          # API only (NODE_ENV=production on the VPS)
 npm run test           # server suite, node:test + fastify.inject
 npm run test:smoke     # browser suite, Playwright against the real app and API
@@ -115,7 +116,8 @@ npm run check:tokens   # token guard; also runs as part of build
 npm run icons          # redraws public/icons/*.png from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
 npm run desktop:bundle # esbuild: electron/ → dist-electron/main.cjs + preload.cjs
-npm run desktop:dev    # vite + api + the window in one command (hot reload)
+npm run desktop:dev    # vite + api + the window in one command (hot reload); closing
+                       # the window, Ctrl+C or a closed terminal (SIGHUP) stops all three
 npm run desktop:build  # deb + AppImage into dist-packages/
 npm run desktop:check  # tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts
 npm run desktop:smoke  # the bundled app against a real API (needs a display; skips without one)

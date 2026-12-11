@@ -43,15 +43,20 @@ cp .env.example .env  # port, database path, session lifetime
 npm run auth:create   # the single credential (typed blind, twice)
 
 npm run dev           # app at http://localhost:5173 · sheet at /components
+npm run dev:stop      # kill whatever the dev loop left behind (-- --dry-run to only look)
 npm test              # server suite: node:test against fastify.inject
 npm run test:smoke    # browser suite: the real app and API, plus the sheet at /components
 npm run build         # check:tokens && typecheck (client + server + e2e + shell) && vite build
 npm run check:tokens  # token guard (runs as part of build)
 npm run icons         # redraws public/icons/*.png from src/lib/palette.json
 npm run desktop:dev   # the desktop shell, in a window, against your own server
+                      # (closing the window, Ctrl+C or a closed terminal stops
+                      #  Vite, the API and the window together)
 ```
 
-`npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`.
+`npm run dev` starts Vite and the API together and proxies `/api` to `127.0.0.1:8787`. `Ctrl+C` in
+that terminal stops both; `npm run dev:stop` is for the loop that outlived its terminal — a `tsx
+watch` still holding `:8787`, or a Vite whose port is taken.
 The **app** (`/`) is the library: sign in, import EPUB/PDF/AZW3, search and filter, open a
 book's details, edit its metadata, delete it, and read it. The **sheet** lives at `/components`, so
 the visual contract stays browsable without being the product. Credentials and sessions live in `data/library.db` (git-ignored); rotate the
