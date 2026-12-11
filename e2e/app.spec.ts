@@ -250,8 +250,12 @@ test('an EPUB is imported, read and remembered', async ({ page }) => {
  * dispatched for the gesture, and the browser reports the selection through
  * `selectionchange` alone. The palette used to hang off `mouseup` only, so a
  * highlight could not be started at all on the device most reading happens on.
+ * The gesture is driven whole — touchstart, the selection, touchend — because
+ * that is the branch the engine also answers: its paginator snaps on touchend
+ * in a frame and emits a relocate, and a same-page snap must not tear the
+ * palette down while a real page turn still does (ADR-0057).
  */
-test('a touch selection opens the palette without a mouseup', async ({ page }) => {
+test('a touch selection opens the palette and survives the engine snap', async ({ page }) => {
   await signIn(page)
   await openReader(page, EPUB_TITLE)
 
@@ -259,6 +263,22 @@ test('a touch selection opens the palette without a mouseup', async ({ page }) =
   await frame.evaluate(() => {
     document.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
+    )
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 24,
+      clientY: 24,
+      screenX: 24,
+      screenY: 24,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchstart', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touch],
+        changedTouches: [touch],
+      }),
     )
 
     const text = document.querySelector('p')?.firstChild
@@ -271,18 +291,200 @@ test('a touch selection opens the palette without a mouseup', async ({ page }) =
     selection.removeAllRanges()
     selection.addRange(range)
     document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touch],
+      }),
+    )
   })
 
   const palette = page.getByRole('toolbar', { name: 'Add annotation' })
   await expect(palette).toBeVisible()
 
-  /* a tap on the page closes it, and that gesture leaves no mousedown either */
+  /* a touch takes no focus: the finger may still be on a selection handle, so
+   * the document's focused element is never inside the palette */
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const bar = document.querySelector('[role="toolbar"]')
+        return bar ? bar.contains(document.activeElement) : null
+      }),
+    )
+    .toBe(false)
+
+  /* The WebKit ordering: the reader's touchend read lands first (above), then
+   * the engine's snap answers with a relocate for the same page. Synthesized
+   * from the view's own lastLocation — the relocate a snap that stayed on the
+   * page emits — because the frame in which the real snap fires is the
+   * browser's to schedule. */
+  await page.evaluate(() => {
+    const view = document.querySelector('foliate-view') as (Element & {
+      lastLocation?: unknown
+    }) | null
+    if (!view?.lastLocation) throw new Error('the view has no location to snap back to')
+    view.dispatchEvent(new CustomEvent('relocate', { detail: view.lastLocation }))
+  })
+  await expect(palette).toBeVisible()
+
+  /* Escape inside the book frame, with the palette open and unfocused, closes
+   * the palette — the next Escape is the reader's. It used to reach the
+   * frame's key handler and close the reader over the open palette. */
+  await frame.evaluate(() => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    )
+  })
+  await expect(palette).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Close reader' })).toBeVisible()
+
+  /* A read still pending when the page really turns must not reopen the
+   * palette with the previous page's selection: the selectionchange below
+   * schedules the 250 ms read, and the relocate after it is a different
+   * page's CFI, so the read aborts when its timer fires. */
+  await frame.evaluate(() => {
+    const text = document.querySelector('p')?.firstChild
+    if (!text?.textContent) throw new Error('the first paragraph has no text')
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, Math.min(24, text.textContent.length))
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  await page.evaluate(() => {
+    const view = document.querySelector('foliate-view') as (Element & {
+      lastLocation?: { cfi: string }
+    }) | null
+    if (!view?.lastLocation) throw new Error('the view has no location to turn from')
+    view.dispatchEvent(
+      new CustomEvent('relocate', {
+        detail: { ...view.lastLocation, cfi: `${view.lastLocation.cfi}x` },
+      }),
+    )
+  })
+  await page.waitForTimeout(400)
+  await expect(palette).toHaveCount(0)
+
+  /* restore the real position before leaving: the fabricated CFI above is the
+   * pending progress until the view's own location overwrites it */
+  await page.evaluate(() => {
+    const view = document.querySelector('foliate-view') as (Element & {
+      lastLocation?: unknown
+    }) | null
+    if (!view?.lastLocation) throw new Error('the view has no location to restore')
+    view.dispatchEvent(new CustomEvent('relocate', { detail: view.lastLocation }))
+  })
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * Moving a touch handle fires `selectionchange` in a burst, and the palette
+ * waits 250 ms for it to settle. A colour tapped inside that window must save
+ * the range after the last move, not the range the palette opened with: the
+ * palette actions read the live selection at the tap (ADR-0057).
+ */
+test('a colour tapped while a touch selection settles saves the latest range', async ({
+  page,
+}) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  const before = await storedAnnotations(page, EPUB_TITLE)
+
+  const frame = await visibleBookFrame(page)
   await frame.evaluate(() => {
     document.dispatchEvent(
       new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }),
     )
+    const touch = new Touch({
+      identifier: 1,
+      target: document.body,
+      clientX: 24,
+      clientY: 24,
+      screenX: 24,
+      screenY: 24,
+    })
+    document.dispatchEvent(
+      new TouchEvent('touchstart', {
+        bubbles: true,
+        cancelable: true,
+        touches: [touch],
+        changedTouches: [touch],
+      }),
+    )
+    const text = document.querySelector('p')?.firstChild
+    if (!text?.textContent) throw new Error('the first paragraph has no text')
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, Math.min(24, text.textContent.length))
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    document.dispatchEvent(
+      new TouchEvent('touchend', {
+        bubbles: true,
+        cancelable: true,
+        changedTouches: [touch],
+      }),
+    )
   })
+
+  const palette = page.getByRole('toolbar', { name: 'Add annotation' })
+  await expect(palette).toBeVisible()
+
+  /* the handle moves to the second paragraph: `selectionchange` schedules the
+   * 250 ms settle read, and the tap lands inside it */
+  await frame.evaluate(() => {
+    const text = document.querySelectorAll('p')[1]?.firstChild
+    if (!text?.textContent) throw new Error('the second paragraph has no text')
+    const range = document.createRange()
+    range.setStart(text, 0)
+    range.setEnd(text, Math.min(24, text.textContent.length))
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  /* clicked in the app document directly: a locator click's actionability
+   * waits could pass the debounce window and let the settle read land first,
+   * which would save the new range without proving the tap read it live */
+  await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>('[aria-label="moss highlight"]')?.click()
+  })
+
   await expect(palette).toHaveCount(0)
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length + 1)
+  const added = (await storedAnnotations(page, EPUB_TITLE)).filter(
+    (annotation) => !before.some((prior) => prior.id === annotation.id),
+  )
+  expect(added).toHaveLength(1)
+  /* the paragraph number depends on the resumed chapter, so the sentences are
+   * the assertion: the fresh range, not the one the palette opened with */
+  expect(added[0].excerpt).toContain('The page turns under')
+  expect(added[0].excerpt).not.toContain('A library is a slow')
+
+  /* remove it again: later specs count this book's annotations absolutely */
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const card = page
+    .getByRole('dialog', { name: 'Annotations' })
+    .getByRole('article')
+    .filter({ hasText: 'The page turns under' })
+  await card.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length)
 })
 
 test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highlight', async ({
@@ -317,6 +519,13 @@ test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highligh
   /* selecting again after the dismissal still opens it */
   await selectPageText(page)
   await expect(palette).toBeVisible()
+
+  /* the mouse path keeps the focus the touch path refuses: a settled drag
+   * hands the menu its first button (the touch test asserts the opposite) */
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+    .toBe('moss highlight')
+
   await palette.getByRole('button', { name: 'moss highlight' }).click()
 
   /* painted inside the page, not merely stored: the painter is the SVG the
