@@ -162,12 +162,22 @@ function answer<T>(channel: string, run: (args: unknown[]) => T | Promise<T>): v
   })
 }
 
-/** What the setup screen draws itself from. */
+/**
+ * What the setup screen draws itself from.
+ *
+ * `loadFailure` is *taken*, not read: the pending failure is one-shot (see
+ * `windows.ts`), and this is the only place it is consumed. `answer` has
+ * already refused any sender that is not the setup window by the time this
+ * runs, so a refused ask cannot spend a failure meant for that screen —
+ * and a screen that reads state a second time gets `null`, because the
+ * first read already handed the failure to the page that showed it.
+ */
 function desktopState(): DesktopState {
   return {
     server: desktop.origin === null ? null : desktop.origin.address,
     source: desktop.source,
     overrideError: desktop.overrideError,
+    loadFailure: windows.takeLoadFailure(),
     configPath: desktop.configPath,
     version: app.getVersion(),
   }

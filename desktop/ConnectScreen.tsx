@@ -12,6 +12,7 @@ import {
   probeServer,
   readState,
   type DesktopState,
+  type LoadFailure,
 } from './lib/bridge'
 
 /* constant for the life of the page: this bundle is either in the app or not.
@@ -53,6 +54,11 @@ export function ConnectScreen() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  /* a library load that failed and put this window back (ADR-0055). It is
+     the screen's own copy: the main process hands it over once, on the read
+     that follows the failure, and clearing the copy here is what dismisses
+     the alert when the owner submits or connects anyway */
+  const [loadFailure, setLoadFailure] = useState<LoadFailure | null>(null)
   /* once the library window exists this one closes under us: a late error is
      noise, not a message anybody will read */
   const leaving = useRef(false)
@@ -67,9 +73,16 @@ export function ConnectScreen() {
       .then((next) => {
         if (!live) return
         setState(next)
+        if (next.loadFailure) setLoadFailure(next.loadFailure)
         /* the field is focused on open: a slow `readState` must not wipe the
-           first keystrokes of an owner who is already typing */
-        setAddress((current) => (current.trim() ? current : next.server ?? ''))
+           first keystrokes of an owner who is already typing. The address
+           that failed is prefilled ahead of the saved server when the field
+           is empty, because it is the one this window reopened to ask about
+           — the saved address can be the same server in another spelling,
+           and the failure's origin is the canonical one the window loaded */
+        setAddress((current) =>
+          current.trim() ? current : (next.loadFailure?.address ?? next.server ?? ''),
+        )
       })
       .catch((error: unknown) => {
         if (live) setNotice({ tone: 'danger', message: describe(error) })
@@ -90,6 +103,9 @@ export function ConnectScreen() {
     const candidate = address.trim()
     setFieldError(null)
     setNotice(null)
+    /* a fresh attempt supersedes the failure that reopened this window: if
+       this address also fails, the probe's own notice says so */
+    setLoadFailure(null)
     if (!candidate) {
       setFieldError('Enter the address of your library.')
       return
@@ -121,6 +137,10 @@ export function ConnectScreen() {
     if (leaving.current) return
     leaving.current = true
     setPhase('connecting')
+    /* connecting — from Connect anyway as much as from a probe — spends the
+       failure alert: this window is being replaced by the library window,
+       and if that load fails too the setup window returns with a fresh one */
+    setLoadFailure(null)
     try {
       /* on success this window closes and the reader takes over */
       await connectServer(target)
@@ -158,6 +178,32 @@ export function ConnectScreen() {
               your server — the same library you open in a browser or on a phone.
             </p>
           </div>
+
+          {loadFailure && (
+            /* the failure that put this window back, above the form it
+               belongs to: the classified sentence from the shell process,
+               the address it failed on, and the way back in with that same
+               address — *Connect anyway* through the same `connectServer`
+               path the probe warning uses, with no probe first: the load
+               that just failed has already answered the reachability
+               question by direct attempt */
+            <Alert
+              tone="danger"
+              title={loadFailure.title}
+              className="mb-4"
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() => void open(loadFailure.address)}
+                >
+                  Connect anyway
+                </Button>
+              }
+            >
+              {loadFailure.message}
+              <span className="mt-1 block break-all font-mono">{loadFailure.address}</span>
+            </Alert>
+          )}
 
           {state?.overrideError && (
             <Alert tone="danger" title="LIBRARY_URL is not an address" className="mb-4">

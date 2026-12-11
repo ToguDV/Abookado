@@ -302,7 +302,12 @@ same origin replaces the document, `blob:`/`data:`/`about:` pass because that is
 handed a chapter (ADR-0021), any other `http(s)` or `mailto` leaves for the system browser at most
 once per three seconds, every other scheme is refused, a new window is denied and opened
 externally, and a download lands in the platform download directory under the last path component
-of the name `Content-Disposition` gave it, `(n)`-suffixed when the name is already taken.
+of the name `Content-Disposition` gave it, `(n)`-suffixed when the name is already taken. A
+main-frame load of the origin in force that fails is classified in `policy.ts` — nothing answered,
+or a certificate this machine refuses, or neither — and puts the setup window back with that
+sentence and the failing address on it, the library window closed rather than kept on Chromium's
+error page behind it; an offline boot the worker answers is a successful load and never reaches
+that path, and the setup window's own `app://` loads have no handler to recurse into (ADR-0055).
 
 Linux only: `deb` and `AppImage` from electron-builder into `dist-packages/` (gap 9) — locally
 by `desktop:build`, or by `.github/workflows/release.yml` from a `v*.*.*` tag, which adds
@@ -526,14 +531,6 @@ this list by number.
    (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
    Found reviewing the touch fix (#46).
 
-8. The desktop shell has no failure page of its own. Electron does report a failed load —
-   `loadURL`'s promise rejects and the main process logs `[library] could not load …` — but nothing
-   is drawn from it: the window keeps Chromium's own error page and the way out is the menu
-   (*Change server…*, `Ctrl+Shift+S`, and *Reload from server*). A `did-fail-load` handler could
-   tell a dead address from a certificate the machine refuses — the two want different sentences —
-   and put the setup window back; that is the shape the fix would take. Once the worker has the
-   shell, an offline open is the PWA's offline open (ADR-0031), which is why this is narrow. Found
-   while building ADR-0050; restated for the Electron port (ADR-0051).
 9. The desktop shell ships for Linux only. macOS and Windows need their own `electron-builder`
    targets, the icon set each of them requires (`electron/assets/icon.png` is one 512 px PNG
    today) and a CI matrix; the process itself is portable — `CmdOrCtrl` accelerators, every path
