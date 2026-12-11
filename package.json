@@ -17,9 +17,13 @@
     "test:smoke": "playwright test",
     "smoke:seed": "tsx e2e/seed.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json && tsc -p tsconfig.e2e.json && tsc -p tsconfig.electron.json",
+    "typecheck:mobile": "tsc -p mobile/tsconfig.json",
+    "test:mobile": "npm --prefix mobile test",
+    "tokens:mobile": "node scripts/make-mobile-tokens.mjs",
+    "tokens:mobile:check": "node scripts/make-mobile-tokens.mjs --check",
     "build": "npm run check:tokens && npm run typecheck && vite build",
     "preview": "vite preview",
-    "check:tokens": "node scripts/check-tokens.mjs",
+    "check:tokens": "node scripts/check-tokens.mjs && node scripts/make-mobile-tokens.mjs --check",
     "icons": "node scripts/make-icons.mjs",
     "build:server": "esbuild server/index.ts server/scripts/create-user.ts server/scripts/cap-covers.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outbase=. --outdir=build --log-level=warning",
     "desktop:assets": "vite build --config vite.desktop.config.ts",
@@ -30,7 +34,9 @@
     "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis --publish never",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
     "desktop:smoke": "node scripts/desktop-smoke.mjs e2e/desktop.ts",
-    "desktop:covers": "node scripts/desktop-smoke.mjs e2e/desktop-covers.ts"
+    "desktop:covers": "node scripts/desktop-smoke.mjs e2e/desktop-covers.ts",
+    "android:release": "node scripts/android/release.mjs",
+    "icons:mobile": "node scripts/make-mobile-icons.mjs"
   },
   "dependencies": {
     "@fastify/compress": "^8.3.1",

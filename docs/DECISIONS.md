@@ -1018,7 +1018,7 @@ importers never look inside a book. The engine does.
 
 ## ADR-0031 — The shell is a service worker; a book is offline only when saved
 
-**Status** Accepted · 2026-12-02 · implements ADR-0012
+**Status** Superseded by ADR-0064 · 2026-12-02 · implements ADR-0012
 
 **Context.** ADR-0012 decided the shape — installable shell, explicit per-book download, last
 write wins — and then nothing was built. The app could only be used with a network: a cold start
@@ -1340,7 +1340,7 @@ fine and the bundle still builds.
 
 ## ADR-0036 — pdf.js is warmed when a PDF is saved, not at install
 
-**Status** Accepted · 2026-12-05 · amends the precache in ADR-0031, narrows gap 1
+**Status** Superseded by ADR-0064 · 2026-12-05 · amends the precache in ADR-0031, narrows gap 1
 
 **Context.** ADR-0031 precached the foliate modules at install so a saved book opens on the first
 offline visit, and deliberately left `vendor/pdfjs/` out: 5.3 MB that "caches itself the first time
@@ -3615,3 +3615,220 @@ section's last text page and then cut to the next section's first page.
   remaining distance (red on the old code: two samples, 920 px apart, no step
   between), and a flick at Chapter 1's last page must land on Chapter 2's first
   page — heading and counter — with the section on screen.
+
+
+---
+
+## ADR-0064 — The browser is the desktop renderer's surface; the PWA is retired
+
+**Status** Accepted · 2026-12-11 · supersedes ADR-0031 and ADR-0036
+
+**Context.** ADR-0031 made the web client a PWA: a hand-written worker precaching the shell and
+the foliate engine, a manifest and icons, per-book bytes in IndexedDB, snapshots and write
+queues in `localStorage` (ADR-0036 warming pdf.js on save). Since then the desktop shell has
+shipped (ADR-0050): its library window loads the client the server serves, sandboxed, with no
+preload and no IPC. In that window the installed PWA was never the product — the window is —
+and the worker was a second copy of the app to keep in sync: two precache lists in
+`public/sw.js` that had to be hand-updated at every re-vendor, a shell-cache `VERSION` bump
+consequential enough that ADR-0060, ADR-0061 and ADR-0062 each recorded one, and a stale-while-
+revalidate shell that could serve yesterday's engine on a phone (ADR-0061's PWA-vs-tab note).
+Meanwhile offline reading got a real home: the Android client (ADR-0065) stores books as files
+and everything else as SQLite rows, with no cache-list to maintain.
+
+**Decision.**
+
+- **Retire the PWA.** `public/sw.js`, `public/manifest.webmanifest` and `public/icons/` are
+  deleted; `index.html` links no manifest or icon; nothing registers a worker.
+- **The web client is online-only.** `app/lib/offline.tsx` and `app/lib/offlineStore.ts` are
+  deleted with it: no IndexedDB books, no `localStorage` snapshots or write queues, no
+  *Not synced* cards, no Offline shelf filter. A create goes straight to the API.
+- **The web client's job is restated:** it is the renderer the Electron library window loads
+  from the owner's server (ADR-0050), and the same build is what a browser gets. `/components`
+  (the sheet) is unchanged.
+- **Offline reading is Android's** (ADR-0065): per-book files plus a SQLite store and queues
+  in `mobile/lib/offline/`, under the same capture-time and tombstone rules (ADR-0023,
+  ADR-0040) the worker queues obeyed.
+
+**Consequences.**
+
+- A dead network in the browser or the desktop window is a failed load — classified by the
+  shell into its connect window (ADR-0055) — never a cached shell answering from precache.
+  There is no first-offline-boot problem, no `VERSION` bump ritual, and no precache list for
+  re-vendoring to regenerate (`VENDORED.md` records the change: no list to maintain).
+- ADR-0031 and ADR-0036 are superseded whole; their content stands as the record of the
+  design that shipped. ADR-0043's annotated-set-in-IndexedDB is likewise gone with the store
+  that held it; the Android store keeps the same idea as SQLite rows.
+- Anyone with the old PWA installed keeps a worker that serves the last precache until the
+  browser discards it; the server no longer sends `sw.js`, so no new install is possible.
+  This is a single-owner deployment: no migration path is owed.
+- The smoke suite no longer boots offline; it proves two-device convergence by position
+  instead (gap 8 in `ARCHITECTURE.md` records what that proof does not cover).
+
+---
+
+## ADR-0065 — An Android client: Expo prebuild, the native Readium engine, a token per device
+
+**Status** Accepted · 2026-12-11
+
+**Context.** Offline reading needed a home that is not a browser cache (ADR-0064). The phone
+also needs what the web reader cannot give it: a native text-selection surface with real
+annotations on Android, a PDF renderer that needs no 3.7 MB of JavaScript, and storage that
+survives the OS evicting caches — the Android contract, not the PWA one. Options were a
+wrapper around the web client, a bare React Native app, or a managed one. The server meanwhile
+had exactly one credential: the sliding `httpOnly` session cookie, which a native client has
+no cookie jar to keep and no reason to share with its browser.
+
+**Decision.**
+
+- **`mobile/` is Expo SDK 58.1.2 + React Native 0.88.2, prebuild, no EAS.** `expo prebuild`
+  generates `mobile/android/` (gitignored, rebuilt by CI's `mobile` job and locally by
+  `npm --prefix mobile run prebuild`); nothing hand-edited lives in the generated tree. What
+  must survive prebuild lives in `mobile/app.config.js` — the root-version-derived
+  `versionCode` and a local `withAppBuildGradle` mod enabling core-library desugaring, because
+  the installed `expo-build-properties` 58.0.12 schema has no `enableCoreLibraryDesugaring`
+  flag and Readium 3.3.0's AAR metadata refuses to build without it — or in `mobile/app.json`.
+- **The engine is Readium, natively:** `react-native-readium` 5.3.0 (Readium Kotlin 3.3.0 +
+  pdfium, Nitro modules; JitPack; compileSdk 37, targetSdk 36, minSdk 24, Kotlin 2.3.20).
+  EPUB selection is native, highlights are Readium decorations, and a PDF renders through
+  pdfium. Rejected: wrapping the foliate web reader (a WebView shell inherits the PWA's
+  problems and gains none of the native selection), and EAS (a hosted build service for a
+  one-person CI that already runs Gradle).
+- **One bearer token per device.** `POST /api/auth/device` verifies the owner's
+  username/password (throttled like login) and mints an `ldt_` token; only its SHA-256 is
+  stored (`device_token`, migration 14), exactly as for the session cookie. The phone keeps
+  the token in the platform secure store — never the password. The token's life is **fixed**
+  at mint (`DEVICE_TOKEN_DAYS`, 90 days, no sliding): a lost phone stops working at expiry
+  and can be revoked meanwhile (`GET`/`DELETE /api/auth/devices[/:id]`); rotating the
+  credential revokes every token (`upsertOwner`).
+- **The guard reads bearer first, and alone.** An `Authorization` header carrying anything
+  other than a live device token is a `401`; it never degrades to the cookie beside it. Only
+  a request with no `Authorization` header at all reaches the cookie, so the web session is
+  untouched and a native client with a stale token is told to sign in again.
+- **Offline is SQLite + files** (`mobile/lib/offline/`): `library.db` holds the catalogue
+  (newest 1000), positions, annotations and the three queues; saved bytes live in the
+  document directory, unsaved opens in the cache directory. Flush order and verdicts are
+  ADR-0040's, replayed on reconnect, foreground and a 30 s timer. **Sign out** keeps the
+  store; **Change server** resets it, because the rows belong to the server that minted them.
+- **The visual system is generated, not forked:** `scripts/make-mobile-tokens.mjs` writes
+  `mobile/theme/tokens.ts` from `palette.json`, `src/index.css` and `tailwind.config.js`;
+  screens are pure `StyleSheet` under `useTheme` (no NativeWind), the display face is the
+  system serif, and `check-tokens.mjs` scans `mobile/` with the same rules.
+
+**Consequences.**
+
+- Measured on an Android 35 emulator end to end: setup → sign-in (token) → shelf → EPUB →
+  page turn → progress on the server → selection → a Moss highlight painted and synced → PDF
+  through pdfium → dark mode. The suites that prove the rest: 152 server tests, 31 browser
+  smoke tests, 58 Electron tests, 43 mobile tests, four typechecks, token guard, `expo-doctor`
+  20/20, and CI's prebuild + `assembleDebug`.
+- Two engines now read one book (ADR-0066), and the Android PDF navigator's limits (read-only)
+  and AZW3's absence (gaps 5 and 7) are the price of the native surface.
+- The token is a second credential to reason about — deliberately: fixed, hashed, revocable,
+  and dead the moment the password rotates. `last_used_at` moves at most hourly so the lookup
+  stays a read on a 1-core box.
+- `mobile/android/` being generated is a standing temptation to patch Gradle by hand; the
+  desugaring mod in `app.config.js` and the signing transform in `scripts/android/sign.mjs`
+  exist so nobody has to.
+
+---
+
+## ADR-0066 — Two position dialects share one shelf
+
+**Status** Accepted · 2026-12-11
+
+**Context.** The web reader stores foliate CFIs; the Android reader's Readium engine produces
+locators — JSON with `href`, `type` and `locations`, meaningless to foliate and vice versa. One
+`progress` row per book and one `annot` set per book (ADR-0022, ADR-0040) now have to hold
+both writers without either client misreading the other's string as its own: the failures are
+silent (a wrong restore, a highlight painted at a wrong passage) rather than thrown.
+
+**Decision.**
+
+- **`dialect` says how to read the string.** Migration 15 adds `dialect text not null default
+  'cfi' check (dialect in ('cfi', 'locator'))` to `progress` and `annot`. The string stays in
+  the `cfi` column either way — opaque to the server — and the dialect is part of the wire
+  types in `shared/reader.ts`; omitted means `'cfi'`, which covers every row written before
+  the column existed.
+- **Each client paints only its own dialect.** The web reader filters locator annotations out
+  of the list it loads and never paints them; the phone does the mirror image in
+  `mobile/reader/readerLogic.ts` — CFI rows are listed, labelled *Created on the desktop
+  reader*, and skipped by the decoration builder.
+- **Convergence rides on the shared fields.** `fraction` and `section` mean the same thing in
+  both dialects, and capture time already orders the writes (ADR-0023): the web resumes a
+  locator progress with `goToFraction(saved.fraction)` after `init`, and the phone opens a CFI
+  progress at the position nearest its fraction. The newest capture wins, as before
+  (ADR-0040); the position *string* is never converted.
+- **Format limits are stated, not papered over.** A PDF on Android opens through pdfium but is
+  read-only — the Android PDF navigator exposes no selection — under the standing notice
+  *PDFs are read-only on Android. Highlights and notes live in the desktop app*; bookmarks
+  work in both formats. AZW3 is not read on Android at all: `ReaderRoute` answers *AZW3 can
+  only be read on the desktop app*.
+
+**Consequences.**
+
+- What is lost, recorded as gaps 5–7 in `ARCHITECTURE.md`: PDF highlights/notes cannot be made
+  on the phone; a highlight made in one engine is invisible — unpainted, and on the web even
+  unlisted — in the other, though its row, excerpt, colour and note are all on the server;
+  AZW3 stays desktop-only. Converting between a CFI and a Readium locator is a mapping nobody
+  has built, and until one exists no client pretends the other's passage is shown.
+- The server stays dialect-agnostic: it stores, orders and tombstones strings. All
+  interpretation is client-side, under each reader's own guard (the web still resolves a CFI
+  against its book before trusting it, ADR-0022).
+- A dialect value outside the check constraint cannot be written; a future third engine is a
+  new migration and a new value, not a reinterpretation of this one.
+
+---
+
+## ADR-0067 — The Android release is signed in CI and publishes APK and AAB
+
+**Status** Accepted · 2026-12-11
+
+**Context.** A release is a `v*.*.*` tag (ADR-0054), and since ADR-0056 that tag also packages
+macOS and Windows. Android adds a constraint none of those have: the signing key is the app's
+identity forever — an APK installed today can only be updated by a build signed with the same
+key — and the release build is a different animal from debug. Measured: the first signed
+release crashed the moment the reader opened, `NoSuchMethodException` in
+`ReaderViewModel(Publication, Locator)` instantiated by reflection, because R8 strips classes
+nothing references statically. Debug never reproduced it; CI's PR job builds only
+`assembleDebug`.
+
+**Decision.**
+
+- **The keystore lives outside the repo** (`~/.config/abookado`, alias `abookado`) with a
+  local backup. CI receives it as the secrets `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`;
+  `scripts/android/release.mjs` decodes it into the runner's temp dir (mode `0600`, never the
+  workspace, so it can never be committed or uploaded) and refuses to continue if the
+  generated project is missing — no unsigned fallback.
+- **Signing is injected, not committed.** `scripts/android/sign.mjs` rewrites the generated
+  `build.gradle` (prebuild output, regenerated every run) to point its `release` build type
+  at an env-fed `signingConfigs.release`, failing loudly if the expected blocks are absent
+  rather than shipping debug-signed or unsigned. `npm run android:release` is the whole flow:
+  prebuild → sign → `assembleRelease` + `bundleRelease` → `Library-<version>-android.apk` and
+  `.aab` in `dist-packages/`.
+- **Versioning is derived, never typed twice.** `versionName` is the root `package.json`
+  version; `mobile/app.config.js` derives `versionCode` as
+  `major*10000 + minor*100 + patch` (0.3.2 → 302). `release.yml`'s `android` job (JDK 17,
+  `android-actions/setup-android`, `npm ci` at root and in `mobile/`) repeats the
+  tag-vs-`package.json` guard on its own leg, and `publish` now needs `[package, android]`:
+  one `SHA256SUMS` covers the desktop installers and both Android artifacts (~117 MiB APK,
+  ~77 MiB AAB at 0.3.2, signed `CN=Abookado` — verified with `apksigner`).
+- **The R8 keeps stay.** `mobile/app.json` carries `-keep class com.reactnativereadium.**
+  { *; }` and `-keep class org.readium.** { *; }` as `extraProguardRules`. Removing them
+  reopens the reader crash above; they come out only when a signed release build has been
+  opened in the reader without them.
+
+**Consequences.**
+
+- Losing the keystore or its passwords strands every installed APK: no successor can be
+  signed, so the installed app cannot be updated in place. The backup is a manual-list item
+  in `BACKLOG.md`, not a build setting — the same shape as the unsigned desktop installers
+  (ADR-0056), except here the key already exists and is irreplaceable.
+- PR CI proves the app links (`assembleDebug`, `ci.yml`'s `mobile` job); only the tag proves
+  it signs and survives R8. That asymmetry is why the definition of done in `AGENTS.md`
+  requires a signed release build, actually opened, for signing/ProGuard/native-reader
+  changes.
+- Re-running a release replaces its assets (`--clobber`), Android's included; a re-signed
+  re-upload of the same version would still need the same key, which is the point.
+
+---

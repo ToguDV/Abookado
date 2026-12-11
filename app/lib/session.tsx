@@ -8,8 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { SessionUser } from '../../shared/auth.ts'
-import { ApiError, getSession, login, loginErrorMessage, logout } from './api.ts'
-import { forgetSession, recallSession, rememberSession } from './offlineStore.ts'
+import { getSession, login, loginErrorMessage, logout } from './api.ts'
 
 type SessionStatus = 'loading' | 'anonymous' | 'authenticated'
 
@@ -56,13 +55,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const session = await getSession()
         if (!active) return
         if (session) {
-          rememberSession(session.user)
           setUser(session.user)
           setStatus('authenticated')
           return
         }
-        forgetSession()
-
         /* in a dev loop the door is not the point: sign in with `DEV_LOGIN` if
          * the dev server injected one, and fall back to the form when it is
          * refused (a rotated credential, or a server without that owner) */
@@ -71,7 +67,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           try {
             const signedIn = await login(dev)
             if (!active) return
-            rememberSession(signedIn.user)
             setUser(signedIn.user)
             setStatus('authenticated')
             return
@@ -84,16 +79,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setStatus('anonymous')
       } catch (failure) {
         if (!active) return
-        /* With no network there is nothing to ask. The cookie is still there and
-         * the name was kept with it, so the shell opens the library; every call
-         * it makes fails honestly, and the first `401` signs out (ADR-0031). */
-        const offline = failure instanceof ApiError && failure.code === 'network_error'
-        const cached = offline ? recallSession() : null
-        if (cached) {
-          setUser(cached)
-          setStatus('authenticated')
-          return
-        }
+        /* the web client is the desktop renderer's online screen: with no
+         * server there is no session to show, so the sign-in form says so */
         setError(loginErrorMessage(failure))
         setStatus('anonymous')
       }
@@ -111,7 +98,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     try {
       const session = await login({ username, password })
-      rememberSession(session.user)
       setUser(session.user)
       setStatus('authenticated')
       return true
@@ -131,7 +117,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch {
       /* the cookie may survive a dead network; the row still expires server-side */
     } finally {
-      forgetSession()
       setUser(null)
       setStatus('anonymous')
       setError(null)

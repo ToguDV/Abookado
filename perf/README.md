@@ -43,8 +43,8 @@ perf/cpu-cost.sh cpu-128m 8 15 health shelf search detail cover login
 node perf/upload.mjs --count 3 --label tiny
 node perf/upload.mjs --count 1 --dir .tmp/perf/books --label huge
 
-# the real client: sign in, shelf, live search, EPUB, a PDF opened by byte ranges,
-# the service worker's install — the only check that catches a wrong MIME type
+# the real client: sign in, shelf, live search, EPUB and a PDF opened by
+# byte ranges — the only check that catches a wrong engine MIME type
 node perf/browser.mjs --label tiny
 
 # the built client, from the same process: the shell, one hashed bundle and the

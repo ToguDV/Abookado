@@ -634,6 +634,7 @@ test('a second book owns its progress and annotations and book 1 stays untouched
     bookId: second.id,
     kind: 'highlight',
     cfi: secondCfi,
+    dialect: 'cfi',
     excerpt: 'A second-book passage',
     note: null,
     color: 'sand',
@@ -907,6 +908,7 @@ test('the annotation list payload carries every field, newest first', async () =
       bookId: book.id,
       kind: 'bookmark',
       cfi: bookmarkCfi,
+      dialect: 'cfi',
       excerpt: null,
       note: null,
       color: 'moss',
@@ -918,6 +920,7 @@ test('the annotation list payload carries every field, newest first', async () =
       bookId: book.id,
       kind: 'note',
       cfi: noteCfi,
+      dialect: 'cfi',
       excerpt: 'Selected words',
       note: 'Remember this',
       color: 'sand',
@@ -929,6 +932,7 @@ test('the annotation list payload carries every field, newest first', async () =
       bookId: book.id,
       kind: 'highlight',
       cfi: highlightCfi,
+      dialect: 'cfi',
       excerpt: 'A marked passage',
       note: null,
       color: 'sage',
@@ -969,6 +973,7 @@ test('the annotation list payload carries every field, newest first', async () =
     bookId: book.id,
     kind: 'note',
     cfi: staleCfi,
+    dialect: 'cfi',
     excerpt: 'Earlier words',
     note: 'Older note',
     color: 'moss',
@@ -1015,6 +1020,7 @@ test('the annotation list payload carries every field, newest first', async () =
     bookId: book.id,
     kind: 'highlight',
     cfi: highlightCfi,
+    dialect: 'cfi',
     excerpt: 'A marked passage',
     note: 'A written thought',
     color: 'opal',
@@ -1022,6 +1028,77 @@ test('the annotation list payload carries every field, newest first', async () =
     updatedAt: patched.updatedAt,
   })
   assert.deepEqual(afterPatchAnnotations[5], tiedAnnotations[5])
+
+  await app.close()
+})
+
+test('an annotation carries its dialect: a locator round-trips and a replay keeps the stored one', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Locator Book')
+
+  const locator = JSON.stringify({
+    href: 'chapter-1.xhtml',
+    type: 'text',
+    locations: { cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:16)', progression: 0.42 },
+  })
+  const post = (body: object) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/books/${book.id}/annotations`,
+      headers: { cookie },
+      payload: body,
+    })
+
+  /* omitted dialect is a CFI, the default every pre-dialect row carries */
+  const legacy = await post({ kind: 'bookmark', cfi })
+  assert.equal(legacy.statusCode, 201)
+  assert.equal((legacy.json() as AnnotationResponse).annotation.dialect, 'cfi')
+
+  const id = randomUUID()
+  const created = await post({
+    id,
+    kind: 'highlight',
+    cfi: locator,
+    dialect: 'locator',
+    excerpt: 'Marked on the phone',
+    color: 'sage',
+  })
+  assert.equal(created.statusCode, 201)
+  const stored = (created.json() as AnnotationResponse).annotation
+  assert.equal(stored.cfi, locator)
+  assert.equal(stored.dialect, 'locator')
+
+  /* the list is where another client reads it back, dialect included */
+  const listed = await listAnnotationsOf(app, cookie, book.id)
+  const annotations = (listed.json() as AnnotationListResponse).annotations
+  assert.equal(annotations.find((item) => item.id === id)?.dialect, 'locator')
+  assert.equal(annotations.find((item) => item.id === id)?.cfi, locator)
+
+  /* a replay is the stored row (ADR-0037), dialect and all: a resend that
+   * omits the dialect — or wrongly claims CFI — must not rewrite it */
+  const replayOmitted = await post({ id, kind: 'highlight', cfi: locator, excerpt: 'Marked on the phone', color: 'sage' })
+  assert.equal(replayOmitted.statusCode, 200)
+  assert.deepEqual((replayOmitted.json() as AnnotationResponse).annotation, stored)
+
+  const replayWrongDialect = await post({ id, kind: 'highlight', cfi: locator, dialect: 'cfi', excerpt: 'Marked on the phone', color: 'sage' })
+  assert.equal(replayWrongDialect.statusCode, 200)
+  assert.equal((replayWrongDialect.json() as AnnotationResponse).annotation.dialect, 'locator')
+
+  /* a PATCH edits note and color only; the dialect a locator was stored in
+   * is not the patch's to change */
+  const patched = await app.inject({
+    method: 'PATCH',
+    url: `/api/books/${book.id}/annotations/${id}`,
+    headers: { cookie },
+    payload: { note: 'Written on the phone' },
+  })
+  assert.equal(patched.statusCode, 200)
+  assert.equal((patched.json() as AnnotationResponse).annotation.dialect, 'locator')
+  assert.equal((patched.json() as AnnotationResponse).annotation.cfi, locator)
+
+  /* anything outside the enum is a client error, not a third dialect */
+  const invalid = await post({ kind: 'highlight', cfi, dialect: 'epub' })
+  assert.equal(invalid.statusCode, 400)
 
   await app.close()
 })

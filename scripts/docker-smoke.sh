@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # What the deployment promises, checked against the running container: the shell,
 # the sheet, the asset MIME types the browser refuses to guess, a missing file
-# that must not answer with the shell, the session door, an import, a byte range,
-# and the service worker's address.
+# that must not answer with the shell, the session door, an import and a byte
+# range.
 #
 #   scripts/docker-smoke.sh                       # http://127.0.0.1:8787
 #   BASE_URL=http://box:8787 scripts/docker-smoke.sh
@@ -100,9 +100,6 @@ done
 # --- the MIME types a browser refuses to guess -----------------------------
 check "view.js content-type" application/javascript "$(mediatype "$base/vendor/foliate-js/view.js")"
 check "pdf.mjs content-type" application/javascript "$(mediatype "$base/vendor/foliate-js/vendor/pdfjs/pdf.mjs")"
-check "sw.js content-type" application/javascript "$(mediatype "$base/sw.js")"
-check "sw.js revalidates" no-cache "$(header cache-control "$base/sw.js")"
-check "manifest content-type" application/manifest+json "$(mediatype "$base/manifest.webmanifest")"
 asset=$(echo "$assets" | grep '/assets/' | head -1)
 check "hashed asset is immutable" "public, max-age=31536000, immutable" "$(header cache-control "$base$asset")"
 # a static file that answered a `Range` could answer a `206` whose body the server

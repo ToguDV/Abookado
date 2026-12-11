@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * The real client against the container: sign in, shelf, live search, open an
- * EPUB, open a PDF by range, and the service worker's install (which precaches
- * the vendored engine — a 404 or wrong MIME there fails silently in a browser
- * and loudly here).
+ * EPUB and open a PDF by range. The vendored engine loads from
+ * `/vendor` — a 404 or wrong MIME there fails silently in a browser and
+ * loudly here.
  *
  *   node perf/browser.mjs --base http://127.0.0.1:8787 --label 128m-quarter-cpu
  */
@@ -49,16 +49,6 @@ timings.signInAndShelfMs = Math.round(performance.now() - started)
 
 const shelfCards = await page.locator('button[aria-label^="Open "]').count()
 timings.shelfCards = shelfCards
-
-/* the service worker: registered, activated, and its install did not throw */
-timings.serviceWorker = await page.evaluate(async () => {
-  if (!('serviceWorker' in navigator)) return 'unsupported'
-  const registration = await Promise.race([
-    navigator.serviceWorker.ready,
-    new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
-  ])
-  return registration ? 'ready' : 'not-ready-in-15s'
-})
 
 /* live search: one keystroke at a time, the way a person types */
 started = performance.now()
@@ -114,8 +104,7 @@ console.log(
   `${label} · browser: sign-in+shelf ${timings.signInAndShelfMs} ms (${shelfCards} cards), ` +
     `search ${timings.searchMs} ms → "${timings.searchFirstHit}", ` +
     `epub ${timings.epubOpenMs} ms ("${timings.epubTextSample}"), ` +
-    `pdf ${timings.pdfOpenMs} ms (${timings.pdfCounter}, ${timings.pdfRangeRequests} × 206), ` +
-    `sw ${timings.serviceWorker}`,
+    `pdf ${timings.pdfOpenMs} ms (${timings.pdfCounter}, ${timings.pdfRangeRequests} × 206)`,
 )
 console.log(`  console errors: ${consoleErrors.length}${consoleErrors.length ? ' → ' + consoleErrors.slice(0, 3).join(' | ') : ''}`)
 console.log(`  failed requests: ${failedRequests.length}${failedRequests.length ? ' → ' + failedRequests.slice(0, 3).join(' | ') : ''}`)

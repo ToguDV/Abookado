@@ -5,19 +5,24 @@ pointers — do not duplicate what lives in `docs/`, and do not trust this file 
 
 ## What this repository is
 
-Two things share this repo, and confusing them is the most common mistake:
+Three things share this repo, and confusing them is the most common mistake:
 
 1. **A component sheet** (`src/`) — a virtual library UI (EPUB/PDF) built as ~48 isolated
    specimens across 8 sections. This is real, working, and the source of truth for the visual
    system. It is **not** the application: there is no router, no API, no persistence beyond
    `localStorage` for demo state.
 2. **The application** (`app/` + `server/` + `shared/`) — a single-user personal library
-   (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Authentication and the catalogue are real
-   today: Fastify, SQLite, scrypt, an `httpOnly` session cookie, streamed uploads with metadata
-   import, content-addressed files, the library screen, the reader (EPUB, PDF, AZW3 over the
-   vendored `foliate-js`) with progress and annotations, and explicit per-book offline reading
-   through the worker in `public/sw.js`. Two devices on one book converge by capture time
-   (ADR-0040); what an offline open can still not show is in `docs/ARCHITECTURE.md`.
+   (EPUB, PDF, AZW3) for a cheap VPS (2 GB RAM, 1 core). Fastify, SQLite, scrypt, an `httpOnly`
+   session cookie, streamed uploads with metadata import, content-addressed files, the library
+   screen, and the reader (EPUB, PDF, AZW3 over the vendored `foliate-js`) with progress and
+   annotations. This client is **online-only**: it is the renderer the desktop shell's window
+   loads from the server (ADR-0050, ADR-0064). There is no service worker, no manifest and no
+   web offline queue; do not bring them back.
+3. **The Android app** (`mobile/`) — a separate native client (Expo prebuild + Readium) against
+   the same server, with per-device bearer tokens and the only offline reading in the product:
+   a local SQLite store, saved book files and queued writes (ADR-0065). Two devices on one book
+   converge by capture time (ADR-0040); what an offline open and a cross-engine annotation can
+   still not show is in `docs/ARCHITECTURE.md`.
 
 Upload and in-app reading are **simulated on purpose** in the sheet (timer-driven progress,
 hard-coded pages). Do not wire `pdf.js`, `epub.js` or a real parser into `src/` — the reading
@@ -111,9 +116,16 @@ npm run start          # API only (NODE_ENV=production on the VPS)
 npm run test           # server suite, node:test + fastify.inject
 npm run test:smoke     # browser suite, Playwright against the real app and API
 npm run typecheck      # tsc for src/ + app/, server/ + shared/, e2e/, and the desktop shell
+npm run typecheck:mobile # tsc for mobile/ alone (not part of `typecheck`)
+npm run test:mobile   # the Android client's suite, plain Node — no device, no emulator
+npm run tokens:mobile # regenerate mobile/theme/tokens.ts from palette.json + index.css + tailwind.config.js
+npm run icons:mobile  # redraws mobile/assets/ launcher icons from the palette (committed output)
+npm ci --prefix mobile # install the Android client's own dependencies
+npm --prefix mobile run prebuild # generate mobile/android/ (gitignored, rebuilt; never commit it)
+npm run android:release # signed APK + AAB into dist-packages/ (env-fed keystore; release.yml runs it)
 npm run build          # check:tokens && typecheck && vite build
 npm run check:tokens   # token guard; also runs as part of build
-npm run icons          # redraws public/icons/*.png from the palette (committed output)
+npm run icons          # redraws the desktop icons (electron/assets/) from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)
 npm run desktop:bundle # esbuild: electron/ → dist-electron/main.cjs + preload.cjs
 npm run desktop:dev    # vite + api + the window in one command (hot reload); closing
@@ -127,8 +139,9 @@ npm run desktop:smoke  # the bundled app against a real API, headless under xvfb
 ```
 
 `npm run build` fails on purpose if hand-written type, motion, layer or colour values creep back
-into components. The guard scans `src/`, `app/`, `desktop/`, `index.html` and
-`components/index.html`.
+into components. The guard scans `src/`, `app/`, `desktop/`, `mobile/`, `index.html` and
+`components/index.html` (in `mobile/` it bans hex, `text-[`, `[NNpx]`, `shadow-[` and numeric
+`fontSize`).
 Never bypass the guard by relaxing the script — add a token instead.
 
 ## Hard invariants
@@ -154,6 +167,11 @@ Violating any of these is a review reject, not a style preference.
 - **Reuse the sheet before you compose.** `app/` is assembled from `src/components/`; it never
   re-implements a piece the sheet already ships. A missing prop, slot or variant is an edit to
   that component plus its specimen — not a second component beside it.
+- **Mobile tokens are generated, never typed.** `mobile/theme/tokens.ts` comes from
+  `scripts/make-mobile-tokens.mjs` (palette + `src/index.css` + `tailwind.config.js`); regenerate
+  with `npm run tokens:mobile`, never edit the output by hand. Mobile screens use `StyleSheet`
+  and `useTheme` — no NativeWind, no CSS-in-JS runtime — and the 12 px floor and the token guard
+  apply there too. The display face is the system serif; Fraunces does not travel in the APK.
 
 ## Where things live
 
@@ -171,19 +189,25 @@ Violating any of these is a review reject, not a style preference.
 | `app/lib/ids.ts` | `mintId()` — the v4 UUID an annotation is created with (ADR-0037) |
 | `src/index.css` | theme variables, container-query helpers, disclosure grid, native range track |
 | `tailwind.config.js` | the entire type scale, tracking, leading, durations, z-index, shadows |
-| `app/` | the application client: session gate, library shelves, import, edit, delete, reader |
+| `app/` | the application client: session gate, library shelves, import, edit, delete, reader. Online-only — it is the desktop window's renderer (ADR-0064); no worker, no offline queue |
 | `app/screens/ReaderScreen.tsx` | the real reader: engine lifecycle, TOC, settings, toolbar |
 | `app/lib/reader/` | the engine shim (`foliate.ts`), the PDF range loader (`range.ts`), settings → CSS; `app/lib/pdfCover.ts` paints a PDF's page one as its cover |
-| `public/vendor/foliate-js/` | pinned engine + patched pdf.js, served as static ES modules |
-| `public/sw.js` | the worker: shell cache, engine precache, pdf.js warmed on save, `/api/*` never cached (ADR-0031, ADR-0036) |
-| `public/manifest.webmanifest`, `public/icons/` | install surface; the PNGs are generated by `scripts/make-icons.mjs` |
-| `app/lib/offline.tsx` | `OfflineProvider` / `useOffline`: save a book, remove it, online state, the queued writes and which annotations are still pending |
-| `app/lib/offlineStore.ts` | IndexedDB bytes and the per-book annotation copy, `localStorage` snapshots, the queues, `openBookFile`, worker registration |
-| `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle), credential CLI; it also serves the built client (ADR-0049) |
+| `public/vendor/foliate-js/` | pinned engine + patched pdf.js, served as static ES modules. `public/` holds nothing else: no worker, no manifest, no icons (ADR-0064) |
+| `mobile/` | the Android client: Expo prebuild + Readium. `android/` is generated and gitignored |
+| `mobile/app.config.js` | version from the root `package.json`, derived `versionCode`, and the local core-library-desugaring mod `expo-build-properties` 58.0.12 cannot declare (ADR-0065) |
+| `mobile/app.json` | the static Expo base: SDK levels (compile 37 / target 36 / min 24), plugins, the R8 keeps for Readium (ADR-0067) |
+| `mobile/theme/tokens.ts` | generated by `scripts/make-mobile-tokens.mjs` from `src/lib/palette.json`, `src/index.css` and `tailwind.config.js`; never hand-edit |
+| `mobile/lib/offline/` | `store.ts` (SQLite `library.db` + book files), `queue.ts` (the pure flush rules), `sync.ts` (replay), `provider.tsx` (`OfflineProvider` / `useOffline`) |
+| `mobile/reader/` | `readerLogic.ts` (the pure Readium decisions), `ReaderRoute.tsx` (the AZW3 desktop-only answer), `ReaderScreen.tsx` |
+| `scripts/make-mobile-tokens.mjs` | the mobile token generator (`npm run tokens:mobile`) |
+| `scripts/make-mobile-icons.mjs` | the Android launcher icons from the palette (`npm run icons:mobile`, committed output) |
+| `scripts/android/` | `release.mjs` (prebuild → sign → signed APK + AAB into `dist-packages/`) and `sign.mjs` (the env-fed signing transform for the generated `build.gradle`) |
+| `server/` | Fastify API, SQLite schema, auth (scrypt, sessions, throttle, `device.ts` bearer tokens), credential CLI; it also serves the built client (ADR-0049) |
+| `server/auth/device.ts` | per-device bearer tokens: mint (hash only stored), find, list, revoke. Fixed TTL from `DEVICE_TOKEN_DAYS`; `upsertOwner` revokes every token (ADR-0065) |
 | `server/site.ts` | the built client: the one cache table, `/components` redirect, MIME for `.mjs`; a deployment fact, not a component |
 | `server/catalogue/` | book repository (SQL), content-addressed storage, HTTP routes, the cover ladder (`rendition.ts`, ADR-0053) |
 | `server/reader/` | progress and annotation repository + HTTP routes |
-| `shared/reader.ts` | progress/annotation wire types imported by both runtimes |
+| `shared/reader.ts` | progress/annotation wire types imported by both runtimes, including `dialect` (`'cfi'` default, `'locator'`) on progress and annotations (ADR-0066) |
 | `server/import/` | ZIP/XML/EPUB, PDF and AZW3 metadata readers + format detection; `cover.ts` caps a jacket at 1200 px on the way in (ADR-0052) and renders it at a ladder's width on the way out (ADR-0053) |
 | `server/test/fixtures.ts` | generated EPUB/PDF/AZW3 bytes the suite imports for real, plus reader-shaped files the engine can open |
 | `e2e/` | the browser smoke suite: `env.ts` (ports, credential, `.tmp/smoke`), `seed.ts`, `app.spec.ts`, `sheet.spec.ts`; `covers.spec.ts` + `cover-fixtures.ts` hold the jacket-quality matrix (ADR-0052, ADR-0053), `desktop-covers.ts` runs it inside the shell |
@@ -194,11 +218,13 @@ Violating any of these is a review reject, not a style preference.
 | `electron-builder.yml` | deb + AppImage, dmg, NSIS installer into `dist-packages/`, appId `dev.library.desktop`, the icon set (`icon.png`/`.icns`/`.ico`) redrawn by `scripts/make-icons.mjs` |
 | `shared/desktop.ts` | the shell's wire types and IPC channel names, compiled by the shell and by its screen (no DOM, no node) |
 | `shared/auth.ts` | wire types imported by both `app/` and `server/` |
-| `scripts/check-tokens.mjs` | the token guard |
+| `scripts/check-tokens.mjs` | the token guard; scans `mobile/` as well as the web targets |
 
 `app/` components are compositions of `src/components/` — they are not specimens. A new visual
 primitive belongs in `src/` with the five registration steps; a screen-specific arrangement
-belongs in `app/`.
+belongs in `app/`. Mobile screens are neither: `mobile/` is a separate client on generated
+tokens, its screens are not specimens and are never registered in `src/catalog/sections.ts`
+(`docs/CONVENTIONS.md` § 7).
 
 ## When a component is missing something
 
@@ -250,11 +276,10 @@ A component is not done until all five steps are in:
   text-layer patches and a PDF highlight silently never paints — nothing throws, the draw is
   simply skipped; drop the paginator patch and dragging a handle at the top of a page jumps
   back a page or a section.
-- **The engine is precached by `public/sw.js`** at install (a hard-coded list of its modules).
-  `vendor/pdfjs/` is a second, separate list — the renderer, its worker, the two style sheets and
-  `standard_fonts/` — warmed into the same cache when a PDF is **saved**, never at install: a
-  reader who never opens a PDF should not pay 3.7 MB, and the install must not wait on it
-  (ADR-0036). Re-vendoring means updating both lists. `cmaps/` stays on the cache-on-use path.
+- **There is no service worker.** The PWA was retired (ADR-0064): `public/sw.js`, the manifest
+  and `public/icons/` are gone, the web client registers nothing and keeps no offline queue.
+  Offline reading is Android's (`mobile/lib/offline/`). Do not reintroduce a worker or a web
+  offline store without a new ADR superseding ADR-0064.
 - **Load it as a module `<script>`, not `import()`.** Vite appends `?import` to dynamic imports
   and a file in `public/` answers that with a 500. `app/lib/reader/foliate.ts` appends the script
   and waits for `customElements.whenDefined('foliate-view')`.
@@ -272,6 +297,26 @@ A component is not done until all five steps are in:
 - **Positions:** EPUB stores the range CFI from `relocate`; PDF/fixed-layout stores the base page
   CFI. Annotations are the other way round: a highlight or a note stores the range it was selected
   from in either format, and only a bookmark stores the page (ADR-0034).
+- **Two position dialects share one shelf.** `progress` and `annot` carry `dialect` (`'cfi'`
+  default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
+  JSON in the `cfi` column. Each client paints only its own dialect — the web filters locator
+  annotations out and resumes a locator progress by `fraction`, the phone lists CFI annotations
+  labelled *Created on the desktop reader* unpainted — so cross-device convergence rides on
+  `fraction`/`section` and capture time, not on the position string (ADR-0066).
+- **Android reads through Readium, natively.** `react-native-readium` 5.3.0 (Readium Kotlin
+  3.3.0 + pdfium, Nitro modules) behind `mobile/reader/`; `mobile/android/` is `expo prebuild`
+  output — gitignored, regenerated, never hand-edited or committed. EPUB selection is native
+  (Moss/Sage/Sand/Opal/Note), highlights are decorations, settings persist in
+  `expo-sqlite/kv-store`, progress debounces 900 ms and flushes on background/unmount.
+- **Android PDFs are read-only; AZW3 is desktop-only.** The Android PDF navigator exposes no
+  selection, so the reader shows the standing *PDFs are read-only on Android* notice and offers
+  bookmarks only; `ReaderRoute` answers AZW3 with *AZW3 can only be read on the desktop app*.
+  Neither is a placeholder to quietly wire up — see gaps 5 and 7 in `docs/ARCHITECTURE.md`.
+- **The R8 keeps are load-bearing.** Without `-keep class com.reactnativereadium.** { *; }` and
+  `-keep class org.readium.** { *; }` (`mobile/app.json`), R8 strips classes Readium instantiates
+  by reflection and the signed release crashes entering the reader
+  (`NoSuchMethodException` in `ReaderViewModel(Publication, Locator)`). Debug never reproduces
+  it. Do not remove or narrow them without proving a signed release build (ADR-0067).
 - **Writes:** progress is debounced 900 ms and flushed on close, `pagehide` and
   `visibilitychange` with `keepalive` — one debounced write at a time, which a keepalive flush may
   overlap. The client stamps each capture in `updatedAt`; the server stores it in
@@ -279,16 +324,17 @@ A component is not done until all five steps are in:
   `applied: false`), while `updated_at` stays the server's clock. No capture time means plain
   last-write-wins (ADR-0023).
 - **An annotation's id is the client's.** It is a v4 UUID minted by the reader
-  (`app/lib/ids.ts`), stored verbatim as `annot.id`, and `POST` is an idempotent insert: a
-  replayed flush answers `200` with the stored row, or `409` once the id is a tombstone, and never
-  makes a second one. A create the API cannot take yet queues in `localStorage` and the drawer
-  marks the card **Not synced**; deleting a queued one drops the entry **and** sends (or queues) a
-  tombstone for its id, so the replay cannot bring it back (ADR-0037, ADR-0040).
+  (`app/lib/ids.ts` on the web, `mobile/lib/ids.ts` on Android), stored verbatim as `annot.id`,
+  and `POST` is an idempotent insert: a replayed flush answers `200` with the stored row, or
+  `409` once the id is a tombstone, and never makes a second one (ADR-0037, ADR-0040). The web
+  reader posts straight to the API (it is online-only); the phone queues creates it cannot send
+  yet in SQLite and replays them on reconnect, foreground and a 30 s timer.
 - **A delete is a tombstone, ordered by the same capture time.** `annot.deleted_at` keeps the row
   and stamps when the removal was captured, so a queued create replayed afterwards answers `409`
-  instead of resurrecting it; only a create captured later revives the id. Removals queue in
-  `library-pending-annotation-deletes` beside the creates, and the list subtracts them until the
-  flush lands (ADR-0040).
+  instead of resurrecting it; only a create captured later revives the id. On Android the removal
+  queues beside the creates (`queue_delete`) and the visible list subtracts it until the flush
+  lands — creates flush before deletes, so a create and a delete of one id both queued end absent
+  (ADR-0040).
 - **A PDF's cover is its first page, painted in the client.** `app/lib/pdfCover.ts` loads the
   vendored `pdf.js` (not `view.js`) as a module script, reads page one over the same `openPdfRange`
   source the reader uses, and uploads a 640 px JPEG through `PUT /api/books/:id/cover`. The server
@@ -326,9 +372,18 @@ Do not, unless explicitly asked:
 - add `dark:` variants outside the small-surface tints
 - attach reader listeners after `await view.open()` — you miss the first section's events
 - import `public/vendor/foliate-js/*` through Vite; it is a public asset loaded with a script tag
-- cache `/api/*` in the service worker, or put book bytes in a cache or in `localStorage`: the
-  former is a stale lie, the latter a quota limit (ADR-0031)
-- register the service worker in `npm run dev` (`VITE_ENABLE_SW` is the smoke suite's switch)
+- reintroduce a service worker, a manifest or any offline queue into the web client (`app/` +
+  `src/`): the PWA was retired on purpose and the web client is the desktop window's online-only
+  renderer (ADR-0064). Offline belongs to `mobile/`
+- commit `mobile/android/` or edit it by hand: it is `expo prebuild` output, regenerated by CI
+  and by `npm --prefix mobile run prebuild`; a change that must survive prebuild belongs in
+  `mobile/app.config.js` (the desugaring mod) or `mobile/app.json`, not in generated Gradle
+- put the Android keystore, its passwords or a decoded copy in the repo, in an artifact or in a
+  committed file: it lives outside the repo (`~/.config/abookado`) and reaches CI only as the
+  `ANDROID_*` secrets `scripts/android/release.mjs` reads (ADR-0067)
+- remove or narrow the R8 `extraProguardRules` keeps for `com.reactnativereadium.**` /
+  `org.readium.**` without building a signed release and opening the reader in it — debug
+  cannot prove the negative (ADR-0067)
 - re-vendor the engine without re-applying the `pdf.js` patch, deleting `*.map`, and updating
   `public/vendor/foliate-js/VENDORED.md`
 - give the desktop shell's **library window** a preload, `nodeIntegration`, `sandbox: false`
@@ -341,7 +396,10 @@ Do not, unless explicitly asked:
 
 `npm run build` green (which means `check:tokens` and all four typechecks are green), `npm test`
 green when `server/` changed, `npm run test:smoke` green when `app/`, `shared/` or the reader
-changed, `npm run desktop:check` green when `electron/` or `shared/desktop.ts` changed (and
+changed, `npm run typecheck:mobile` and `npm run test:mobile` green when `mobile/` (or a script
+that generates it) changed — and a signed release build (`npm run android:release`) actually
+opened, not just `assembleDebug`, when signing, ProGuard/R8 or native reader code changed: the
+release-only crash in ADR-0067 is invisible to every other check, `npm run desktop:check` green when `electron/` or `shared/desktop.ts` changed (and
 `npm run desktop:assets` still builds when `desktop/` or a component it uses changed; packaging is
 `release.yml`'s job on a `v*.*.*` tag, from the merged commit; PR CI builds the two bundles and
 smokes the window, never packaging), the component appears as a specimen

@@ -18,7 +18,6 @@ import {
 } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { renderPdfCover } from '../lib/pdfCover'
-import type { SnapshotBook } from '../lib/offlineStore'
 
 /** The API refuses a longer list; the control stops at it before the request. */
 const MAX_GENRES = 5
@@ -52,7 +51,7 @@ export function EditBookDialog({
   onCoverSaved,
   onUnauthorized,
 }: {
-  book: SnapshotBook | null
+  book: BookSummary | null
   onClose: () => void
   onSaved: (book: BookSummary) => void
   /** A cover is its own resource: it lands as soon as it is chosen, not on Save. */
@@ -64,9 +63,8 @@ export function EditBookDialog({
   const [subjects, setSubjects] = useState('')
   const [genres, setGenres] = useState<Genre[]>([])
   /**
-   * The patch only carries genres once the owner has touched the set. A copy of
-   * the catalogue saved before genres existed reads as "none", and sending that
-   * back would delete every genre the server holds (the list is a replacement).
+   * The patch only carries genres once the owner has touched the set, so
+   * saving the other fields never rewrites the set as a side effect.
    */
   const [genresTouched, setGenresTouched] = useState(false)
   const [cover, setCover] = useState<CoverState>({ hasCover: false, version: 0, custom: false })
@@ -92,12 +90,14 @@ export function EditBookDialog({
     setTitle(book.title)
     setAuthors(book.authors.join(', '))
     setSubjects(book.subjects.join(', '))
+    /* a response without the field reads as none here, and the patch only
+       sends the set once it is touched, so nothing is deleted by accident */
     setGenres(book.genres ?? [])
     setGenresTouched(false)
     setCover({
       hasCover: book.hasCover,
-      version: book.coverVersion ?? 0,
-      custom: book.coverCustom ?? false,
+      version: book.coverVersion,
+      custom: book.coverCustom,
     })
     setPreview(null)
     setCoverPending(false)

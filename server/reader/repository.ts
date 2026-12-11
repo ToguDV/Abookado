@@ -3,6 +3,7 @@ import type {
   AnnotationColor,
   AnnotationKind,
   CreateAnnotationRequest,
+  PositionDialect,
   ReaderAnnotation,
   ReadingProgress,
   SaveProgressRequest,
@@ -13,6 +14,7 @@ import type { Db } from '../db.ts'
 type ProgressRow = {
   book_id: number
   cfi: string
+  dialect: PositionDialect
   fraction: number
   section: number
   updated_at: number
@@ -23,6 +25,7 @@ type AnnotationRow = {
   book_id: number
   kind: AnnotationKind
   cfi: string
+  dialect: PositionDialect
   excerpt: string | null
   note: string | null
   color: AnnotationColor
@@ -33,12 +36,13 @@ type AnnotationRow = {
 
 /** Every column a live row is built from; `deleted_at` is read beside them. */
 const ANNOTATION_COLUMNS =
-  'id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at, deleted_at'
+  'id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, deleted_at'
 
 function toProgress(row: ProgressRow): ReadingProgress {
   return {
     bookId: row.book_id,
     cfi: row.cfi,
+    dialect: row.dialect,
     fraction: row.fraction,
     section: row.section,
     updatedAt: row.updated_at,
@@ -51,6 +55,7 @@ function toAnnotation(row: AnnotationRow): ReaderAnnotation {
     bookId: row.book_id,
     kind: row.kind,
     cfi: row.cfi,
+    dialect: row.dialect,
     excerpt: row.excerpt,
     note: row.note,
     color: row.color,
@@ -65,7 +70,9 @@ export function bookExists(db: Db, bookId: number): boolean {
 
 export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   const row = db
-    .prepare('select book_id, cfi, fraction, section, updated_at from progress where book_id = ?')
+    .prepare(
+      'select book_id, cfi, dialect, fraction, section, updated_at from progress where book_id = ?',
+    )
     .get(bookId) as ProgressRow | undefined
 
   return row ? toProgress(row) : null
@@ -106,10 +113,11 @@ export function saveProgress(
 
   const result = db
     .prepare(
-      `insert into progress (book_id, cfi, fraction, section, updated_at, captured_at)
-       values (?, ?, ?, ?, ?, ?)
+      `insert into progress (book_id, cfi, dialect, fraction, section, updated_at, captured_at)
+       values (?, ?, ?, ?, ?, ?, ?)
        on conflict(book_id) do update set
          cfi = excluded.cfi,
+         dialect = excluded.dialect,
          fraction = excluded.fraction,
          section = excluded.section,
          updated_at = excluded.updated_at,
@@ -118,7 +126,9 @@ export function saveProgress(
           or progress.captured_at is null
           or excluded.captured_at > progress.captured_at`,
     )
-    .run(bookId, input.cfi, input.fraction, input.section, now, capturedAt)
+    /* an omitted dialect is a CFI: that is what every client before the
+     * column existed wrote, and what the column's default says too */
+    .run(bookId, input.cfi, input.dialect ?? 'cfi', input.fraction, input.section, now, capturedAt)
 
   /* the stored row, which is the input only when the write was applied */
   const progress = getProgress(db, bookId)
@@ -260,11 +270,12 @@ export function createAnnotation(
   const result = db
     .prepare(
       `insert into annot
-         (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at, deleted_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+         (id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, deleted_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
        on conflict(id) do update set
          kind = excluded.kind,
          cfi = excluded.cfi,
+         dialect = excluded.dialect,
          excerpt = excluded.excerpt,
          note = excluded.note,
          color = excluded.color,
@@ -284,6 +295,9 @@ export function createAnnotation(
       bookId,
       input.kind,
       input.cfi,
+      /* omitted means CFI, as everywhere else; a replay of a live row does
+       * not reach the update below, so the stored dialect stands */
+      input.dialect ?? 'cfi',
       input.excerpt ?? null,
       input.note ?? null,
       input.color ?? 'moss',

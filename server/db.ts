@@ -347,6 +347,34 @@ export const MIGRATIONS = [
   `
   alter table login_failure add column probe_at integer;
   `,
+  /* 14 — a device token for the native client, which has no cookie jar to keep
+   * a session in. As with `session`, only the SHA-256 of the token is stored;
+   * `revoked_at` is the removal record (NULL while the token is live), and
+   * `last_used_at` is throttled by the lookup, not written per request. */
+  `
+  create table device_token (
+    id           text    primary key,
+    user_id      integer not null references user(id) on delete cascade,
+    token_hash   text    not null unique,
+    label        text    not null,
+    created_at   integer not null,
+    last_used_at integer,
+    expires_at   integer not null,
+    revoked_at   integer
+  );
+
+  create index device_token_user on device_token(user_id);
+  `,
+  /* 15 — two engines, two position dialects. The web reader stores a foliate
+   * CFI; the Android reader stores a Readium locator. The string stays in
+   * `cfi` either way (an opaque value to the server), and `dialect` says how
+   * to read it. The default covers every existing row: all of them are CFIs. */
+  `
+  alter table progress add column dialect text not null default 'cfi'
+    check (dialect in ('cfi', 'locator'));
+  alter table annot add column dialect text not null default 'cfi'
+    check (dialect in ('cfi', 'locator'));
+  `,
 ]
 
 export function openDatabase(path: string): Db {

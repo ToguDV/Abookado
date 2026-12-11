@@ -1,11 +1,9 @@
 /**
- * The id of a new annotation, minted where the annotation is created because a
- * highlight may be made with no network (ADR-0037).
+ * The id of a new annotation, minted where the annotation is created so it
+ * exists before the request does (ADR-0037).
  *
  * `crypto.randomUUID` needs a secure context; `crypto.getRandomValues` does
- * not, so the fallback keeps the reader working on a plain-HTTP LAN address,
- * which is exactly where the service worker and the offline story are also
- * absent.
+ * not, so the fallback keeps the reader working on a plain-HTTP LAN address.
  */
 export function mintId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()

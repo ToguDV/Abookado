@@ -21,6 +21,37 @@ export type LoginRequest = {
 
 export type LoginResponse = SessionInfo
 
+/**
+ * A device token as the client may see it: everything except the token itself,
+ * which only ever crosses the wire once, in the response that mints it. The
+ * server stores only its hash, so no list or detail answer can leak it.
+ */
+export type DeviceInfo = {
+  id: string
+  label: string
+  /** Unix epoch milliseconds. */
+  createdAt: number
+  /** Unix epoch milliseconds. */
+  expiresAt: number
+}
+
+export type CreateDeviceRequest = {
+  username: string
+  password: string
+  /** 1–64 characters; absent means the server stores "device". */
+  label?: string
+}
+
+export type DeviceTokenResponse = {
+  /** The bearer token, shown once. Send it as `Authorization: Bearer <token>`. */
+  token: string
+  device: DeviceInfo
+}
+
+export type DeviceListResponse = {
+  devices: DeviceInfo[]
+}
+
 export type AuthErrorCode =
   | 'invalid_credentials'
   | 'too_many_attempts'

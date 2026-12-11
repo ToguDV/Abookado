@@ -146,22 +146,18 @@ test('the ico parses, and carries the 256 the Windows builder insists on', () =>
   assert.deepEqual(sizes, [16, 24, 32, 48, 64, 128, 256])
 })
 
-test('the desktop png is the web icon escapes: one drawing, two names', () => {
-  /* `icon.png` and `public/icons/icon-512.png` are both `pngAt(512)` in
-     `scripts/make-icons.mjs`; if they drift, the dock and the home screen are
-     showing different marks */
-  assert.deepEqual(
-    readBytes('electron/assets/icon.png'),
-    readBytes('public/icons/icon-512.png'),
-  )
+test('the desktop png is a 512 dock icon', () => {
+  /* the web-install surface (public/icons) is gone with the PWA; the desktop
+     keeps the only copy, so this pins its size and not a second name */
   assert.deepEqual(pngSize(readBytes('electron/assets/icon.png'), 'icon.png'), [512, 512])
 })
 
-test('one generator writes every desktop icon', () => {
+test('one generator writes every desktop icon, and no install surface', () => {
   const icons = read('scripts/make-icons.mjs')
   assert.match(icons, /icon\.icns/)
   assert.match(icons, /icon\.ico/)
   assert.match(icons, /electron\/assets/)
+  assert.doesNotMatch(icons, /public\/icons/)
 })
 
 test('each OS has its own build script, named after its target', () => {
@@ -180,7 +176,7 @@ test('each OS has its own build script, named after its target', () => {
   }
 })
 
-test('the release is a three-OS matrix that publishes only when all legs land', () => {
+test('the release is a three-OS matrix plus Android, and publishes when all four land', () => {
   const release = read('.github/workflows/release.yml')
 
   for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
@@ -191,12 +187,17 @@ test('the release is a three-OS matrix that publishes only when all legs land', 
     assert.ok(release.includes(`npm run ${script}`), script)
   }
 
-  assert.match(release, /needs: package/)
+  assert.match(release, /npm run android:release/)
+  assert.match(release, /android-actions\/setup-android/)
+  assert.match(release, /needs: \[package, android\]/)
   assert.match(release, /uses: actions\/upload-artifact@v4/)
   assert.match(release, /uses: actions\/download-artifact@v4/)
   assert.match(release, /merge-multiple: true/)
-  /* one sums file over every installer extension, deb to exe */
-  assert.match(release, /sha256sum \*\.deb \*\.AppImage \*\.dmg \*\.exe > SHA256SUMS/)
+  /* one sums file over every installer extension, deb to aab */
+  assert.match(
+    release,
+    /sha256sum \*\.deb \*\.AppImage \*\.dmg \*\.exe \*\.apk \*\.aab > SHA256SUMS/,
+  )
 
   /* the guard, the single-writer token and the no-dispatch rule ADR-0054 set */
   assert.match(release, /The tag is the package version/)

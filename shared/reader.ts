@@ -3,10 +3,26 @@
  * import this file; it must stay free of Node and DOM APIs.
  */
 
+/**
+ * Which engine dialect a position string is written in. The web reader
+ * (foliate-js) writes CFIs; the Android reader (Readium) writes locators.
+ * Both are opaque strings to the server, but a client must know which one it
+ * is holding before it tries to interpret it. `'cfi'` is the default: a
+ * request that omits the dialect, and every row written before the column
+ * existed, is a CFI.
+ */
+export type PositionDialect = 'cfi' | 'locator'
+
 export type ReadingProgress = {
   bookId: number
-  /** A CFI that only means something inside this book. */
+  /**
+   * The position, interpreted according to `dialect`: a CFI by default, or a
+   * Readium locator when `dialect` is `'locator'`. Only meaningful inside
+   * this book.
+   */
   cfi: string
+  /** The dialect `cfi` is written in; absent means `'cfi'`. */
+  dialect?: PositionDialect
   /** 0–1 across the whole document. */
   fraction: number
   /** Spine section (EPUB) or page index (PDF). */
@@ -21,7 +37,10 @@ export type ProgressResponse = {
 }
 
 export type SaveProgressRequest = {
+  /** The position string, interpreted according to `dialect`. */
   cfi: string
+  /** The dialect of `cfi`; absent means `'cfi'`, the web reader's CFI. */
+  dialect?: PositionDialect
   fraction: number
   section: number
   /**
@@ -44,8 +63,14 @@ export type ReaderAnnotation = {
   id: string
   bookId: number
   kind: AnnotationKind
-  /** A CFI that only means something inside this book. */
+  /**
+   * The position, interpreted according to `dialect`: a CFI by default, or a
+   * Readium locator when `dialect` is `'locator'`. Only meaningful inside
+   * this book.
+   */
   cfi: string
+  /** The dialect `cfi` is written in; absent means `'cfi'`. */
+  dialect?: PositionDialect
   /** The selected passage, verbatim and capped. */
   excerpt: string | null
   note: string | null
@@ -76,7 +101,10 @@ export type CreateAnnotationRequest = {
    */
   id?: string
   kind: AnnotationKind
+  /** The position string, interpreted according to `dialect`. */
   cfi: string
+  /** The dialect of `cfi`; absent means `'cfi'`, the web reader's CFI. */
+  dialect?: PositionDialect
   excerpt?: string
   note?: string
   color?: AnnotationColor

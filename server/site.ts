@@ -8,9 +8,8 @@ import type { Config } from './config.ts'
  * The API is private and never stored. Vite fingerprints everything under
  * `assets/`, so those bytes can never change under one name and a year is
  * honest. The vendored engine is pinned by commit — a day keeps a re-vendored
- * image from serving stale modules. Everything else revalidates: the worker is
- * how a new deploy reaches a device, and a shell names the hashed assets it
- * needs.
+ * image from serving stale modules. Everything else revalidates, so a new
+ * deploy reaches a client on its next load.
  */
 export function cacheControlFor(url: string): string {
   const path = url.split('?')[0]

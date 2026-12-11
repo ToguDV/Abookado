@@ -1,6 +1,6 @@
-import { BookOpen, Download, Pencil, Trash2 } from 'lucide-react'
+import { BookOpen, Pencil, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { genreLabel } from '../../shared/books.ts'
+import { genreLabel, type BookSummary } from '../../shared/books.ts'
 import { Alert } from '../../src/components/Alert'
 import { Badge } from '../../src/components/Badge'
 import { BookCover } from '../../src/components/BookCover'
@@ -10,13 +10,6 @@ import { FileBadge } from '../../src/components/FileBadge'
 import { coverSrcSet, coverUrl } from '../lib/api'
 import { shelfBook } from '../lib/covers'
 import { formatBytes, formatDate } from '../lib/format'
-import { useOffline } from '../lib/offline'
-import type { SnapshotBook } from '../lib/offlineStore'
-
-/** `save` reports a fraction; a whole number is all the button can show. */
-function savingLabel(fraction: number): string {
-  return `Saving… ${Math.min(99, Math.round(fraction * 100))}%`
-}
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -34,13 +27,12 @@ export function BookDrawer({
   onEdit,
   onDelete,
 }: {
-  book: SnapshotBook | null
+  book: BookSummary | null
   onClose: () => void
-  onRead: (book: SnapshotBook) => void
-  onEdit: (book: SnapshotBook) => void
-  onDelete: (book: SnapshotBook) => void
+  onRead: (book: BookSummary) => void
+  onEdit: (book: BookSummary) => void
+  onDelete: (book: BookSummary) => void
 }) {
-  const { online, saved, saving, available, save, remove } = useOffline()
 
   return (
     <Drawer
@@ -86,9 +78,9 @@ export function BookDrawer({
             <div className="w-32 shrink-0">
               <BookCover
                 book={shelfBook(book)}
-                coverSrc={book.hasCover ? coverUrl(book.id, book.coverVersion ?? 0) : undefined}
+                coverSrc={book.hasCover ? coverUrl(book.id, book.coverVersion) : undefined}
                 coverSrcSet={
-                  book.hasCover ? coverSrcSet(book.id, book.coverVersion ?? 0) : undefined
+                  book.hasCover ? coverSrcSet(book.id, book.coverVersion) : undefined
                 }
                 coverSizes="128px"
               />
@@ -110,9 +102,7 @@ export function BookDrawer({
           )}
 
           {/* Genres arrive in `GENRES` order from the catalogue (the repository
-              sorts them), so they are mapped as they come: no second sort here.
-              A copy saved before genres existed has none to read, which is not
-              the same as a book the owner left empty. */}
+              sorts them), so they are mapped as they come: no second sort here. */}
           <div>
             <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
               Genre
@@ -153,50 +143,6 @@ export function BookDrawer({
             )}
           </div>
 
-          {/* Explicit per book, never automatic: the library is far larger than
-              any device's quota (ADR-0012, ADR-0031). The drawer is at most
-              `max-w-drawer`, so this block stacks: a pill and a sentence side
-              by side squeeze each other at that width. */}
-          <div className="rounded-xl bg-shell p-3.5 ring-1 ring-inset ring-line">
-            <p className="font-mono text-eyebrow uppercase tracking-eyebrow text-ink-muted">
-              Offline reading
-            </p>
-            {saved.has(book.id) ? (
-              <div className="mt-2 space-y-2.5">
-                <Badge tone="accent" dot>
-                  On device
-                </Badge>
-                <p className="text-meta text-ink-soft">
-                  The file is on this device ({formatBytes(book.size)}). It opens with the network
-                  off.
-                </p>
-                <Button
-                  variant="quiet"
-                  className="-ml-1"
-                  icon={<Trash2 size={14} strokeWidth={1.8} aria-hidden />}
-                  onClick={() => void remove(book.id)}
-                >
-                  Remove
-                </Button>
-              </div>
-            ) : (
-              <div className="mt-2 space-y-2.5">
-                <p className="text-meta text-ink-soft">
-                  {available
-                    ? 'Download it to this device to read it without a connection.'
-                    : 'This browser cannot keep books on the device.'}
-                </p>
-                <Button
-                  variant="secondary"
-                  disabled={!available || !online || saving !== null}
-                  icon={<Download size={14} strokeWidth={1.8} aria-hidden />}
-                  onClick={() => void save(book)}
-                >
-                  {saving?.id === book.id ? savingLabel(saving.fraction) : 'Save'}
-                </Button>
-              </div>
-            )}
-          </div>
         </div>
       )}
     </Drawer>

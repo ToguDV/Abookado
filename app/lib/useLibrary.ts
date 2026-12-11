@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  FINISHED_FRACTION,
-  GENRES,
   genreLabel,
   type BookFormat,
   type BookSummary,
@@ -9,13 +7,6 @@ import {
 } from '../../shared/books.ts'
 import { foldForSearch } from '../../shared/search.ts'
 import { ApiError, libraryErrorMessage, listBooks } from './api.ts'
-import {
-  forgetCatalogueBook,
-  mergeCatalogue,
-  recallCatalogue,
-  updateCatalogueBook,
-  type SnapshotBook,
-} from './offlineStore.ts'
 
 /** One page of the shelf: enough to fill a window without asking for the library. */
 const PAGE_SIZE = 60
@@ -38,22 +29,14 @@ export type LibraryQuery = {
   needsReview?: boolean
 }
 
-/** The rail's rule, applied to a snapshot: the server applies the same one. */
-function railOf(books: SnapshotBook[]): SnapshotBook[] {
-  return books
-    .filter((book) => book.progress !== null && book.progress < FINISHED_FRACTION)
-    .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
-    .slice(0, RAIL_SIZE)
-}
-
 /**
  * The fields and the folding the server's `q` searches, over one book. It is the
- * client's copy of that rule, kept for the two places a request cannot answer:
- * the snapshot a cold offline boot shows, and the books saved on this device.
+ * client's copy of that rule, kept for `add`, which must decide locally whether
+ * a freshly imported book belongs on the shelf the server is showing.
  * The hyphen spelling is part of it: the server reads `Body-Mind-Spirit` for
  * "body mind", so the copy must not be stricter than the query (ADR-0039).
  */
-function searchableText(book: SnapshotBook): string {
+function searchableText(book: BookSummary): string {
   const spellings = (value: string) => [value, value.replaceAll('-', ' ')]
 
   return foldForSearch(
@@ -67,7 +50,7 @@ function searchableText(book: SnapshotBook): string {
 }
 
 /** Exactly the set `GET /api/books` would answer for this query, over one book. */
-export function matchesQuery(book: SnapshotBook, query: LibraryQuery): boolean {
+export function matchesQuery(book: BookSummary, query: LibraryQuery): boolean {
   if (query.format && book.format !== query.format) return false
   if (query.genre && !(book.genres ?? []).includes(query.genre)) return false
   if (query.needsReview === true && !book.needsReview) return false
@@ -78,7 +61,7 @@ export function matchesQuery(book: SnapshotBook, query: LibraryQuery): boolean {
 }
 
 /** One book written where it sits, in a list the caller already holds. */
-function patchBook(list: SnapshotBook[], book: SnapshotBook): SnapshotBook[] {
+function patchBook(list: BookSummary[], book: BookSummary): BookSummary[] {
   return list.map((item) => (item.id === book.id ? book : item))
 }
 
@@ -88,10 +71,10 @@ function patchBook(list: SnapshotBook[], book: SnapshotBook): SnapshotBook[] {
  * change trims what it knows it emptied instead of leaving a chip that opens an
  * empty shelf; the next load answers with the library's own set again.
  */
-function trimFacets(facets: Genre[], emptied: SnapshotBook, remaining: SnapshotBook[]): Genre[] {
+function trimFacets(facets: Genre[], emptied: BookSummary, remaining: BookSummary[]): Genre[] {
   const dropped = new Set(
-    (emptied.genres ?? []).filter(
-      (name) => !remaining.some((book) => book.genres?.includes(name)),
+    (emptied.genres ?? []).filter((name) =>
+      !remaining.some((book) => (book.genres ?? []).includes(name)),
     ),
   )
 
@@ -104,9 +87,8 @@ function trimFacets(facets: Genre[], emptied: SnapshotBook, remaining: SnapshotB
  *
  * The server decides which books a page holds, so search and the chips are part
  * of the request instead of a filter over whatever happened to be loaded. The
- * snapshot is every page this device has seen, merged by book id: a cold start
- * with no network still shows a shelf, and `stale` carries the timestamp of
- * that copy (ADR-0031, ADR-0039).
+ * client keeps no catalogue copy of its own: the desktop renderer is online,
+ * and a page the server did not answer is an error, not a shelf (ADR-0039).
  */
 export function useLibrary({
   query,
@@ -115,10 +97,8 @@ export function useLibrary({
   query: LibraryQuery
   onUnauthorized: () => void
 }) {
-  /* the list may come from a snapshot written before genres existed, so a book's
-     `genres` is optional for as long as it lives on this screen */
-  const [books, setBooks] = useState<SnapshotBook[] | null>(null)
-  const [rail, setRail] = useState<SnapshotBook[]>([])
+  const [books, setBooks] = useState<BookSummary[] | null>(null)
+  const [rail, setRail] = useState<BookSummary[]>([])
   const [total, setTotal] = useState(0)
   const [totalBytes, setTotalBytes] = useState(0)
   const [facets, setFacets] = useState<Genre[]>([])
@@ -128,8 +108,6 @@ export function useLibrary({
   const [moreError, setMoreError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
-  /** Capture time of the snapshot on screen; `null` while the list is live. */
-  const [stale, setStale] = useState<number | null>(null)
 
   const unauthorized = useRef(onUnauthorized)
   useEffect(() => {
@@ -167,10 +145,6 @@ export function useLibrary({
       setTotalBytes(page.totalBytes)
       setFacets(page.genres)
       setCursor(page.nextCursor)
-      /* the page is one query; the copy on this device is every page it has
-         seen, so a search adds to it and a chip cannot cost the shelf */
-      mergeCatalogue([...page.books, ...reading.books])
-      setStale(null)
     } catch (failure) {
       if (id !== requestId.current) return
 
@@ -179,21 +153,7 @@ export function useLibrary({
         return
       }
 
-      /* the network is gone, not the library: show what the device kept */
-      const snapshot =
-        failure instanceof ApiError && failure.code === 'network_error' ? recallCatalogue() : null
-
-      if (snapshot) {
-        setBooks(snapshot.books)
-        setRail(railOf(snapshot.books))
-        setTotal(snapshot.books.length)
-        setTotalBytes(snapshot.books.reduce((sum, book) => sum + book.size, 0))
-        setFacets(GENRES.filter((name) => snapshot.books.some((book) => book.genres?.includes(name))))
-        setCursor(null)
-        setStale(snapshot.savedAt)
-      } else {
-        setError(libraryErrorMessage(failure))
-      }
+      setError(libraryErrorMessage(failure))
     } finally {
       if (id === requestId.current) setLoading(false)
     }
@@ -233,7 +193,6 @@ export function useLibrary({
         const seen = new Set((current ?? []).map((book) => book.id))
         return [...(current ?? []), ...page.books.filter((book) => !seen.has(book.id))]
       })
-      mergeCatalogue(page.books)
       setCursor(page.nextCursor)
       setTotal(page.total)
       setTotalBytes(page.totalBytes)
@@ -256,10 +215,9 @@ export function useLibrary({
   }, [load])
 
   /*
-   * An edit is written where the book sits in the snapshot: the shelf holds one
-   * page, and replacing the stored catalogue with it would keep the edit and
-   * lose the library. The rail is patched the same way, because a card on it is
-   * the same book and must not wait for a full load to show a new title.
+   * An edit is patched where the book sits: the shelf holds one page, and the
+   * rail is patched the same way, because a card on it is the same book and
+   * must not wait for a full load to show a new title.
    */
   const add = useCallback(
     (book: BookSummary, { duplicate = false }: { duplicate?: boolean } = {}) => {
@@ -275,7 +233,6 @@ export function useLibrary({
       }
 
       setRail((current) => patchBook(current, book))
-      updateCatalogueBook(book)
     },
     [],
   )
@@ -288,7 +245,6 @@ export function useLibrary({
       setBooks((current) => patchBook(current ?? [], book))
       setRail((current) => patchBook(current, book))
       if (previous) setFacets((current) => trimFacets(current, previous, next))
-      updateCatalogueBook(book)
     },
     [books],
   )
@@ -301,7 +257,6 @@ export function useLibrary({
       setBooks((current) => (current ?? []).filter((item) => item.id !== id))
       setRail((current) => current.filter((item) => item.id !== id))
       if (gone) setFacets((current) => trimFacets(current, gone, remaining))
-      forgetCatalogueBook(id)
       setTotal((current) => Math.max(0, current - 1))
       setTotalBytes((current) => Math.max(0, current - (gone?.size ?? 0)))
     },
@@ -321,7 +276,6 @@ export function useLibrary({
     loadingMore,
     error,
     moreError,
-    stale,
     reload,
     loadMore,
     add,

@@ -94,23 +94,37 @@ async function selectPageText(page: Page) {
 async function visibleBookFrame(page: Page): Promise<Frame> {
   const viewport = page.viewportSize() ?? { width: 1280, height: 800 }
   let visible: Frame | null = null
-  let onScreen = 0
 
-  for (const frame of page.frames().filter((candidate) => candidate.url().startsWith('blob:'))) {
-    const box = await (await frame.frameElement()).boundingBox()
-    if (!box) continue
-    const width = Math.min(box.x + box.width, viewport.width) - Math.max(box.x, 0)
-    const height = Math.min(box.y + box.height, viewport.height) - Math.max(box.y, 0)
-    const area = width > 0 && height > 0 ? width * height : 0
-    if (area > onScreen) {
-      onScreen = area
-      visible = frame
-    }
-  }
-  if (!visible) throw new Error('no book frame is on screen')
+  /* A turn made mid-book can land on a section whose frame is still being
+     built: the iframe is gone for a moment, and throwing here turns a slow
+     layout into a failure. Wait for a frame that is both on screen and has
+     text, then hand it back. */
+  await expect
+    .poll(
+      async () => {
+        let best: Frame | null = null
+        let onScreen = 0
+        for (const frame of page
+          .frames()
+          .filter((candidate) => candidate.url().startsWith('blob:'))) {
+          const box = await (await frame.frameElement()).boundingBox()
+          if (!box) continue
+          const width = Math.min(box.x + box.width, viewport.width) - Math.max(box.x, 0)
+          const height = Math.min(box.y + box.height, viewport.height) - Math.max(box.y, 0)
+          const area = width > 0 && height > 0 ? width * height : 0
+          if (area > onScreen) {
+            onScreen = area
+            best = frame
+          }
+        }
+        visible = best
+        return best !== null && (await best.locator('p').count()) > 0
+      },
+      { timeout: 20_000, intervals: [200] },
+    )
+    .toBe(true)
 
-  await expect.poll(() => visible!.locator('p').count()).toBeGreaterThan(0)
-  return visible
+  return visible!
 }
 
 /**
@@ -1585,465 +1599,65 @@ async function storedAnnotations(page: Page, title: string) {
 }
 
 /**
- * The whole offline story, with the network actually gone: the drawer saves a
- * book, the worker boots the shell, IndexedDB opens the book, the page turn is
- * queued, and coming back online moves that position into SQLite.
+ * Online, the round trip the reader promises: a page turn and a highlight
+ * made in the reader are the server's rows after a reload, under the id the
+ * client minted.
  */
-test('a saved book opens with the network off, and its position syncs back', async ({
-  page,
-  context,
-}) => {
+test('a page turn and a highlight are stored on the server', async ({ page }) => {
   await signIn(page)
+  await openReader(page, EPUB_TITLE)
 
-  /* explicit per book (ADR-0012): saving is a decision, not a side effect */
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('On device')).toBeVisible()
+  const before = await storedAnnotations(page, EPUB_TITLE)
+  const initial = await counter(page).innerText()
 
-  /* the drawer is read on a phone, and offline is its reason to exist: the
-   * badge must stay one line inside its block, not paint over the metadata
-   * above it (that is what a wrapped, fixed-height pill does) */
-  await page.setViewportSize({ width: 390, height: 780 })
-  const badge = page.getByText('On device')
-  /* the pill's height is fixed, so a wrapped label does not grow it — it
-     overflows and paints over the row above. Content height is the measure. */
-  const overflow = await badge.evaluate(
-    (element) => element.scrollHeight - element.clientHeight,
-  )
-  expect(overflow).toBeLessThanOrEqual(1)
-  const badgeBox = await badge.boundingBox()
-  const added = await page.getByText('Added', { exact: true }).boundingBox()
-  expect(badgeBox!.y).toBeGreaterThan(added!.y + added!.height)
-  await page.setViewportSize({ width: 1280, height: 800 })
-
-  await page.getByRole('button', { name: 'Close panel' }).click()
-  await expect(page.getByText('1 saved offline')).toBeVisible()
-
-  /* the worker must own the page and hold the shell before the network goes:
-     `controllerchange` hands it the assets this visit already fetched */
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
-    .toBe(true)
-  /* the engine is part of the shell: a saved book opens on the first offline
-     visit, not only after a book was read online once */
-  await expect
-    .poll(() => page.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
-    .toBe(true)
-
-  await context.setOffline(true)
-  await page.reload()
-
-  /* the shell, the session and the catalogue all come from the device */
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-
-  /* the saved book opens from IndexedDB, with no server anywhere */
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-  await expect.poll(() => readerText(page)).toContain('Chapter 1')
-
-  /* a page turn with no network is kept on the device, not thrown away */
-  const beforeTurn = await counter(page).innerText()
   await page.getByRole('button', { name: 'Next location' }).click()
-  /* the turn settles with a slide now, so the readout moves when the slide
-     lands, not at the press (ADR-0063) */
-  await expect(counter(page)).not.toHaveText(beforeTurn)
+  await expect(counter(page)).not.toHaveText(initial)
   const shown = Number((await counter(page).innerText()).replace('%', ''))
 
-  /* A highlight made with no network has an id before the server has a row:
-   * it is listed at once, and the card says it is not in the library yet
-   * instead of pretending (ADR-0037). */
   await selectBookText(page)
   await page
     .getByRole('toolbar', { name: 'Add annotation' })
     .getByRole('button', { name: 'moss highlight' })
     .click()
-  await expect(
-    page.getByText('Saved on this device. It will sync when the library is reachable.'),
-  ).toBeVisible()
-
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  const offlineCard = page
-    .getByRole('dialog', { name: 'Annotations' })
-    .getByRole('article')
-    .filter({ hasText: 'Highlight' })
-  await expect(offlineCard).toBeVisible()
-  await expect(offlineCard.getByText('Not synced')).toBeVisible()
-  await page.getByRole('button', { name: 'Close panel' }).click()
-
-  await page.getByRole('button', { name: 'Close reader' }).click()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-
-  /* a book nobody saved says so instead of hanging on a spinner */
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${PDF_TITLE}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await expect(page.getByText(/not saved on this device/)).toBeVisible()
-  await page.getByRole('button', { name: 'Back to the library' }).click()
-
-  /* The queue is on the device, not in the session that made it: a cold boot
-   * with the network still gone lists the highlight from localStorage. */
-  await page.reload()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${EPUB_TITLE}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-  await page.getByRole('button', { name: 'Annotations' }).click()
-
-  const openCard = page
-    .getByRole('dialog', { name: 'Annotations' })
-    .getByRole('article')
-    .filter({ hasText: 'Highlight' })
-  await expect(openCard).toBeVisible()
-  await expect(openCard.getByText('Not synced')).toBeVisible()
-
-  /* the id the device minted, read where the flush will read it */
-  const queued = (await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('library-pending-annotations') ?? '[]'),
-  )) as Array<{ id: string; kind: string }>
-  expect(queued).toHaveLength(1)
-  expect(queued[0].kind).toBe('highlight')
-
-  /* the network comes back with the drawer open: the badge has to clear
-     without a reload, because the flush runs beside the reader */
-  await context.setOffline(false)
-  await expect(page.getByText('Reading positions saved to the library')).toBeVisible()
-  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
-  await expect(openCard.getByText('Not synced')).toHaveCount(0)
-
-  /* the queue is empty, and the server holds that id — once, under the same
-     uuid, not a row the server minted for itself */
-  expect(
-    await page.evaluate(() => localStorage.getItem('library-pending-annotations')),
-  ).toBeNull()
-  await expect.poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length).toBe(1)
-  const [synced] = await storedAnnotations(page, EPUB_TITLE)
-  expect(synced.kind).toBe('highlight')
-  expect(synced.id).toBe(queued[0].id)
-
-  /* the position the offline reader showed is the one the server now holds */
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length + 1)
+  /* the position the reader showed is the one the server now holds */
   await expect
     .poll(async () => {
       const stored = await storedProgress(page, EPUB_TITLE)
       return stored === null ? null : Math.round(stored * 100)
     })
     .toBe(shown)
-})
 
-/**
- * The sheet shares this origin and worker scope, so a `/components/` visit is
- * a navigation the worker sees. Only `/` is a navigable shell: caching the
- * sheet under `/` once leaves the installed app booting the sheet with the
- * network off. The cache is read directly as well as booted from, because the
- * boot alone cannot say whether the sheet was stored and then overwritten.
- */
-test('opening the component sheet does not become the offline shell', async ({
-  page,
-  context,
-}) => {
-  await signIn(page)
-
-  /* the worker must own the page and hold the shell before the sheet is
-     opened: the same waits the offline reading tests make */
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
-    .toBe(true)
-  await expect
-    .poll(() => page.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
-    .toBe(true)
-  /* a cold offline boot draws the session and the catalogue from this device:
-     both have to be written before the network can go away */
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          localStorage.getItem('library-session') !== null &&
-          localStorage.getItem('library-catalogue') !== null,
-      ),
-    )
-    .toBe(true)
-
-  await page.goto('/components/')
-  await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toBeVisible()
-
-  /* the document stored for `/` is still the app's, and the sheet's own
-     address holds no document at all: a navigation that is not `/` is not
-     cached under any key */
-  const cachedShell = await page.evaluate(async () => {
-    const hit = await caches.match('/', { ignoreVary: true })
-    return hit ? await hit.text() : null
-  })
-  expect(cachedShell).toContain('<title>Library</title>')
-  expect(cachedShell).not.toContain('<title>Library — Components</title>')
-  expect(
-    await page.evaluate(() => caches.match('/components/', { ignoreVary: true }).then(Boolean)),
-  ).toBe(false)
-
-  /* the entry scripts the cached document names are on the device too: they
-     were fetched before this worker controlled the page, so the handover
-     that warmed the shell has to have landed before the boot below needs
-     them */
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const hit = await caches.match('/', { ignoreVary: true })
-        if (!hit) return false
-        const html = await hit.text()
-        const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((match) => match[1])
-        if (srcs.length === 0) return false
-        const cached = await Promise.all(
-          srcs.map(async (src) => Boolean(await caches.match(src, { ignoreVary: true }))),
-        )
-        return cached.every(Boolean)
-      }),
-    )
-    .toBe(true)
-
-  await context.setOffline(true)
-  await page.goto('/')
-
-  /* the app boots, not the sheet it visited while online */
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-  await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toHaveCount(0)
-
-  await context.setOffline(false)
-})
-
-const OFFLINE_NOTES_TITLE = 'Offline Notes'
-
-/**
- * Gap 1's reading half (ADR-0043). An offline open listed only the creates the
- * device was still waiting to send, so the drawer of a saved book showed nothing
- * of what the owner had already highlighted in it — their own synced rows
- * included. The list is kept beside the bytes while the library is reachable,
- * and the copy has to be honest in both directions: a row removed offline must
- * not come back on the next offline open, and a create made offline sits on top
- * of the rows the copy brought, with the badge that says it is not in the
- * library yet.
- */
-test('a saved book opens offline with the annotations it already had', async ({
-  page,
-  context,
-}) => {
-  const title = `${OFFLINE_NOTES_TITLE} ${randomUUID()}`
-  await signIn(page)
-  await importBook(page, 'offline-notes.epub', buildReadableEpub({ title }))
-
-  /* one highlight in the library, made online: the copy holds a row the queue
-     will not, so nothing below can be satisfied by the pending-create path */
-  await openReader(page, title)
-  await selectBookText(page)
-  await page
-    .getByRole('toolbar', { name: 'Add annotation' })
-    .getByRole('button', { name: 'moss highlight' })
-    .click()
-  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(1)
-  const [fromLibrary] = await storedAnnotations(page, title)
-  expect(fromLibrary.excerpt).toBeTruthy()
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-
-  /* saving is the promise, and the list is read while the library answers */
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('On device')).toBeVisible()
-  await page.getByRole('button', { name: 'Close panel' }).click()
-
-  /* the worker has to hold the shell before the network goes */
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
-    .toBe(true)
-
-  await context.setOffline(true)
   await page.reload()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-
-  /* nothing is waiting for the API: a row on screen can only be the copy */
-  expect(
-    await page.evaluate(() => localStorage.getItem('library-pending-annotations')),
-  ).toBeNull()
+  await openReader(page, EPUB_TITLE)
+  await expect.poll(() => counter(page).innerText()).toBe(`${shown}%`)
 
   await page.getByRole('button', { name: 'Annotations' }).click()
   const panel = page.getByRole('dialog', { name: 'Annotations' })
-  const syncedCard = panel.getByRole('article').filter({ hasText: fromLibrary.excerpt! })
-  await expect(syncedCard).toBeVisible()
-  /* in the library already: unreachable is not unsynced */
-  await expect(syncedCard.getByText('Not synced')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Close panel' }).click()
-
-  /* a second highlight, offline and in another chapter: the two rows are told
-     apart by their text, and this one is the device's own for now */
-  await page.getByRole('button', { name: 'Table of contents' }).click()
-  await page.getByRole('button', { name: 'Chapter 3' }).click()
-  await expect.poll(() => readerText(page)).toContain('Chapter 3')
-  await selectBookText(page)
-  await page
-    .getByRole('toolbar', { name: 'Add annotation' })
-    .getByRole('button', { name: 'moss highlight' })
-    .click()
-  await expect(
-    page.getByText('Saved on this device. It will sync when the library is reachable.'),
-  ).toBeVisible()
-
-  const queued = (await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('library-pending-annotations') ?? '[]'),
-  )) as Array<{ id: string; excerpt: string | null }>
-  expect(queued).toHaveLength(1)
-  expect(queued[0].excerpt).not.toBe(fromLibrary.excerpt)
-
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  await expect(panel.getByRole('article')).toHaveCount(2)
-  await expect(
-    panel.getByRole('article').filter({ has: page.getByText('Not synced') }),
-  ).toHaveCount(1)
-
-  /* a removal with no network is the device's decision too: it leaves the set
-     on screen and the copy the next offline open reads */
-  await syncedCard.getByRole('button', { name: 'Delete annotation' }).click()
-  await page
-    .getByRole('dialog', { name: 'Delete this annotation?' })
-    .getByRole('button', { name: 'Delete annotation' })
-    .click()
-  await expect(
-    page.getByText('Removed on this device. It will sync when the library is reachable.'),
-  ).toBeVisible()
-  await expect(panel.getByRole('article')).toHaveCount(1)
-  await page.getByRole('button', { name: 'Close panel' }).click()
-  await page.getByRole('button', { name: 'Close reader' }).click()
-
-  /* a cold boot with the network still gone: the removal holds, so the copy is
-     on the device and the queued tombstone is subtracted from it */
-  await page.reload()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  await expect(panel.getByRole('article')).toHaveCount(1)
-  await expect(
-    panel.getByRole('article').filter({ hasText: queued[0].excerpt! }),
-  ).toHaveCount(1)
-  await expect(panel.getByText('Not synced')).toBeVisible()
-
-  /* the create lands and the removal becomes a tombstone: one live row, under
-     the id this device minted, and nothing the copy still claimed */
-  await context.setOffline(false)
-  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
-  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(1)
-  const [remaining] = await storedAnnotations(page, title)
-  expect(remaining.id).toBe(queued[0].id)
-  expect(remaining.excerpt).toBe(queued[0].excerpt)
-
-  /* and a removal the library recorded while online rewrites the copy too: the
-     next offline open must draw the drawer the library has, not the one it had */
-  const lastCard = panel.getByRole('article').filter({ hasText: queued[0].excerpt! })
-  await expect(lastCard.getByText('Not synced')).toHaveCount(0)
-  await lastCard.getByRole('button', { name: 'Delete annotation' }).click()
-  await page
-    .getByRole('dialog', { name: 'Delete this annotation?' })
-    .getByRole('button', { name: 'Delete annotation' })
-    .click()
-  await expect(panel.getByRole('article')).toHaveCount(0)
-  await expect.poll(async () => (await storedAnnotations(page, title)).length).toBe(0)
-  await page.getByRole('button', { name: 'Close panel' }).click()
-  await page.getByRole('button', { name: 'Close reader' }).click()
-
-  await context.setOffline(true)
-  await page.reload()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  await expect(panel.getByRole('article')).toHaveCount(0)
-  await expect(panel.getByText('No annotations yet')).toBeVisible()
-
-  await context.setOffline(false)
-})
-
-const OFFLINE_PDF_TITLE = 'Offline PDF'
-
-/**
- * The tail of the offline story: an EPUB's engine is precached by the worker's
- * install, but pdf.js is 3.7 MB that only a PDF reader needs, so it is fetched
- * when a PDF is saved (ADR-0036). This is the visit that used to fail — a
- * saved PDF whose reader was never opened online had no engine to open it
- * with, and the failure looked like a book that would not load.
- */
-test('a saved PDF opens with the network off, before it was ever read', async ({ page, context }) => {
-  await signIn(page)
-
-  /* nobody has opened this one, so nothing of pdf.js is in the cache yet */
-  await importBook(
-    page,
-    'offline-doc.pdf',
-    buildReadablePdf({ title: OFFLINE_PDF_TITLE, pages: 3 }),
+  const added = (await storedAnnotations(page, EPUB_TITLE)).filter(
+    (annotation) => !before.some((prior) => prior.id === annotation.id),
   )
+  expect(added).toHaveLength(1)
+  const card = panel.getByRole('article').filter({ hasText: added[0].excerpt! })
+  await expect(card).toBeVisible()
+  await expect(card.getByText('Not synced')).toHaveCount(0)
 
-  /* the cover render may already have pulled the renderer into the cache; drop
-     it, so what follows proves the save and not the import (ADR-0036) */
-  await page.evaluate(async () => {
-    for (const name of await caches.keys()) {
-      const cache = await caches.open(name)
-      for (const key of await cache.keys()) {
-        if (key.url.includes('/vendor/foliate-js/vendor/pdfjs/')) await cache.delete(key)
-      }
-    }
-  })
-
-  /* the message needs a worker to land on: the save does the warming */
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
-    .toBe(true)
-
-  await shelf(page, 'All books')
-    .getByRole('button', { name: `Open ${OFFLINE_PDF_TITLE}` })
+  /* leave the book as it was found: later specs count its annotations */
+  await card.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
     .click()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('On device')).toBeVisible()
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length)
   await page.getByRole('button', { name: 'Close panel' }).click()
-
-  /* the renderer, its worker and the standard font the fixture's Helvetica
-     resolves to are all in the shell cache before the network goes */
-  for (const asset of [
-    '/vendor/foliate-js/vendor/pdfjs/pdf.mjs',
-    '/vendor/foliate-js/vendor/pdfjs/pdf.worker.mjs',
-    '/vendor/foliate-js/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
-  ]) {
-    await expect.poll(() => page.evaluate((url) => caches.match(url).then(Boolean), asset)).toBe(true)
-  }
-
-  const missing: string[] = []
-  page.on('requestfailed', (request) => {
-    if (request.url().includes('/vendor/')) missing.push(request.url())
-  })
-
-  await context.setOffline(true)
-  await page.reload()
-
+  await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-
-  await shelf(page, 'All books')
-    .getByRole('button', { name: `Open ${OFFLINE_PDF_TITLE}` })
-    .click()
-  await page.getByRole('button', { name: 'Read' }).click()
-  await waitForReader(page)
-
-  /* the fixed-layout renderer really laid the page out, text layer included */
-  await expect(counter(page)).toHaveText('1 / 3')
-  await expect
-    .poll(() => pageFrame(page).locator('.textLayer span').count())
-    .toBeGreaterThan(3)
-
-  /* nothing of the engine was asked for and missing */
-  expect(missing).toEqual([])
-
-  await context.setOffline(false)
 })
 
 const NEIGHBOUR_TITLE = 'Smoke History'
@@ -2207,45 +1821,14 @@ test('a PDF gets its cover from page one', async ({ page }) => {
 /** The stem of this test's book title: every attempt brings its own suffix. */
 const MERGE_TITLE = 'Smoke Merge'
 
-/** The position the device would resume from with no network at all. */
-async function rememberedPosition(device: Page): Promise<number | null> {
-  return device.evaluate(() => {
-    const all = JSON.parse(localStorage.getItem('library-positions') ?? '{}') as Record<
-      string,
-      { fraction: number }
-    >
-    const first = Object.values(all)[0]
-    return first ? Math.round(first.fraction * 100) : null
-  })
-}
-
-const MERGE_QUEUE_KEY = 'library-pending-annotations'
-
-/** The creates this device is still waiting to send, as the flush reads them. */
-async function queuedCreates(device: Page) {
-  return device.evaluate((key) => {
-    const queue = JSON.parse(localStorage.getItem(key) ?? '[]') as Array<{
-      id: string
-      excerpt?: string
-    }>
-    return queue.map((item) => ({ id: item.id, excerpt: item.excerpt ?? '' }))
-  }, MERGE_QUEUE_KEY)
-}
-
 /**
- * The client half of ADR-0040, which the server suite cannot see. Two browsers
- * on one saved book, both with the network gone: each makes a highlight and
- * turns a page, then both reconnect. The device whose capture lost must adopt
- * the stored position — the server refuses its write, and the refused row has
- * to reach the device snapshot, or an offline open of that book resumes on a
- * page the library does not hold — and both drawers must list the same ids.
+ * The client half of ADR-0040, which the server suite cannot see. Two
+ * browsers on one book, both online: each turns a page and makes a
+ * highlight, and B captures later, so B's position is the one the guard
+ * keeps. Both readers then read that position and the same two annotations
+ * back from the library.
  */
-test('two offline devices converge on one position and one set', async ({
-  page,
-  context,
-  browser,
-}) => {
-  /* two devices, two contexts: own cookie, own IndexedDB, own worker */
+test('two devices converge on one position and one set', async ({ page, browser }) => {
   test.setTimeout(240_000)
   const otherContext = await browser.newContext({
     baseURL: webOrigin,
@@ -2253,170 +1836,144 @@ test('two offline devices converge on one position and one set', async ({
   })
   const other = await otherContext.newPage()
 
-  /* A book of this test's own, so the merge has a set that starts empty — and a
-   * title of this attempt's own, because a retry runs against the library the
-   * first attempt filled. The fixture is deterministic, so a fixed title lands
-   * on the same content-addressed row with the first attempt's two annotations
-   * still on it, and every count below comes back doubled. */
-  const title = `${MERGE_TITLE} ${randomUUID()}`
-  await signIn(page)
-  await importBook(page, 'smoke-merge.epub', buildReadableEpub({ title }))
+  try {
+    /* A book of this test's own, so the merge has a set that starts empty —
+     * and a title of this attempt's own, because a retry runs against the
+     * library the first attempt filled. */
+    const title = `${MERGE_TITLE} ${randomUUID()}`
+    await signIn(page)
+    await importBook(page, 'smoke-merge.epub', buildReadableEpub({ title }))
 
-  /* the ids the book already holds, so the flush lands as a delta rather than
-   * as a total: "nothing was invented" then holds for a book that is not empty */
-  const before = new Set((await storedAnnotations(page, title)).map((entry) => entry.id))
+    /* the ids the book already holds, so the result lands as a delta rather
+       than as a total */
+    const before = await storedAnnotations(page, title)
+    const beforeIds = new Set(before.map((entry) => entry.id))
+    await signIn(other)
 
-  /** The book is on this device and the worker holds the shell for it. */
-  async function prepare(device: Page) {
-    await shelf(device, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-    await device.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(device.getByText('On device')).toBeVisible()
-    await device.getByRole('button', { name: 'Close panel' }).click()
-    await expect
-      .poll(() => device.evaluate(() => navigator.serviceWorker.controller !== null))
-      .toBe(true)
-    await expect
-      .poll(() => device.evaluate(() => caches.match('/vendor/foliate-js/view.js').then(Boolean)))
-      .toBe(true)
-  }
-
-  await prepare(page)
-  await signIn(other)
-  await prepare(other)
-
-  /* the network goes, and a reload proves the shell, the session and the
-     catalogue are all on each device */
-  await context.setOffline(true)
-  await otherContext.setOffline(true)
-  await page.reload()
-  await other.reload()
-
-  /** The saved book, opened from the device with no server anywhere. */
-  async function openSaved(device: Page) {
-    await expect(device.getByText('Showing the catalogue saved on this device')).toBeVisible()
-    await shelf(device, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-    await device.getByRole('button', { name: 'Read' }).click()
-    await waitForReader(device)
-    await expect.poll(() => readerText(device)).toContain('Chapter 1')
-  }
-
-  async function turnPage(device: Page) {
-    const before = await counter(device).innerText()
-    /* The keyboard, not the pointer: an offline page turn raises the "stays on
-     * this device" toast, which sits over the footer and swallows clicks on
-     * the pagination (the button itself is fine — nothing else can reach it).
-     * The readout is the confirmation the turn landed: the paginator drops a
-     * command that arrives while it is still locked for the previous one. */
-    await expect
-      .poll(
-        async () => {
-          if ((await counter(device).innerText()) !== before) return 'turned'
-          await device.getByRole('button', { name: 'Next location' }).press('Enter')
-          return 'waiting'
-        },
-        { timeout: 20_000, intervals: [500] },
-      )
-      .toBe('turned')
-    /* the page is laid out, the slide is not: select text on the page that
-       arrived, not on the one leaving */
-    await device.waitForTimeout(400)
-  }
-
-  async function highlight(device: Page) {
-    await selectBookText(device)
-    await device
-      .getByRole('toolbar', { name: 'Add annotation' })
-      .getByRole('button', { name: 'moss highlight' })
-      .click()
-    await expect(
-      device.getByText('Saved on this device. It will sync when the library is reachable.'),
-    ).toBeVisible()
-  }
-
-  await openSaved(page)
-  await turnPage(page)
-  await highlight(page)
-  const shownA = Number((await counter(page).innerText()).replace('%', ''))
-
-  /* B captures later and further in, so it is B's position the guard keeps */
-  await openSaved(other)
-  await turnPage(other)
-  /* and in another chapter, so the two highlights are told apart by their text:
-     a selection takes the section's first paragraph, and both devices' page
-     turns happen inside chapter 1 */
-  await other.getByRole('button', { name: 'Table of contents' }).click()
-  await other.getByRole('button', { name: 'Chapter 3' }).click()
-  await expect(other.getByRole('button', { name: 'Chapter 3' })).toHaveCount(0)
-  await expect.poll(() => readerText(other)).toContain('Chapter 3')
-  await highlight(other)
-  const shownB = Number((await counter(other).innerText()).replace('%', ''))
-  expect(shownB).not.toBe(shownA)
-
-  const queuedA = await queuedCreates(page)
-  const queuedB = await queuedCreates(other)
-  expect(queuedA).toHaveLength(1)
-  expect(queuedB).toHaveLength(1)
-  /* two highlights on two chapters: "the same ids" has to mean two distinct ones */
-  expect(queuedB[0].excerpt).not.toBe(queuedA[0].excerpt)
-
-  /* Closing offline goes through the queue, not the network, and leaves both
-   * devices on the shelf: no reader is open to capture a newer stamp when the
-   * flush lands. */
-  await page.getByRole('button', { name: 'Close reader' }).click()
-  await other.getByRole('button', { name: 'Close reader' }).click()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await expect(other.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-
-  /* B first, so its newer position is what the library stores ... */
-  await otherContext.setOffline(false)
-  await expect(other.getByText('Reading positions saved to the library')).toBeVisible()
-  await expect(other.getByText('Annotations saved to the library')).toBeVisible()
-  expect(await rememberedPosition(other)).toBe(shownB)
-
-  /* ... then A, whose older capture the guard refuses. The client half of
-     ADR-0040 is this adoption: without it A keeps its own position, and the
-     next offline open of the book resumes where the library is not. */
-  await context.setOffline(false)
-  await expect(page.getByText('Annotations saved to the library')).toBeVisible()
-  await expect.poll(() => rememberedPosition(page)).toBe(shownB)
-
-  /* the library holds both ids, once each, and nothing this device invented:
-   * the set the book gained is exactly the two queued ids, read against what it
-   * held before the highlights */
-  await expect
-    .poll(async () => {
-      const stored = await storedAnnotations(page, title)
-      return stored.filter((entry) => !before.has(entry.id)).length
-    })
-    .toBe(2)
-  const added = (await storedAnnotations(page, title)).filter((entry) => !before.has(entry.id))
-  expect(added.map((entry) => entry.id).sort()).toEqual([queuedA[0].id, queuedB[0].id].sort())
-
-  /* Both online, cold: the reader reads the library's list and position, which
-   * is the only place the two sets can agree. */
-  for (const device of [page, other]) {
-    await device.reload()
-    await expect(device.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-    await openReader(device, title)
-  }
-
-  const readout = async (device: Page) =>
-    Number((await counter(device).innerText()).replace('%', ''))
-  await expect.poll(async () => [await readout(page), await readout(other)]).toEqual([
-    shownB,
-    shownB,
-  ])
-
-  for (const device of [page, other]) {
-    await device.getByRole('button', { name: 'Annotations' }).click()
-    const panel = device.getByRole('dialog', { name: 'Annotations' })
-    await expect(panel.getByRole('article')).toHaveCount(2)
-    for (const queued of [queuedA[0], queuedB[0]]) {
-      await expect(
-        panel.getByRole('article').filter({ hasText: queued.excerpt }),
-      ).toHaveCount(1)
+    /**
+     * A reader restored from a saved CFI paints once the engine lands, and a
+     * turn pressed before that is either dropped or mistaken for the restore.
+     * Wait for the readout to stop moving first, then turn for real.
+     */
+    async function settle(device: Page) {
+      let previous = ''
+      await expect
+        .poll(
+          async () => {
+            const now = await counter(device).innerText()
+            const stable = now === previous && now !== ''
+            previous = now
+            return stable
+          },
+          { timeout: 15_000, intervals: [400] },
+        )
+        .toBe(true)
     }
-    await device.getByRole('button', { name: 'Close panel' }).click()
+
+    async function turnPage(device: Page) {
+      await settle(device)
+      const beforeCounter = await counter(device).innerText()
+      /* the readout is the confirmation the turn landed: the paginator
+         drops a command that arrives while it is still locked for the
+         previous one */
+      await expect
+        .poll(
+          async () => {
+            if ((await counter(device).innerText()) !== beforeCounter) return 'turned'
+            await device.getByRole('button', { name: 'Next location' }).press('Enter')
+            return 'waiting'
+          },
+          { timeout: 20_000, intervals: [500] },
+        )
+        .toBe('turned')
+      /* the page is laid out, the slide is not: select text on the page that
+         arrived, not on the one leaving */
+      await device.waitForTimeout(400)
+    }
+
+    async function highlight(device: Page) {
+      await selectBookText(device)
+      await device
+        .getByRole('toolbar', { name: 'Add annotation' })
+        .getByRole('button', { name: 'moss highlight' })
+        .click()
+    }
+
+    const addedIds = async (device: Page) =>
+      (await storedAnnotations(device, title)).filter((entry) => !beforeIds.has(entry.id))
+
+    /* A first: a page turn and a highlight in chapter 1. Its position write
+       lands before B moves, so B's later capture is the one that wins. */
+    await openReader(page, title)
+    await turnPage(page)
+    const shownA = Number((await counter(page).innerText()).replace('%', ''))
+    await expect
+      .poll(async () => {
+        const stored = await storedProgress(page, title)
+        return stored === null ? null : Math.round(stored * 100)
+      })
+      .toBe(shownA)
+    await highlight(page)
+    await expect.poll(async () => (await addedIds(page)).length).toBe(1)
+    const [entryA] = await addedIds(page)
+    await page.getByRole('button', { name: 'Close reader' }).click()
+    await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+    /* B resumes at A's position, turns further, and highlights in another
+       chapter, so the two highlights are told apart by their text */
+    await openReader(other, title)
+    /* The restore lands where the saved range starts, which is a page before
+       the fraction A's readout showed — a CFI range resumes at its start, not
+       at its end. So this half proves convergence at the end, not an exact
+       match on open; the write B makes here is the one the guard must keep. */
+    await turnPage(other)
+    /* and in another chapter, so the two highlights are told apart by their
+       text: both devices' page turns happen inside chapter 1 */
+    await other.getByRole('button', { name: 'Table of contents' }).click()
+    await other.getByRole('button', { name: 'Chapter 3' }).click()
+    await expect(other.getByRole('button', { name: 'Chapter 3' })).toHaveCount(0)
+    await expect.poll(() => readerText(other)).toContain('Chapter 3')
+    await highlight(other)
+    const shownB = Number((await counter(other).innerText()).replace('%', ''))
+    expect(shownB).not.toBe(shownA)
+    await expect.poll(async () => (await addedIds(other)).length).toBe(2)
+    const entryB = (await addedIds(other)).find((entry) => entry.id !== entryA.id)
+    expect(entryB).toBeTruthy()
+    await expect
+      .poll(async () => {
+        const stored = await storedProgress(other, title)
+        return stored === null ? null : Math.round(stored * 100)
+      })
+      .toBe(shownB)
+    await other.getByRole('button', { name: 'Close reader' }).click()
+    await expect(other.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+    /* the library holds both ids, once each, and nothing else was invented:
+       the set the book gained is exactly the two highlights made here */
+    const gained = await addedIds(page)
+    expect(gained.map((entry) => entry.id).sort()).toEqual([entryA.id, entryB!.id].sort())
+
+    /* Both online, cold: each reader reads the library's position and list,
+       which is the only place the two sets can agree. */
+    for (const device of [page, other]) {
+      await openReader(device, title)
+      await expect
+        .poll(async () => Number((await counter(device).innerText()).replace('%', '')))
+        .toBe(shownB)
+      await device.getByRole('button', { name: 'Annotations' }).click()
+      const panel = device.getByRole('dialog', { name: 'Annotations' })
+      await expect(panel.getByRole('article')).toHaveCount(before.length + 2)
+      for (const entry of [entryA, entryB!]) {
+        await expect(
+          panel.getByRole('article').filter({ hasText: entry.excerpt! }),
+        ).toHaveCount(1)
+      }
+      await device.getByRole('button', { name: 'Close panel' }).click()
+      await device.getByRole('button', { name: 'Close reader' }).click()
+      await expect(device.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+    }
+  } finally {
+    await otherContext.close()
   }
 })
 
@@ -2514,50 +2071,6 @@ test('a shelf larger than one page shows sixty, then loads the rest on request',
 
   await expect(open).toHaveCount(total)
   await expect(more).toHaveCount(0)
-})
-
-/** The catalogue copy the browser keeps, in the order it wrote it. */
-async function storedCatalogue(page: Page): Promise<number[]> {
-  return page.evaluate(() => {
-    const raw = window.localStorage.getItem('library-catalogue')
-    if (!raw) return []
-
-    const parsed = JSON.parse(raw) as { books: { id: number }[] }
-    return parsed.books.map((book) => book.id)
-  })
-}
-
-/**
- * The copy on this device is every page it has seen, not the page on screen.
- * `load` used to store the answer to its own request, so one search replaced
- * the shelf with its single hit and a cold offline boot showed that hit as "the
- * catalogue saved on this device" — taking a book saved for offline reading
- * with it whenever it was not among the hits (ADR-0031, ADR-0039).
- */
-test('a search widens the stored catalogue instead of replacing it', async ({ page }) => {
-  seedFiller(70)
-  await signIn(page)
-
-  const books = shelf(page, 'All books')
-  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(60)
-
-  /* page one and the reading rail are what the device has seen so far */
-  const stored = () => storedCatalogue(page).then((ids) => ids.length)
-  await expect.poll(stored).toBeGreaterThanOrEqual(60)
-  const before = await storedCatalogue(page)
-
-  const search = page.getByRole('textbox', { name: 'Search title, author, subject or genre' })
-  await search.fill('filler 0')
-  /* one batch of fillers, so the oldest one is exactly one row */
-  await expect(books.getByRole('button', { name: 'Open Shelf filler 0' })).toHaveCount(1)
-
-  /* the hit joins the copy, and not one of the books already there is dropped */
-  await expect
-    .poll(async () => {
-      const after = await storedCatalogue(page)
-      return before.every((id) => after.includes(id)) && after.length > before.length
-    })
-    .toBe(true)
 })
 
 /**
@@ -2676,59 +2189,6 @@ test('editing a book on the rail updates the card without a reload', async ({ pa
      `exact` because the new title contains the old one */
   await expect(rail.getByRole('button', { name: `Open ${renamed}` })).toBeVisible()
   await expect(rail.getByRole('button', { name: `Open ${title}`, exact: true })).toHaveCount(0)
-})
-
-/**
- * A book saved for offline reading is readable whatever page it is on. The
- * Offline chip used to narrow only the loaded page, so a saved book older than
- * page one was gone with the network off — and the empty state offered `Load
- * more`, the one control that cannot help there because the snapshot has no
- * cursor (F2). The device has the book's detail: the Offline shelf is that set.
- */
-test('the offline shelf shows a saved book older than the loaded page', async ({ page, context }) => {
-  const title = 'Buried Offline Book'
-  await signIn(page)
-
-  /* save it while it is still on page one ... */
-  await importBook(
-    page,
-    'buried-offline.epub',
-    buildReadableEpub({ title, subjects: ['Fiction'] }),
-  )
-  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('On device')).toBeVisible()
-  await page.getByRole('button', { name: 'Close panel' }).click()
-
-  /* ... then bury it under a page and a bit of newer books */
-  expect(seedFiller(70)).toBeGreaterThan(61)
-
-  /* the shell has to be in the cache before the network goes */
-  await expect
-    .poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null))
-    .toBe(true)
-
-  await page.reload()
-  const books = shelf(page, 'All books')
-  await expect(books.getByRole('button', { name: /^Open / })).toHaveCount(60)
-  await expect(books.getByRole('button', { name: `Open ${title}` })).toHaveCount(0)
-
-  await context.setOffline(true)
-  await page.reload()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing the catalogue saved on this device')).toBeVisible()
-
-  const filters = page.getByRole('group', { name: 'Filter the shelf' })
-  const offline = filters.getByRole('button', { name: 'Offline' })
-  await offline.click()
-  await expect(offline).toHaveAttribute('aria-pressed', 'true')
-
-  /* the device's own set, counted as the device's set: one sentence, one set */
-  await expect(books.getByRole('button', { name: `Open ${title}` })).toBeVisible()
-  await expect(page.getByText('book saved on this device')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
-
-  await context.setOffline(false)
 })
 
 /**

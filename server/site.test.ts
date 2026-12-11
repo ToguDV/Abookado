@@ -21,12 +21,6 @@ const SHELL =
   '<!-- the shell is long enough to compress -->'.repeat(60) +
   '</body></html>'
 
-/* a 1×1 PNG: the icons are the one static path with no cache exception of its own */
-const TINY_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-  'base64',
-)
-
 const dirs: string[] = []
 
 after(() => {
@@ -41,7 +35,6 @@ function site(options: { build?: boolean } = {}) {
   if (options.build !== false) {
     mkdirSync(join(webRoot, 'assets'), { recursive: true })
     mkdirSync(join(webRoot, 'components'), { recursive: true })
-    mkdirSync(join(webRoot, 'icons'), { recursive: true })
     mkdirSync(join(webRoot, 'vendor', 'foliate-js'), { recursive: true })
 
     writeFileSync(join(webRoot, 'index.html'), SHELL)
@@ -53,9 +46,6 @@ function site(options: { build?: boolean } = {}) {
     writeFileSync(join(webRoot, 'vendor', 'foliate-js', 'view.js'), 'export const view = 1\n')
     /* the extension nginx's table had no entry for: the whole reason for the smoke script */
     writeFileSync(join(webRoot, 'vendor', 'foliate-js', 'pdf.mjs'), 'export default 1\n')
-    writeFileSync(join(webRoot, 'sw.js'), "self.addEventListener('install', () => {})\n")
-    writeFileSync(join(webRoot, 'manifest.webmanifest'), '{"name":"Library"}')
-    writeFileSync(join(webRoot, 'icons', 'icon-192.png'), TINY_PNG)
     /* a file a build should never publish; `dotfiles: 'deny'` keeps it off the wire */
     writeFileSync(join(webRoot, '.env'), 'SESSION_SECRET=not-a-real-one\n')
   }
@@ -104,24 +94,12 @@ test('a `.mjs` module keeps a JavaScript type, and vendored files cache for a da
   await app.close()
 })
 
-test('a hashed asset is immutable, the worker and the manifest revalidate', async () => {
+test('a hashed asset is immutable under its fingerprinted name', async () => {
   const { app } = site()
 
   const asset = await app.inject({ method: 'GET', url: '/assets/index-abc123.js' })
   assert.equal(asset.statusCode, 200)
   assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable')
-
-  const worker = await app.inject({ method: 'GET', url: '/sw.js' })
-  assert.equal(worker.headers['cache-control'], 'no-cache')
-
-  const manifest = await app.inject({ method: 'GET', url: '/manifest.webmanifest' })
-  assert.equal(manifest.headers['cache-control'], 'no-cache')
-  assert.equal(manifest.headers['content-type'], 'application/manifest+json')
-
-  const icon = await app.inject({ method: 'GET', url: '/icons/icon-192.png' })
-  assert.equal(icon.statusCode, 200)
-  assert.equal(icon.headers['content-type'], 'image/png')
-  assert.equal(icon.headers['cache-control'], 'no-cache')
 
   await app.close()
 })

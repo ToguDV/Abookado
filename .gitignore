@@ -12,3 +12,10 @@ build
 dist-desktop
 dist-electron
 dist-packages
+
+# the Android client (mobile/): Expo's install, caches and generated native projects
+mobile/node_modules
+mobile/.expo
+mobile/android
+mobile/ios
+mobile/dist

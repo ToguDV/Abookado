@@ -62,8 +62,8 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 # `build/server/index.js` lands where `server/index.ts` was, so `config.ts` still
 # resolves the project root one level up (/app) for `.env` and the default paths.
 COPY --from=build /app/build/server ./server
-# The client: the app shell at `/`, the sheet at `/components`, the vendored
-# engine, `sw.js` and the icons. Owned by the process user, like the code.
+# The client: the app shell at `/`, the sheet at `/components` and the
+# vendored engine. Owned by the process user, like the code.
 COPY --chown=node:node --from=build /app/dist ./dist
 
 # The database and the content-addressed files live on a volume; the process
