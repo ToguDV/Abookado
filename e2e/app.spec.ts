@@ -2725,6 +2725,52 @@ test('a real touch drag of the second handle at the top of a page does not turn 
     await page.waitForTimeout(600)
     expect(await counterTextOf(page), 'the page turned back on lift').toBe(settled)
 
+    /* phase 3: the first moves of a drag BEFORE any selectionchange of this
+       touch lands (the lag a saturated phone adds between the browser moving
+       the selection and the paginator hearing about it): the page must not
+       scroll under the finger at all, or the browser resolves the handle
+       against shifted layout — for a handle at the top-left of a page, the
+       previous column's text ends up under the finger. The selection only
+       expands after those moves. */
+    const frameXOf = async () => {
+      try {
+        return await (await frame.frameElement()).evaluate((el) => (el as Element).getBoundingClientRect().x)
+      } catch {
+        return Number.NaN
+      }
+    }
+    await frame.evaluate(() => document.getSelection()!.removeAllRanges())
+    await expandTo(word.text.length)
+    await page.waitForTimeout(300)
+    const x0 = await frameXOf()
+    await touch('touchStart', handle.x, handle.y)
+    await page.waitForTimeout(150)
+    for (const [dx, dy] of [
+      [12, 10],
+      [26, 20],
+      [40, 30],
+    ] as const) {
+      await touch('touchMove', handle.x + dx, handle.y + dy)
+      await page.waitForTimeout(150)
+      expect(
+        Math.abs((await frameXOf()) - x0),
+        'the page scrolled under the finger before the first selectionchange of the drag',
+      ).toBeLessThan(2)
+    }
+    await expandTo(300)
+    await page.waitForTimeout(200)
+    for (const [dx, dy, chars] of [
+      [52, 70, 340],
+      [64, 120, 380],
+    ] as const) {
+      await touch('touchMove', handle.x + dx, handle.y + dy)
+      await expandTo(chars)
+      await page.waitForTimeout(150)
+    }
+    await touch('touchEnd', handle.x + 64, handle.y + 120)
+    await page.waitForTimeout(600)
+    expect(await counterTextOf(page), 'the page turned after the lagged drag').toBe(settled)
+
     await page.getByRole('button', { name: 'Close reader' }).click()
     await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
   } finally {

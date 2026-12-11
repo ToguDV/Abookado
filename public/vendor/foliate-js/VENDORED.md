@@ -25,7 +25,10 @@ files work under the Vite dev server and in `dist/` without being bundled. The a
    built against them pointed at text that was no longer where it was drawn (ADR-0034).
 5. `paginator.js` leaves a selection-handle drag alone and swipes less eagerly (ADR-0059,
    amended by ADR-0060). Once the browser reports the selection moving under a still-downed
-   finger, the touch is a handle drag: no scroll, no snap. No selectionchange under a held
+   finger, the touch is a handle drag: no scroll, no snap — from the first move when the touch starts within
+   48 px of a handle corner, before any selectionchange of the drag lands (ADR-0061: on
+   a saturated phone that lag is the whole glitch, and the browser then resolves the
+   handle against shifted layout). No selectionchange under a held
    finger turns the page at all — upstream's debounced `checkPointerSelection` answered a
    selection past the visible range with `prev()`/`next()` mid-gesture, and ADR-0059's guard
    (ignore the first change or two of a touch) did not survive a live input stream: a real
