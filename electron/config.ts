@@ -58,6 +58,7 @@ export type OriginRefusal =
   | { readonly kind: 'query' }
   | { readonly kind: 'fragment' }
   | { readonly kind: 'sub-path'; readonly path: string }
+  | { readonly kind: 'port' }
 
 /**
  * A refusal with its sentence.
@@ -92,6 +93,8 @@ export class OriginError {
         return 'Drop the #fragment: the address is an origin, not a page.'
       case 'sub-path':
         return `The library has to be served at the root of its address: “${reason.path}” is a sub-path. Point at the domain, not at a folder.`
+      case 'port':
+        return 'A port has to be a number between 1 and 65535.'
     }
   }
 
@@ -144,8 +147,26 @@ export function parseOrigin(raw: string): Origin {
   } catch {
     /* it declared a scheme and did not parse: prefixing it would turn
     `https://` into the host `https` and invent a path */
-    if (trimmed.includes('://')) throw new OriginError({ kind: 'unparsable' })
+    if (trimmed.includes('://')) {
+      /* a scheme and a port out of range is the owner's number, not an
+         unreadable address — the URL parser throws before it can say which
+         (ADR-0069) */
+      const written = /:\/\/[^/?#]*:(\d{1,5})(?:[/?#]|$)/.exec(trimmed)?.[1]
+      if (written !== undefined && (Number(written) < 1 || Number(written) > 65535)) {
+        throw new OriginError({ kind: 'port' })
+      }
+      throw new OriginError({ kind: 'unparsable' })
+    }
     url = withDefaultScheme(trimmed)
+  }
+
+  /* the same question for a `host:port` that parsed as a scheme: `nas:70000`
+     is a port, and the sentence has to be about the port */
+  if (!isWebScheme(url) && /^[0-9]{1,5}$/.test(url.pathname.replace(/^\//, ''))) {
+    const written = Number(url.pathname.replace(/^\//, ''))
+    if (!trimmed.includes('://') && (written < 1 || written > 65535)) {
+      throw new OriginError({ kind: 'port' })
+    }
   }
 
   if (!isWebScheme(url)) {

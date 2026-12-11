@@ -16,7 +16,8 @@ import {
   View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { validateBaseUrl } from '../lib/config'
+import { composeAddress, splitAddress, validateBaseUrl } from '../lib/config'
+import { probeServer } from '../lib/api'
 import { useRootNavigation } from '../lib/navigation'
 import { useOffline } from '../lib/offline/provider'
 import { useSession } from '../lib/session'
@@ -32,7 +33,8 @@ export function SetupScreen(): JSX.Element {
   const offline = useOffline()
   const insets = useSafeAreaInsets()
 
-  const [address, setAddress] = useState(baseUrl ?? '')
+  const [address, setAddress] = useState(() => splitAddress(baseUrl ?? '').host)
+  const [port, setPort] = useState(() => splitAddress(baseUrl ?? '').port)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -42,12 +44,30 @@ export function SetupScreen(): JSX.Element {
     setSaving(true)
     setError(null)
 
-    const before = baseUrl
-    const validated = validateBaseUrl(address)
-    const changesServer =
-      before !== null && !('error' in validated) && validated.server.address !== before
+    /* the two fields are one address: the port is its own field because it is
+       the part of the address the deployment owns (ADR-0069) */
+    const typed = composeAddress(address, port)
+    const validated = validateBaseUrl(typed)
+    if ('error' in validated) {
+      setSaving(false)
+      setError(validated.error.messageFor())
+      return
+    }
 
-    const refusal = await setServer(address)
+    /* Ask the address before the form asks for a password: an address nothing
+       answers is not a library, and storing it would send the owner to a
+       sign-in screen whose only possible answer is a 20 s timeout (ADR-0071). */
+    const unreachable = await probeServer(validated.server.address)
+    if (unreachable !== null) {
+      setSaving(false)
+      setError(unreachable)
+      return
+    }
+
+    const before = baseUrl
+    const changesServer = before !== null && validated.server.address !== before
+
+    const refusal = await setServer(typed)
     setSaving(false)
 
     if (refusal !== null) {
@@ -129,12 +149,26 @@ export function SetupScreen(): JSX.Element {
             setAddress(next)
             setError(null)
           }}
-          placeholder="192.168.1.10:8787"
-          hint="Use http:// on your home network. Use https:// when a reverse proxy sits in front of the server."
+          placeholder="192.168.1.10"
+          hint="Write just the host on your home network: 192.168.1.10 answers on port 8787. Add http:// or https:// to keep that scheme's own port."
           error={error}
           editable={!saving}
           keyboardType="url"
           autoComplete="url"
+          returnKeyType="next"
+        />
+
+        <TextField
+          label="Port"
+          value={port}
+          onChangeText={(next) => {
+            setPort(next)
+            setError(null)
+          }}
+          placeholder="8787"
+          hint="The port the server listens on. Empty means the address decides: a bare host gets 8787, http:// keeps 80 and https:// keeps 443."
+          editable={!saving}
+          keyboardType="number-pad"
           returnKeyType="go"
           onSubmitEditing={() => {
             void submit()

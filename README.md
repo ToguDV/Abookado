@@ -222,7 +222,10 @@ project is gitignored and rebuilt, never committed), React Native, and the Readi
 `mobile/app.config.js` takes `version` from the root `package.json` and derives `versionCode` as
 `major*10000 + minor*100 + patch` (0.3.2 → 302); `compileSdk` 37, `targetSdk` 36, `minSdk` 24.
 
-Connect once: enter the server address, sign in with username and password, and the server mints
+Connect once: enter the server address and its port in the two fields the setup screen asks for
+(the port is optional — a bare host answers on 8787, a written `http://` keeps 80 — ADR-0069,
+ADR-0070), and the screen asks `/api/health` before anything is stored, so an address nothing
+answers never reaches the sign-in form (ADR-0071). Then sign in with username and password, and the server mints
 a per-device bearer token (`POST /api/auth/device`) that the app keeps in the platform secure
 store. The token has a fixed 90-day life (`DEVICE_TOKEN_DAYS`, no sliding) and can be listed and
 revoked from another device (`GET`/`DELETE /api/auth/devices[/:id]`); rotating the credential
@@ -322,7 +325,8 @@ the smoke. Nothing is downloaded twice.
 credential into the served HTML and never into a build, and the smoke suite clears it because the
 login screen is part of what it proves (see `.env.example`).
 
-The first run asks for one address and saves it as `desktop.json` in `~/.config/Library` — the
+The first run asks for one address and its port — two fields, because the port is the part a
+deployment owns (ADR-0069) — and saves it as `desktop.json` in `~/.config/Library` — the
 app's own profile, which is also where Chromium keeps the session cookie;
 `LIBRARY_URL` overrides the address for a run and is never written back. Three platforms: `deb` and `AppImage` on Linux, a `dmg` on macOS and an
 assisted per-user NSIS installer on Windows, each built on its own OS. What the window will and will not do — the navigation and download policy, the

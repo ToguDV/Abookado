@@ -4,5 +4,5 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["electron", "shared/desktop.ts"]
+  "include": ["electron", "shared/desktop.ts", "shared/serverAddress.ts"]
 }

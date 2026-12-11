@@ -22,6 +22,7 @@ import {
   type Origin,
   type Resolution,
 } from './config.ts'
+import { composeAddress, splitAddress } from '../shared/serverAddress.ts'
 
 /** A fresh directory, removed when the test that asked for it is done. */
 async function tempDir(t: TestContext): Promise<string> {
@@ -226,4 +227,47 @@ test('an_invalid_override_does_not_fall_back_silently', async (t) => {
 test('nothing_saved_and_no_override_is_missing', async (t) => {
   const dir = await tempDir(t)
   assert.deepEqual(resolve(undefined, join(dir, CONFIG_FILE)), { kind: 'missing' })
+})
+
+test('the_setup_window_splits_a_saved_address_into_a_host_and_a_port', () => {
+  /* the shell stores the canonical origin, so the split shows the port that
+     will actually be dialled — not the one somebody typed (ADR-0069) */
+  assert.deepEqual(splitAddress(origin('http://192.168.1.10:8080').address), {
+    host: 'http://192.168.1.10',
+    port: '8080',
+  })
+  assert.deepEqual(splitAddress(origin('https://library.example').address), {
+    host: 'https://library.example',
+    port: '',
+  })
+  /* https': default port is not part of an origin, so it is not a field */
+  assert.deepEqual(splitAddress(origin('https://library.example:443').address), {
+    host: 'https://library.example',
+    port: '',
+  })
+})
+
+test('the_two_fields_compose_into_the_origin_the_shell_parses', () => {
+  /* a bare domain still completes to https, as the single field always did */
+  assert.equal(parseOrigin(composeAddress('library.example', '', 'https')).address, 'https://library.example')
+
+  /* a port in its own field is not the `host:port` ambiguity: a single-label
+     LAN name keeps working, with its scheme made explicit */
+  assert.equal(parseOrigin(composeAddress('nas', '8080', 'https')).address, 'https://nas:8080')
+  assert.equal(parseOrigin(composeAddress('http://192.168.1.10', '9000', 'https')).address, 'http://192.168.1.10:9000')
+
+  /* an address that already named a port is not doubled */
+  assert.equal(parseOrigin(composeAddress('https://library.example:8443', '', 'https')).address, 'https://library.example:8443')
+
+  /* and the round trip the window does when it opens on a saved server */
+  const saved = origin('http://192.168.1.10:8787')
+  const parts = splitAddress(saved.address)
+  assert.equal(composeAddress(parts.host, parts.port, 'https'), saved.address)
+})
+
+test('a_port_the_field_cannot_mean_gets_the_port_sentence', () => {
+  for (const raw of ['https://library.example:70000', 'library.example:70000']) {
+    assert.equal(refusal(raw).reason.kind, 'port', raw)
+    assert.equal(refusal(raw).message(), 'A port has to be a number between 1 and 65535.')
+  }
 })
