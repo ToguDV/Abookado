@@ -25,9 +25,9 @@
     "desktop:assets": "vite build --config vite.desktop.config.ts",
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:bundle": "node scripts/electron-build.mjs",
-    "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage",
-    "desktop:build:mac": "npm run desktop:assets && npm run desktop:bundle && electron-builder --mac dmg",
-    "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis",
+    "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage --publish never",
+    "desktop:build:mac": "npm run desktop:assets && npm run desktop:bundle && electron-builder --mac dmg --publish never",
+    "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis --publish never",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
     "desktop:smoke": "node scripts/desktop-smoke.mjs e2e/desktop.ts",
     "desktop:covers": "node scripts/desktop-smoke.mjs e2e/desktop-covers.ts"

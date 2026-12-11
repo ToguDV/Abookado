@@ -171,6 +171,12 @@ test('each OS has its own build script, named after its target', () => {
   assert.match(scripts['desktop:build:win'], /electron-builder --win nsis/)
   for (const name of ['desktop:build', 'desktop:build:mac', 'desktop:build:win']) {
     assert.match(scripts[name], /desktop:assets && npm run desktop:bundle/, `${name} builds both bundles first`)
+    /* the builder never publishes: release.yml's publish job owns the upload,
+       and left to its defaults electron-builder goes hunting for GH_TOKEN on
+       a tagged CI run and fails every leg before an installer exists. The
+       policy is a CLI flag — in electron-builder.yml `publish:` means the
+       provider configuration, and `never` there becomes a provider name. */
+    assert.match(scripts[name], /--publish never/, `${name} tells the builder not to publish`)
   }
 })
 
