@@ -1,6 +1,9 @@
 /**
  * The desktop shell, end to end: a real server, the bundled Electron app, and
- * one window on a real display.
+ * one window on a display `npm run desktop:smoke` chooses — `xvfb-run`'s
+ * virtual one by default (scripts/desktop-smoke.mjs), the developer's own
+ * only under `LIBRARY_SMOKE_HEADED=1`. A suite that puts windows on the
+ * developer's screen gets closed mid-run, and rightly.
  *
  * This is not the browser suite and does not try to be one. Playwright drives a
  * page it started; here the thing under test is the process that starts the
@@ -19,7 +22,7 @@
  * opens a loopback debugging port so the suite can read the setup screen
  * itself.
  *
- * A runner with no display skips: a check that cannot start a window says
+ * A runner with no display and no xvfb skips: a check that cannot start a window says
  * nothing about whether one would open, and failing there would be a lie about
  * the code.
  *

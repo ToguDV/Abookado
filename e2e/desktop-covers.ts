@@ -19,7 +19,7 @@
  * (MAE 19.1 both ways with the raw jacket), so there is no second capture path
  * to keep working.
  *
- * A runner with no display skips, for the reason `desktop.ts` gives: a check
+ * A runner with no display and no xvfb skips, for the reason `desktop.ts` gives: a check
  * that cannot start a window says nothing about whether one would open.
  *
  *   npm run desktop:bundle && npx vite build

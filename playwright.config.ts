@@ -30,7 +30,15 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      /* Headless is stated, not inherited: Playwright defaults to it, and an
+         inherited default is one `--headed` habit away from putting a browser
+         window on the developer's screen mid-work. `PW_HEADED=1` is the
+         deliberate opt-out for watching a failure; nothing runs headed
+         without being asked. */
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: { headless: process.env.PW_HEADED !== '1' },
+      },
     },
   ],
   webServer: [

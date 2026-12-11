@@ -29,8 +29,8 @@
     "desktop:build:mac": "npm run desktop:assets && npm run desktop:bundle && electron-builder --mac dmg",
     "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
-    "desktop:smoke": "tsx e2e/desktop.ts",
-    "desktop:covers": "tsx e2e/desktop-covers.ts"
+    "desktop:smoke": "node scripts/desktop-smoke.mjs e2e/desktop.ts",
+    "desktop:covers": "node scripts/desktop-smoke.mjs e2e/desktop-covers.ts"
   },
   "dependencies": {
     "@fastify/compress": "^8.3.1",
