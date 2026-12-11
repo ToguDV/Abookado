@@ -30,10 +30,11 @@ The table above is empty because nothing technical is queued: gaps 5–9 shipped
 the headless-last-wave ask shipped with them (#62). What remains is not code an agent can write
 or verify from a Linux box. It is recorded here so none of it is mistaken for done:
 
-- **Cut the next release by tag.** Bump `version` in `package.json` by PR, merge, then
-  `git tag vX.Y.Z && git push origin vX.Y.Z`. That push is also the first real run of the
-  macOS and Windows legs of `release.yml` (ADR-0056) — until a tag exists, those installers
-  have been configured and parsed, never built by CI.
+- **Cut releases by tag.** Done for v0.2.0: version bumped by PR (#65), `v0.2.0` pushed, and
+  the three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS`
+  (ADR-0056). The first run failed every leg — the builder tried to publish itself and Vite
+  could not resolve a Windows path (#66) — and because nothing had published yet the tag was
+  moved to the fixed commit and re-pushed. The next release repeats the same two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
