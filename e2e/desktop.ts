@@ -237,20 +237,20 @@ async function freePort(excluding?: number): Promise<number> {
   }
 }
 
-type SetupPage = { alert: string; input: string }
+type SetupPage = { alert: string; host: string; port: string }
 
 type CdpReply = { result?: { result?: { value?: unknown } } }
 
 /**
- * What the setup screen currently shows — its danger alert's text and the
- * address field's value — read over the DevTools protocol, or `null` while
- * there is no page to read yet.
+ * What the setup screen currently shows — its danger alert's text and the two
+ * address fields' values (ADR-0069) — read over the DevTools protocol, or
+ * `null` while there is no page to read yet.
  *
  * One attempt, not a wait: the caller polls, and every failure here (the
  * port not open yet, the target still the dying library window, the socket
  * refused mid-handshake) means "not yet" rather than "broken". The two
  * expressions are the assertions this phase exists for: the alert is the
- * classified failure, address and all, and the field is prefilled with the
+ * classified failure, address and all, and the fields are prefilled with the
  * address that failed — the retry the screen offers starts from it. Titles
  * from `xwininfo` cannot say either, which is why this launch opens the
  * port and the ordinary one does not.
@@ -323,10 +323,13 @@ async function readSetupPage(port: number): Promise<SetupPage | null> {
     const alert = await evaluate(
       "document.querySelector('[role=\"alert\"]')?.textContent ?? ''",
     )
-    const input = await evaluate(
+    const host = await evaluate(
       "document.querySelector('input[name=\"server\"]')?.value ?? ''",
     )
-    return { alert, input }
+    const written = await evaluate(
+      "document.querySelector('input[name=\"port\"]')?.value ?? ''",
+    )
+    return { alert, host, port: written }
   } catch {
     return null
   } finally {
@@ -495,9 +498,12 @@ async function main(): Promise<void> {
           `${page === null ? 'no setup page read' : `alert was ${JSON.stringify(page.alert)}`}\n${appLog.join('')}`,
       )
     }
-    if (page.input !== deadOrigin) {
+    /* the port is its own field, so the address that failed is what the two
+       fields compose back into (ADR-0069) */
+    const shown = page.port === '' ? page.host : `${page.host}:${page.port}`
+    if (shown !== deadOrigin) {
       throw new Error(
-        `the setup field holds ${JSON.stringify(page.input)}, not the address that failed (${deadOrigin})`,
+        `the setup fields hold ${JSON.stringify(shown)}, not the address that failed (${deadOrigin})`,
       )
     }
     /* `startsWith`, not equality: `windowTitles` reads to a line's last quote, so its entries carry the class and instance behind the title — the title itself is the prefix */

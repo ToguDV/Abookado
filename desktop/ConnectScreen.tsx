@@ -14,6 +14,7 @@ import {
   type DesktopState,
   type LoadFailure,
 } from './lib/bridge'
+import { composeAddress, splitAddress } from '../shared/serverAddress'
 
 /* constant for the life of the page: this bundle is either in the app or not.
    The shell's screen is built by `vite.desktop.config.ts` into `dist-desktop/`
@@ -50,7 +51,12 @@ const PLAIN_HTTP = /^http:\/\//i
  */
 export function ConnectScreen() {
   const [state, setState] = useState<DesktopState | null>(null)
-  const [address, setAddress] = useState('')
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('')
+  /* the two address fields are prefilled once, on mount: a slow `readState`
+     must not wipe what somebody is already typing, so any keystroke in either
+     field wins over the saved server from then on */
+  const typed = useRef(false)
   const [phase, setPhase] = useState<Phase>('idle')
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -80,9 +86,10 @@ export function ConnectScreen() {
            is empty, because it is the one this window reopened to ask about
            — the saved address can be the same server in another spelling,
            and the failure's origin is the canonical one the window loaded */
-        setAddress((current) =>
-          current.trim() ? current : (next.loadFailure?.address ?? next.server ?? ''),
-        )
+        const known = next.loadFailure?.address ?? next.server ?? ''
+        const split = splitAddress(known)
+        setHost((current) => (current.trim() || typed.current ? current : split.host))
+        setPort((current) => (current.trim() || typed.current ? current : split.port))
       })
       .catch((error: unknown) => {
         if (live) setNotice({ tone: 'danger', message: describe(error) })
@@ -100,7 +107,7 @@ export function ConnectScreen() {
     event.preventDefault()
     if (phase !== 'idle' || leaving.current) return
 
-    const candidate = address.trim()
+    const candidate = composeAddress(host, port, 'https')
     setFieldError(null)
     setNotice(null)
     /* a fresh attempt supersedes the failure that reopened this window: if
@@ -153,8 +160,8 @@ export function ConnectScreen() {
 
   if (!IN_DESKTOP) return <NotTheApp />
 
-  const typed = address.trim()
-  const plainHttp = PLAIN_HTTP.test(typed) && !LOOPBACK.test(typed)
+  const typedAddress = composeAddress(host, port, 'https')
+  const plainHttp = PLAIN_HTTP.test(typedAddress) && !LOOPBACK.test(typedAddress)
   const busy = phase !== 'idle'
 
   return (
@@ -230,7 +237,7 @@ export function ConnectScreen() {
                   notice.connectAnyway ? (
                     <Button
                       variant="secondary"
-                      onClick={() => void open(notice.connectAnyway ?? typed)}
+                      onClick={() => void open(notice.connectAnyway ?? typedAddress)}
                     >
                       Connect anyway
                     </Button>
@@ -252,31 +259,57 @@ export function ConnectScreen() {
             noValidate
             className="rounded-2xl bg-paper p-5 ring-1 ring-inset ring-line/80 shadow-lift"
           >
-            <TextField
-              label="Server address"
-              name="server"
-              type="url"
-              inputMode="url"
-              autoComplete="url"
-              autoCapitalize="none"
-              spellCheck={false}
-              autoFocus
-              required
-              icon={<Globe size={14} aria-hidden />}
-              placeholder="https://library.example"
-              value={address}
-              error={fieldError ?? undefined}
-              hint={
-                plainHttp
-                  ? 'Plain http travels unencrypted: use https unless this is a machine on your own network.'
-                  : 'A domain, or an address with a port. The library answers at the address itself, not inside a folder.'
-              }
-              readOnly={busy}
-              onChange={(event) => {
-                setAddress(event.target.value)
-                setFieldError(null)
-              }}
-            />
+            <div className="flex flex-col gap-4">
+              <TextField
+                label="Server address"
+                name="server"
+                type="url"
+                inputMode="url"
+                autoComplete="url"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus
+                required
+                icon={<Globe size={14} aria-hidden />}
+                placeholder="https://library.example"
+                value={host}
+                error={fieldError ?? undefined}
+                hint={
+                  plainHttp
+                    ? 'Plain http travels unencrypted: use https unless this is a machine on your own network.'
+                    : 'A domain, or a machine on your network. The library answers at the address itself, not inside a folder.'
+                }
+                readOnly={busy}
+                onChange={(event) => {
+                  typed.current = true
+                  setHost(event.target.value)
+                  setFieldError(null)
+                }}
+              />
+
+              {/* The port is its own field because it is the part of an
+                  address the deployment owns, not the domain (ADR-0069).
+                  Empty means the address decides: https keeps 443, http is
+                  whatever the host was given. */}
+              <TextField
+                label="Port"
+                name="port"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={5}
+                placeholder="8787"
+                value={port}
+                hint="Leave it empty and the address decides: https keeps 443, http gets 8787."
+                readOnly={busy}
+                onChange={(event) => {
+                  typed.current = true
+                  setPort(event.target.value)
+                  setFieldError(null)
+                }}
+              />
+            </div>
 
             <Button type="submit" className="mt-5 w-full" disabled={busy}>
               {phase === 'probing' ? 'Checking…' : phase === 'connecting' ? 'Opening…' : 'Connect'}

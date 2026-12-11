@@ -2,7 +2,6 @@
   "expo": {
     "name": "Abookado",
     "slug": "abookado",
-    "version": "0.3.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",

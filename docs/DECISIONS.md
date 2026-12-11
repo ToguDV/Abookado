@@ -3885,3 +3885,142 @@ nothing here forbids CI from using one.
   The exemption is permission for the future, not a job in the present.
 
 ---
+
+## ADR-0069 — The port is its own field, in both clients' setup
+
+**Status** Accepted · 2026-12-11
+
+**Context.** Each client asked for one address and parsed a port out of it: `nas:8080` on the
+desktop, `192.168.1.10:8080` on the phone. The default was the API's own 8787 for `http` and
+443 for `https`, and both clients accepted an explicit port — but only if the owner remembered
+where the colon went and typed it inside the address. The setup screens' own hints had to
+teach it ("a domain, or an address with a port"), and the field is the first thing a new
+install sees. A deployment that publishes the container on 8080 (`LIBRARY_PORT`) or behind a
+proxy on 8443 is a normal deployment, not an advanced one, and its port is not an edit of the
+owner's domain — it is a second fact. The `host:port` spelling also collided with the shell's
+own scheme detection: `nas:8080` parses as the scheme `nas` and the path `8080`, so a
+single-label LAN box had to be written with its scheme to be accepted at all.
+
+**Decision.**
+
+- **Two fields, one address.** The setup screens — `desktop/ConnectScreen.tsx` and
+  `mobile/screens/SetupScreen.tsx` — ask for **Server address** and **Port**, and compose them
+  into the one string their own parser validates. The address field still accepts a port, so
+  an existing saved server keeps working: the port field is an override, and on open it is
+  prefilled by splitting the saved address.
+- **The shape is shared, the scheme is not.** `shared/serverAddress.ts` holds the two pure
+  rules, `splitAddress` (a canonical address → host + port) and `composeAddress` (host + port +
+  a default scheme → the address to parse). The clients differ only in that default: the phone
+  makes a bare host `http` (a LAN box), the shell makes it `https` (a domain) — the difference
+  ADR-0049 already records. Nothing else about the two forms may drift.
+- **A port in its own field is not the `host:port` ambiguity.** `composeAddress` makes the
+  scheme explicit when it appends a port to a scheme-less host, so `nas` + `8080` is
+  `https://nas:8080` on the desktop and `http://nas:8080` on the phone. The old "write the
+  scheme out for a single-label name" rule is gone from the owner's way: it was a consequence
+  of the ambiguity, and the ambiguity no longer exists once the fields are separate.
+- **An out-of-range port gets the port's own sentence, not "unreadable address".** `new URL()`
+  throws on `:70000` before any rule can say why, so each validator checks the written port
+  before parsing: the phone's existing `port` refusal, and a new one on the shell
+  (`'A port has to be a number between 1 and 65535.'`). What 8787 means is unchanged: the
+  default for a port-less `http` address on the phone, and only that.
+
+**Consequences.**
+
+- Nothing in the wire, the server or the stored formats changed: `desktop.json` and the phone's
+  secure store keep one canonical address string, so an install that never touches the port
+  field behaves exactly as before.
+- The split is lossy for one case only — an `https` address whose written port was 443
+  serialises without it, so the port field opens empty and the address decides. That is the
+  same address, and it is what the origin parser has always done.
+- Both suites carry the round trip (split → compose → the same string) and the refusal:
+  `mobile/test/config.test.ts` and `electron/config.test.ts`. The shared module has no suite of
+  its own on purpose — each client proves the half it owns, with the scheme it actually uses.
+
+---
+
+## ADR-0070 — A written scheme keeps its own port; only a bare host gets 8787
+
+**Status** Accepted · 2026-12-11 · amends ADR-0049 and ADR-0069's port default
+
+**Context.** The phone's address rules made every port-less `http` address mean the API's own
+8787: `192.168.1.10` became `http://192.168.1.10:8787`, which is right, but `http://library.vpn`
+became `http://library.vpn:8787` too — and `http://` written out means port 80. Somebody behind
+a VPN or a plain proxy who typed the scheme they were actually served on was silently moved to a
+port that is not listening there, and the failure looked like a dead server. ADR-0049 gave the
+phone an `http` default because a LAN box is what it usually points at; that default is about a
+*guess*, and a written scheme is not a guess.
+
+**Decision.**
+
+- **The default port follows the spelling.** `192.168.1.10` (no scheme) is still
+  `http://192.168.1.10:8787` — the LAN box behind the router, which is this API. `http://host`
+  keeps 80 and `https://host` keeps 443, because the owner said which scheme they are served
+  on. A port written anywhere (`host:8080`, `http://host:8080`, or the port field) still wins
+  over all of it.
+- **The setup screen says so.** Both hints name the rule: the address hint that a bare host
+  answers on 8787, the port hint that empty means a bare host gets 8787 while `http://` keeps 80
+  and `https://` keeps 443.
+- **Nothing else moves.** The desktop shell never had this default (a bare host there is
+  `https`, and `https` keeps 443), the stored address is still one canonical origin, and
+  `DEFAULT_HTTP_PORT` stays a single constant with a narrower meaning.
+
+**Consequences.**
+
+- A server reached as `http://library.vpn` now works without the owner appending a port that
+  the address did not have. The rule costs one condition, not a second code path: `new URL()`
+  already treats a written `http:` as port 80 once nothing overrides it.
+- An address saved before this change is canonical (`http://192.168.1.10:8787`), so the setup
+  screen opens on the same server: the port is there, written, and composing it back is a
+  no-op. Clearing that port field is the one place the new rule is visible — an `http://` host
+  then means 80, which is the point.
+- The test table carries both halves: the bare host on 8787, and `http://` / `https://` on their
+  own ports with and without an explicit one.
+
+---
+
+## ADR-0071 — An address is asked before a password is
+
+**Status** Accepted · 2026-12-11
+
+**Context.** The phone's setup screen stored any address that *parsed* and moved straight to the
+sign-in form. Whether anything was listening at that address was learned by `POST
+/api/auth/device` — the first request that carries a password — after the owner had typed one,
+and a wrong port reached that form as a 20 s timeout with the password already spent. The
+desktop shell has never worked that way: `electron/probe.ts` asks `/api/health` before a window
+opens, and the setup screen turns its verdict into *No library answered* plus *Connect anyway*
+(ADR-0055). The phone had the same route and never asked.
+
+**Decision.**
+
+- **The phone asks the address first.** `probeServer` in `mobile/lib/api.ts` calls
+  `GET /api/health` — the one route that answers without a credential — with a 6 s ceiling
+  instead of the 20 s a request gets, because this runs while somebody waits on a form.
+  `SetupScreen` runs it after the address validates and **before** `setServer` stores anything:
+  an address nothing answers is not saved and does not open the sign-in form. The sentence
+  stays under the fields, so the fix is at hand.
+- **Three failures, three sentences.** Nothing answered (the address, the port or the server:
+  the one the owner can act on), something answered and is not a library (an HTTP status —
+  usually a port that belongs to another service), and a library that answered `ok: false`
+  (not ready). Collapsing them into "could not connect" is what sends people hunting for the
+  wrong problem.
+- **The sign-in form repeats the check, quietly.** `LoginScreen` probes on mount and shows the
+  same sentence when the stored server stopped answering. It does not block the form: a
+  password typed while the network came back must still work, and the form's own error path is
+  unchanged.
+- **The probe carries no token.** It runs before one exists, and `/api/health` is public by
+  design (`server/app.ts`). The desktop's probe stays as it is — it classifies more (DNS,
+  refused, TLS, a certificate this machine refuses) because it feeds a window that must explain
+  why it did not open (ADR-0055).
+
+**Consequences.**
+
+- A wrong address costs a 6 s wait and a sentence under the field, not a password, a request
+  and a 20 s timeout. A right one costs one extra round trip on setup and on sign-in — both
+  against a box on a LAN.
+- The setup screen can no longer store a server that is down. That is the point, and it is also
+  the cost: setting the phone up while the server is off is not possible, and the sentence says
+  why.
+- `mobile/test/api.test.ts` pins the three verdicts and that no `Authorization` header is sent;
+  the desktop's `probe.test.ts` keeps its own table.
+
+---

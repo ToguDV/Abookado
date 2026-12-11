@@ -64,6 +64,16 @@ export class ApiError extends Error {
 /** 20 s: the time a LAN request may take before the app stops waiting. */
 export const REQUEST_TIMEOUT_MS = 20_000
 
+/**
+ * 6 s: how long asking whether a library answers may take. It runs before a
+ * password is typed, so it is deliberately shorter than a request: an address
+ * nobody is listening on has to say so quickly, not hold the form for 20 s.
+ */
+export const PROBE_TIMEOUT_MS = 6_000
+
+/** What `/api/health` answers: the server is up and this is a library. */
+export type HealthResponse = { ok: boolean }
+
 /** The route's ceiling (`ANNOTATION_PAGE_SIZE_MAX` in `server/reader/repository.ts`). */
 const ANNOTATION_PAGE_LIMIT = 500
 
@@ -204,6 +214,11 @@ export class ApiClient {
   /** The session behind the stored token, or a `401` the provider signs out on. */
   me(): Promise<SessionInfo> {
     return this.request<SessionInfo>('/api/auth/me')
+  }
+
+  /** `GET /api/health`: the one route that answers without a credential. */
+  health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>('/api/health')
   }
 
   async listDevices(): Promise<DeviceInfo[]> {
@@ -405,3 +420,38 @@ export function libraryErrorMessage(error: unknown): string {
 
 /** The ladder `coverUrl` accepts, re-exported so a screen renders no literal. */
 export { COVER_WIDTHS }
+
+/**
+ * Does a library answer at this address, before any credential is asked for?
+ *
+ * `POST /api/auth/device` is the first request the sign-in form makes, and a
+ * wrong address, a closed port or a dead box all reach it as the same 20 s
+ * timeout — after the owner has typed a password. This asks `/api/health`
+ * first, which needs no credential, so the answer is about the address.
+ *
+ * Returns `null` when a library answered, and the sentence the form shows when
+ * it did not. Three failures are told apart because they call for three
+ * different fixes: nothing answered, something answered and it is not a
+ * library, and a library answered that says it is not healthy.
+ */
+export async function probeServer(address: string, fetchImpl?: FetchLike): Promise<string | null> {
+  let health: HealthResponse
+
+  try {
+    health = await new ApiClient({
+      baseUrl: address,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      fetch: fetchImpl,
+    }).health()
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.status > 0) {
+      return `A server answered at ${address}, but it is not a library (HTTP ${failure.status}). Check the port: it may belong to something else.`
+    }
+    return `Nothing answered at ${address}. Check the address, the port and that the server is running.`
+  }
+
+  if (health.ok !== true) {
+    return `The library at ${address} answered that it is not ready. Try again in a moment.`
+  }
+  return null
+}

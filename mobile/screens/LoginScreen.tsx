@@ -7,7 +7,7 @@
  * says so — "it did not work" would send the owner hunting for a typo in a
  * password that was right.
  */
-import { useLayoutEffect, useState, type JSX } from 'react'
+import { useEffect, useLayoutEffect, useState, type JSX } from 'react'
 import {
   KeyboardAvoidingView,
   Platform,
@@ -17,6 +17,7 @@ import {
   View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { probeServer } from '../lib/api'
 import { useRootNavigation } from '../lib/navigation'
 import { useSession } from '../lib/session'
 import { fonts } from '../theme/fonts'
@@ -35,6 +36,20 @@ export function LoginScreen(): JSX.Element {
   const [localError, setLocalError] = useState<string | null>(null)
   /* A sentence about a password typed against a different server is stale. */
   const [ignoreSessionError, setIgnoreSessionError] = useState(false)
+  /* The address is checked before this form is answered: an address nothing
+     listens on is the one failure a password cannot fix (ADR-0071). */
+  const [unreachable, setUnreachable] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (baseUrl === null) return
+    let live = true
+    void probeServer(baseUrl).then((sentence) => {
+      if (live) setUnreachable(sentence)
+    })
+    return () => {
+      live = false
+    }
+  }, [baseUrl])
 
   useLayoutEffect(() => {
     navigation.setOptions({ title: 'Sign in' })
@@ -59,6 +74,9 @@ export function LoginScreen(): JSX.Element {
   }
 
   const message = localError ?? (ignoreSessionError ? null : error)
+  /* the address's own sentence outranks nothing the form has to say about a
+     password: it is the one failure typing cannot fix */
+  const notice = message ?? unreachable
 
   return (
     <KeyboardAvoidingView
@@ -145,7 +163,7 @@ export function LoginScreen(): JSX.Element {
           />
         </View>
 
-        {message === null ? null : (
+        {notice === null ? null : (
           <Text
             accessibilityRole="alert"
             style={{
@@ -155,7 +173,7 @@ export function LoginScreen(): JSX.Element {
               lineHeight: type.meta.lineHeight,
             }}
           >
-            {message}
+            {notice}
           </Text>
         )}
 

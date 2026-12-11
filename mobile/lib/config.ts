@@ -3,9 +3,12 @@
  *
  * Ported from `electron/config.ts`, with two differences the form factor asks
  * for: a bare host gets `http://`, because a personal library on a LAN is what
- * the address usually is, and a port-less `http` address defaults to `8787`,
- * the API's own port. `https` keeps its implicit 443: a reverse proxy in front
- * of the VPS is the other half of the same deployment (ADR-0049).
+ * the address usually is, and that bare host also gets the API's own port
+ * `8787` — writing no scheme means "the LAN box behind the router", which is
+ * this server's default. A scheme that **was** written is taken at its word,
+ * port included: `http://library.vpn` is port 80 and `https://library.vpn` is
+ * 443, because a reverse proxy in front of the VPS is the other half of the
+ * same deployment (ADR-0049, amended by ADR-0070).
  *
  * The rules are the shell's, and for the same reasons:
  *
@@ -19,8 +22,12 @@
  * Nothing here imports React Native: the rules are testable with plain Node,
  * and the sign-in form asks them before it makes a request.
  */
+import { composeAddress as composeWithScheme, splitAddress as splitCanonical } from '../../shared/serverAddress.ts'
 
-/** The API's port, and the one an `http` address without a port means. */
+/**
+ * The API's port, and the one a **bare** host means: `192.168.1.10` is
+ * `http://192.168.1.10:8787`. A written scheme keeps its own port.
+ */
 export const DEFAULT_HTTP_PORT = 8787
 
 /** A validated server: no trailing slash, no default port, no sub-path. */
@@ -126,6 +133,14 @@ export function validateBaseUrl(raw: string): { server: ServerAddress } | { erro
 
   const candidate = SCHEME.test(trimmed) ? trimmed : `http://${trimmed}`
 
+  /* A port out of range is the owner's number, not an unreadable address: the
+     URL parser throws on it, so it is answered here, before parsing, with the
+     sentence the port field shows under itself (ADR-0069). */
+  const written = explicitPort(candidate)
+  if (written !== null && (Number(written) < 1 || Number(written) > 65535)) {
+    return { error: new BaseUrlError('port') }
+  }
+
   let url: URL
   try {
     url = new URL(candidate)
@@ -153,13 +168,13 @@ export function validateBaseUrl(raw: string): { server: ServerAddress } | { erro
   if (url.hash !== '') return { error: new BaseUrlError('fragment') }
   if (url.pathname !== '/') return { error: new BaseUrlError('sub-path', url.pathname) }
 
-  const written = explicitPort(candidate)
-  if (written !== null && (Number(written) < 1 || Number(written) > 65535)) {
-    return { error: new BaseUrlError('port') }
+  /* No port written: a **bare** host is the LAN box behind the router, so it
+     gets the API's own 8787. A scheme that was written is taken at its word —
+     `http://library.vpn` is port 80, and a proxy in front of the VPS keeps 443
+     (ADR-0049, amended by ADR-0070). */
+  if (written === null && url.protocol === 'http:' && !SCHEME.test(trimmed)) {
+    url.port = String(DEFAULT_HTTP_PORT)
   }
-
-  /* no port written: an http server is the API's own 8787, https is 443 */
-  if (written === null && url.protocol === 'http:') url.port = String(DEFAULT_HTTP_PORT)
 
   /* `origin` is the ASCII serialisation: scheme, host and non-default port,
      no trailing slash, no credentials, no path — what Settings prints */
@@ -172,6 +187,35 @@ export function validateBaseUrl(raw: string): { server: ServerAddress } | { erro
       hostname: url.hostname,
     },
   }
+}
+
+/**
+ * The address and the port, as the setup form holds them.
+ *
+ * The port is its own field because it is the one part of an address that is
+ * the owner's deployment and not the owner's domain: a box behind a proxy
+ * answers on 443, this API answers on 8787, a container published on 8080
+ * answers on 8080. The shape is the one the desktop shell asks for too
+ * (`shared/serverAddress.ts`, ADR-0069) — the phone forks the scheme, not the
+ * fields.
+ */
+export function splitAddress(raw: string): { host: string; port: string } {
+  const result = validateBaseUrl(raw)
+  /* an address that does not parse is the field's own text, untouched: a form
+     that rewrites what it could not read loses what the owner typed */
+  if ('error' in result) return { host: raw.trim(), port: '' }
+  return splitCanonical(result.server.address)
+}
+
+/**
+ * The one address the rules above see, built from the two fields.
+ *
+ * An empty port leaves the host to decide, exactly as a single field always
+ * did: `http` gets 8787, `https` keeps 443. A port written into the host is
+ * kept too — the field is an override, not the only way in.
+ */
+export function composeAddress(host: string, port: string): string {
+  return composeWithScheme(host, port, 'http')
 }
 
 /** The same rules, as a string a stored address can be compared against. */

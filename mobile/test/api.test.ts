@@ -1,7 +1,14 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ApiClient, ApiError, COVER_WIDTHS, libraryErrorMessage, signInErrorMessage } from '../lib/api.ts'
+import {
+  ApiClient,
+  ApiError,
+  COVER_WIDTHS,
+  libraryErrorMessage,
+  probeServer,
+  signInErrorMessage,
+} from '../lib/api.ts'
 
 const BASE_URL = 'http://192.168.1.10:8787'
 
@@ -198,4 +205,48 @@ test('the cover ladder comes from shared/books.ts, and the URL carries the rung'
   assert.equal(client.coverUrl(4), `${BASE_URL}/api/books/4/cover?v=0`)
   assert.equal(client.fileUrl(4), `${BASE_URL}/api/books/4/file`)
   assert.equal(client.fileHeaders().authorization, 'Bearer ldt_test')
+})
+
+test('the probe answers null when a library says it is healthy', async () => {
+  let asked = ''
+  const sentence = await probeServer(BASE_URL, async (url) => {
+    asked = url
+    return json({ ok: true })
+  })
+
+  assert.equal(sentence, null)
+  assert.equal(asked, `${BASE_URL}/api/health`, 'the one route that needs no token')
+})
+
+test('the probe names the address when nothing answers there', async () => {
+  /* a closed port, a wrong host and a dead box are one answer for a form */
+  const sentence = await probeServer(BASE_URL, async () => {
+    throw new Error('ECONNREFUSED')
+  })
+
+  assert.match(sentence ?? '', /Nothing answered at http:\/\/192\.168\.1\.10:8787/)
+  assert.match(sentence ?? '', /port/)
+})
+
+test('a server that answers but is not a library says so', async () => {
+  const sentence = await probeServer(BASE_URL, async () => json({ error: 'not_found' }, 404))
+
+  assert.match(sentence ?? '', /not a library \(HTTP 404\)/)
+})
+
+test('a library that answers unhealthy is not a green light', async () => {
+  const sentence = await probeServer(BASE_URL, async () => json({ ok: false }))
+
+  assert.match(sentence ?? '', /not ready/)
+})
+
+test('the probe never carries a token: it runs before there is one', async () => {
+  let seen: RequestInit | undefined
+  await probeServer(BASE_URL, async (_url, init) => {
+    seen = init
+    return json({ ok: true })
+  })
+
+  const headers = (seen?.headers ?? {}) as Record<string, string>
+  assert.equal('authorization' in headers, false)
 })
