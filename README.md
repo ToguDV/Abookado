@@ -244,7 +244,9 @@ client, not a copy (ADR-0050, ADR-0051).
 
 ```bash
 npm run desktop:dev     # vite + api + the window, one command (hot reload)
-npm run desktop:build   # deb + AppImage in dist-packages/
+npm run desktop:build   # deb + AppImage in dist-packages/ (on Linux)
+npm run desktop:build:mac # the dmg, on macOS
+npm run desktop:build:win # the NSIS installer, on Windows
 npm run desktop:check   # shell types, then the address, probe, policy and asset tests
 npm run desktop:assets  # only the first-run screen, into dist-desktop/
 npm run desktop:bundle  # esbuild: dist-electron/main.cjs and preload.cjs
@@ -263,8 +265,8 @@ login screen is part of what it proves (see `.env.example`).
 
 The first run asks for one address and saves it as `desktop.json` in `~/.config/Library` — the
 app's own profile, which is also where Chromium keeps the session cookie and the worker cache;
-`LIBRARY_URL` overrides the address for a run and is never written back. Linux only for now: `deb`
-and `AppImage`. What the window will and will not do — the navigation and download policy, the
+`LIBRARY_URL` overrides the address for a run and is never written back. Three platforms: `deb` and `AppImage` on Linux, a `dmg` on macOS and an
+assisted per-user NSIS installer on Windows, each built on its own OS. What the window will and will not do — the navigation and download policy, the
 menu, and why the library window gets no preload — is in
 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) § *Desktop shell*; why it is shaped that way is
 ADR-0050, and why it is Electron is ADR-0051.
@@ -278,10 +280,14 @@ git push origin vX.Y.Z
 ```
 
 `.github/workflows/release.yml` refuses a tag that disagrees with `package.json`, runs
-`desktop:check`, packages with `desktop:build`, writes `SHA256SUMS` and creates the GitHub
-Release with the `.deb`, the AppImage and the sums attached; re-running it replaces the assets
-instead of duplicating the release. A pull-request build never packages — only the tag ships
-(ADR-0054).
+`desktop:check` on each of three OS runners, packages with that OS's `desktop:build` script
+(`desktop:build`, `desktop:build:mac`, `desktop:build:win`), and a publish job that needs all
+three legs writes one `SHA256SUMS` over every installer and creates the GitHub Release with
+the `.deb`, the AppImage, the `.dmg`, the `.exe` and the sums attached; re-running it replaces
+the assets instead of duplicating the release. A pull-request build never packages — only the
+tag ships (ADR-0054, ADR-0056). The installers are unsigned: macOS asks its usual
+unknown-developer question on first open and Windows SmartScreen warns about an unknown
+publisher, until the owner signs them with real certificates (ADR-0056).
 
 ### Catalogue API
 
@@ -571,7 +577,8 @@ electron/
   menu.ts                 reload, reload from server, zoom, full screen, change server, quit
   preload.ts              contextBridge → window.libraryDesktop, the setup window only
   assets/icon.png         the 512 px icon electron-builder draws the Linux sizes from
-electron-builder.yml      deb + AppImage, appId dev.library.desktop, into dist-packages/
+  assets/icon.icns        the macOS icon set, up to 1024 px (icon.ico likewise for Windows)
+electron-builder.yml      deb + AppImage, dmg and NSIS installer, appId dev.library.desktop, into dist-packages/
 tsconfig.electron.json    the shell's own tsc project: ES2023, node types
 components/
   index.html              sheet entry, served at /components
@@ -647,7 +654,7 @@ perf/
 scripts/
   docker-smoke.sh         what the deployment promises, checked over HTTP against the containers
   check-tokens.mjs        guard against off-scale type, motion, layers and colors
-  make-icons.mjs          draws the icons from palette.json, no dependency
+  make-icons.mjs          draws the web and desktop icons from palette.json, no dependency
   check-links.mjs         guard against relative links in Markdown pointing at nothing
   electron-build.mjs      bundles electron/ into dist-electron/ (main + preload, CJS)
   desktop-dev.mjs         the shell's dev loop: vite + api + bundle + window, one command
@@ -657,7 +664,7 @@ docs/
   CONVENTIONS.md          the component contract, API shape, accessibility checklist
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
-  workflows/release.yml   on a v*.*.* tag: version guard, desktop:check, deb + AppImage, checksums, GitHub Release
+  workflows/release.yml   on a v*.*.* tag: version guard, then a Linux/macOS/Windows packaging matrix, one SHA256SUMS, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
 ```
@@ -672,7 +679,7 @@ against its base and decides; `build`, `smoke`, `desktop` and `docs` are guarded
 | `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed | `node scripts/check-links.mjs`, dependency-free, a few seconds |
-| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb` and AppImage when a `v*.*.*` tag is pushed |
+| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
 
 The workflow itself has no `paths:` filter on purpose. A workflow that does not run cannot report
 its required check, and a PR waiting on a check that will never appear is stuck forever — so the

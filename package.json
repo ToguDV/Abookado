@@ -26,6 +26,8 @@
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:bundle": "node scripts/electron-build.mjs",
     "desktop:build": "npm run desktop:assets && npm run desktop:bundle && electron-builder --linux deb appimage",
+    "desktop:build:mac": "npm run desktop:assets && npm run desktop:bundle && electron-builder --mac dmg",
+    "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
     "desktop:smoke": "tsx e2e/desktop.ts",
     "desktop:covers": "tsx e2e/desktop-covers.ts"

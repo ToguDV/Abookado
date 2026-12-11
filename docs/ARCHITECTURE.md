@@ -309,9 +309,17 @@ sentence and the failing address on it, the library window closed rather than ke
 error page behind it; an offline boot the worker answers is a successful load and never reaches
 that path, and the setup window's own `app://` loads have no handler to recurse into (ADR-0055).
 
-Linux only: `deb` and `AppImage` from electron-builder into `dist-packages/` (gap 9) — locally
-by `desktop:build`, or by `.github/workflows/release.yml` from a `v*.*.*` tag, which adds
-`SHA256SUMS` and publishes the GitHub Release (ADR-0054).
+Three platforms, each packaged on a runner of its own OS: `deb` and `AppImage` on Linux, a
+`dmg` on macOS, and an assisted per-user NSIS installer on Windows, all from `electron-builder`
+into `dist-packages/` with the icon set each platform requires (`icon.png`, `icon.icns`,
+`icon.ico`, redrawn by `scripts/make-icons.mjs`) — locally by `desktop:build` (or
+`desktop:build:mac` / `desktop:build:win`), or by `.github/workflows/release.yml` from a
+`v*.*.*` tag, whose three-leg matrix builds each installer where its tools live and whose
+publish job adds one `SHA256SUMS` over all of them and creates the GitHub Release (ADR-0054,
+ADR-0056). The builds are unsigned — macOS states `identity: null` and `notarize: false`
+explicitly so CI never half-signs, and Windows simply configures no signing — so Gatekeeper
+and SmartScreen each ask their unknown-publisher question until the owner signs with real
+certificates, which is a manual step, not a build setting (ADR-0056).
 `e2e/desktop.ts` is its check — a real API, a throwaway library, the bundled app, and a window
 whose title `xwininfo` reads back — because Playwright drives a browser and this is a process of
 its own.
@@ -531,8 +539,4 @@ this list by number.
    (`onZoom`). The formula predates the touch path, and no test opens a fixed-layout EPUB at all.
    Found reviewing the touch fix (#46).
 
-9. The desktop shell ships for Linux only. macOS and Windows need their own `electron-builder`
-   targets, the icon set each of them requires (`electron/assets/icon.png` is one 512 px PNG
-   today) and a CI matrix; the process itself is portable — `CmdOrCtrl` accelerators, every path
-   from `app.getPath` — so the work is packaging, not design. Found while building ADR-0050;
-   unchanged by the port (ADR-0051).
+

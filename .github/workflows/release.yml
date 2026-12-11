@@ -5,9 +5,11 @@ name: Release
 # refuses a tag that disagrees with package.json (electron-builder names the
 # artifacts from package.json, so a mismatch would publish 0.1.0 packages under
 # a v0.2.0 tag — the version in the file name is the only version a download
-# carries), packages the deb and AppImage with the same `desktop:build` a local
-# release uses, checksums them, and creates the GitHub Release. Re-running a
-# finished release replaces its assets instead of failing on a duplicate.
+# carries), packages the deb and AppImage, the macOS dmg and the Windows NSIS
+# installer — each on a runner of its own OS, because a dmg needs hdiutil and
+# rcedit/NSIS are Windows citizens — checksums every artifact, and creates the
+# GitHub Release. Re-running a finished release replaces its assets instead of
+# failing on a duplicate.
 #
 # PR CI never packages: ci.yml's desktop job builds the two bundles and smokes
 # the window. Packaging happens only here, on the tag, from the merged commit
@@ -19,11 +21,13 @@ on:
     tags:
       - "v*.*.*"
 
-# The one workflow that writes: creating a release and uploading its assets is
-# contents, and the default read-only token cannot. Scoped to this file, so
-# ci.yml keeps `contents: read` and no other job gains the right.
+# Read-only by default, and the one job that writes says so itself: creating a
+# release and uploading its assets is contents, and the default read-only token
+# cannot. Scoped to the publish job, so the three packaging legs — the ones
+# that run `npm ci` — never hold a write token, and ci.yml keeps
+# `contents: read` as well.
 permissions:
-  contents: write
+  contents: read
 
 # A release is never cancelled mid-upload; a second push of the same tag queues
 # behind the first instead of racing it.
@@ -32,10 +36,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: deb + AppImage
-    runs-on: ubuntu-latest
+  package:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      # One leg failing names its OS in the run summary; cancelling the other
+      # two would only hide whether they were fine, and the publish job needs
+      # all three either way.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            build: npm run desktop:build
+          - os: macos-latest
+            build: npm run desktop:build:mac
+          - os: windows-latest
+            build: npm run desktop:build:win
     steps:
       - uses: actions/checkout@v4
 
@@ -46,8 +63,11 @@ jobs:
 
       # The tag is the release's name and package.json is the artifact's. They
       # are written in different places by different commands, so nothing keeps
-      # them equal but this check.
+      # them equal but this check. `shell: bash` because the Windows runner's
+      # default shell is PowerShell, which would read the parameter expansion
+      # below as something else entirely; Git Bash ships with the runner.
       - name: The tag is the package version
+        shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
           version="$(node -p "require('./package.json').version")"
@@ -66,28 +86,72 @@ jobs:
       - name: Shell types and tests
         run: npm run desktop:check
 
-      # Shell screen + bundle + electron-builder: identical to cutting the
-      # release by hand (ADR-0054), deb and AppImage into dist-packages/.
-      - name: Package deb and AppImage
-        run: npm run desktop:build
+      # Shell screen + bundle + electron-builder for this leg's OS: identical
+      # to cutting that platform's release by hand (ADR-0054, ADR-0056). The
+      # macOS leg builds unsigned (`identity: null`, `notarize: false` in
+      # electron-builder.yml), so it needs no certificate in the keychain and
+      # no Apple credentials in the environment; the Windows leg stamps its
+      # icon with the rcedit electron-builder ships.
+      - name: Package
+        run: ${{ matrix.build }}
 
+      # Only the installers travel. electron-builder also leaves `.blockmap`
+      # sidecars for its differential-update machinery, and this app has no
+      # auto-updater to consume one (nothing in `electron/` imports it), so
+      # they stay in the leg's workspace instead of becoming release assets
+      # nobody can use — and SHA256SUMS below then covers every published file.
+      # `error` rather than `ignore` for the missing patterns as a whole: a leg
+      # that built nothing uploads nothing and fails here, by its own name.
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: library-${{ matrix.os }}
+          path: |
+            dist-packages/*.deb
+            dist-packages/*.AppImage
+            dist-packages/*.dmg
+            dist-packages/*.exe
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # All three legs, merged into one directory: artifact names are unique
+      # per OS, and the file names inside cannot collide, because every one
+      # carries its platform's extension.
+      - name: Collect the installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-packages
+          merge-multiple: true
+
+      # One sums file over all four artifacts, whichever OS built them — the
+      # extensions are the list, kept in step with the upload patterns above
+      # and the asset list below. `needs: package` is what guarantees every
+      # glob matches a real file.
       - name: Checksums
         run: |
           cd dist-packages
-          sha256sum *.deb *.AppImage > SHA256SUMS
+          ls -l
+          sha256sum *.deb *.AppImage *.dmg *.exe > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
       # gh ships with the runner, so publishing needs no third-party release
-      # action — the token comes from `permissions` above. An existing release
-      # (a re-run) gets fresh assets with --clobber; a new one is created from
-      # the pushed tag with generated notes.
+      # action — the token comes from `permissions` on this job. An existing
+      # release (a re-run) gets fresh assets with --clobber; a new one is
+      # created from the pushed tag with generated notes.
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          assets=(dist-packages/*.deb dist-packages/*.AppImage dist-packages/SHA256SUMS)
+          assets=(dist-packages/*.deb dist-packages/*.AppImage dist-packages/*.dmg dist-packages/*.exe dist-packages/SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else
