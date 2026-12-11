@@ -250,7 +250,7 @@ npm run desktop:build:win # the NSIS installer, on Windows
 npm run desktop:check   # shell types, then the address, probe, policy and asset tests
 npm run desktop:assets  # only the first-run screen, into dist-desktop/
 npm run desktop:bundle  # esbuild: dist-electron/main.cjs and preload.cjs
-npm run desktop:smoke   # the bundled app against a real server (needs a display)
+npm run desktop:smoke   # the bundled app against a real server (headless under xvfb-run; LIBRARY_SMOKE_HEADED=1 for a real window)
 ```
 
 The `electron` package is a launcher rather than a binary: its ~100 MB runtime arrives from

@@ -120,7 +120,8 @@ npm run desktop:dev    # vite + api + the window in one command (hot reload); cl
                        # the window, Ctrl+C or a closed terminal (SIGHUP) stops all three
 npm run desktop:build  # deb + AppImage into dist-packages/ on Linux (`desktop:build:mac` / `:win` build the dmg / NSIS installer on their own OS)
 npm run desktop:check  # tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts
-npm run desktop:smoke  # the bundled app against a real API (needs a display; skips without one)
+npm run desktop:smoke  # the bundled app against a real API, headless under xvfb-run when available
+                       # (LIBRARY_SMOKE_HEADED=1 puts its window on your display on purpose; skips with neither)
 # `DEV_LOGIN=user:password` in `.env` skips the sign-in form in dev only: the
 # dev server injects it into the served HTML, never into a build (vite.config.ts)
 ```
