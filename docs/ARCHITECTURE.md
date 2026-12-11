@@ -566,7 +566,10 @@ this list by number.
    back, proves a padded PDF opens by ranges and that a closed open stops asking, and proves two
    devices converge on one position and one annotation set (convergence, not an exact resume —
    gap 8). Android has its own suite (`mobile/test/`, 43 tests) over the pure queue, dialect and
-   settings rules, plus CI's `assembleDebug`; no emulator or device runs in CI.
+   settings rules, plus CI's `assembleDebug`. No emulator or device runs in either suite today:
+   locally an emulator is banned on this PC outright — the local proof is the types, the Node
+   suite and the compile, and the app runs on a physical device instead — while a GitHub runner
+   remains free to use one (ADR-0068).
    `e2e/sheet.spec.ts` opens `/components` and holds the visual contract: every section and every
    specimen the registry (`src/catalog/sections.ts`) lists renders with a non-empty stage, one
    overlay is walked with the keyboard (trap, `Esc`, focus restore), and the dark theme really
