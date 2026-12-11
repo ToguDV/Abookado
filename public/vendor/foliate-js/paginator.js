@@ -898,22 +898,32 @@ export class Paginator extends HTMLElement {
         // snap back a section on lift
         if (this.#selectionActive()) return
         if (this.#pageSwipe === 'steady') {
-            // Abookado patch (ADR-0059): steady mode waits for a deliberate
-            // travel before the page follows the finger, and a gesture
-            // dominated by the cross-page axis — the usual handle drag —
-            // never engages the page turn at all
+            // Abookado patch (ADR-0059, retuned by ADR-0062): steady mode
+            // waits out a finger's first few pixels before the page follows
+            // it, and a gesture dominated by the cross-page axis — the usual
+            // handle drag — never engages the page turn at all. The axis
+            // call needs dominance, not a bare majority: a thumb's natural
+            // arc drifts across the page as it swipes along it, and locking
+            // out every diagonal made swiping feel like it took a straight,
+            // deliberate push (measured on the owner's phone). Real handle
+            // drags are already stood down by #selectionActive above.
             if (!state.engaged) {
                 const along = this.#vertical ? Math.abs(state.sy - y) : Math.abs(state.sx - x)
                 const across = this.#vertical ? Math.abs(state.sx - x) : Math.abs(state.sy - y)
-                if (along <= 24 && across <= 24) return
+                if (along <= 8 && across <= 8) return
                 state.engaged = true
-                state.vertical = across > along
+                state.vertical = across > along * 1.5
+                // the travel spent deciding is repaid below, so the page
+                // sits under the finger from the first scrolled move
+                // instead of lagging it by the whole threshold
+                state.catchUp = true
             }
             if (state.vertical) return
         }
         e.preventDefault()
         this.#touchScrolled = true
-        this.scrollBy(dx, dy)
+        this.scrollBy(state.catchUp ? state.sx - x : dx, state.catchUp ? state.sy - y : dy)
+        state.catchUp = false
     }
     #onTouchEnd() {
         this.#touchScrolled = false
@@ -928,11 +938,28 @@ export class Paginator extends HTMLElement {
         requestAnimationFrame(() => {
             if (globalThis.visualViewport.scale === 1) {
                 let { vx, vy } = this.#touchState
-                // Abookado patch (ADR-0059): in steady mode a slow lift's
-                // velocity is finger jitter, not a flick — snap by position
+                // Abookado patch (ADR-0059, retuned by ADR-0062): in steady
+                // mode a slow lift's velocity is finger jitter, not a flick
+                // — but a deliberate travel already made counts as intent
+                // on its own. ADR-0059 zeroed any lift under 0.5 px/ms and
+                // snapped by position alone, which needs half a page of
+                // drag before the snap will turn: a slow, ordinary swipe
+                // pulled the page out and put it back. Now a net travel of
+                // 15% of the page turns it at any speed, and below that the
+                // jitter floor is 0.2 px/ms, still enough to be a flick
+                // when it lands on top of a real drag.
                 if (this.#pageSwipe === 'steady') {
-                    if (Math.abs(vx) < 0.5) vx = 0
-                    if (Math.abs(vy) < 0.5) vy = 0
+                    if (Math.abs(vx) < 0.2) vx = 0
+                    if (Math.abs(vy) < 0.2) vy = 0
+                    const state = this.#touchState
+                    if (state?.engaged && this.size > 0) {
+                        const along = this.#vertical
+                            ? state.sy - state.y : state.sx - state.x
+                        if (Math.abs(along) >= this.size * 0.15) {
+                            if (this.#vertical) vy = Math.sign(along) * 0.6
+                            else vx = Math.sign(along) * 0.6
+                        }
+                    }
                 }
                 this.snap(vx, vy)
             }
