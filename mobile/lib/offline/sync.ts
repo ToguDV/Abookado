@@ -11,13 +11,20 @@
  * A position the library refused (`applied: false`) still lands here: the
  * stored row is the library's answer whether or not the capture won, and
  * this device must not keep reopening where it lost.
+ *
+ * A pass carries the store's generation (`reset` moves it when the address
+ * changes) and writes nothing once it no longer matches: the rows an answer
+ * would store belong to the library being left (ADR-0073).
  */
 import type { SQLiteDatabase } from 'expo-sqlite'
 import type { ApiClient } from '../api.ts'
 import {
   captureOfProgress,
+  createPatchFromQueue,
+  emptyAnnotationFlushResult,
   flushAnnotationQueue,
   flushProgressQueue,
+  isSameStoreGeneration,
   type AnnotationFlushResult,
   type ProgressFlushResult,
   type QueueSender,
@@ -28,9 +35,26 @@ export type FlushAllResult = {
   progress: ProgressFlushResult
   annotations: AnnotationFlushResult
   unauthorized: boolean
+  /** What is still queued after the pass, so a caller can say so out loud. */
+  pending: number
 }
 
+/** Where a pass stands relative to the store it is writing into. */
+export type FlushOptions = {
+  /** The store's generation when the pass started. */
+  generation: number
+  /** The store's generation now; `reset` moves it. */
+  currentGeneration(): number
+}
+
+/** A pass with nowhere to go stale: the suites and a store that never resets. */
+const CURRENT_STORE: FlushOptions = { generation: 0, currentGeneration: () => 0 }
+
 const EMPTY_PROGRESS: ProgressFlushResult = { sent: 0, dropped: [], unauthorized: false }
+
+function isCurrent(options: FlushOptions): boolean {
+  return isSameStoreGeneration(options.generation, options.currentGeneration())
+}
 
 function senderFor(api: ApiClient): QueueSender {
   return {
@@ -44,12 +68,16 @@ function senderFor(api: ApiClient): QueueSender {
 export async function flushQueuedProgress(
   db: SQLiteDatabase,
   api: ApiClient,
+  options: FlushOptions = CURRENT_STORE,
 ): Promise<ProgressFlushResult> {
   const entries = await store.listQueuedProgress(db)
   if (entries.length === 0) return { ...EMPTY_PROGRESS }
 
   return flushProgressQueue(entries, senderFor(api), {
     onSent: async (entry, stored) => {
+      /* the store was emptied under this answer: its row belongs to the
+       * library being left, not to book `entry.bookId` of the new one */
+      if (!isCurrent(options)) return
       /* A newer capture queued while this one was in flight keeps its place
        * and its position; this write is only stored when nothing newer is
        * already waiting, and the queue entry is removed by capture so the
@@ -66,6 +94,7 @@ export async function flushQueuedProgress(
       await store.deleteQueuedProgress(db, entry.bookId, entry.capture)
     },
     onDropped: async (entry) => {
+      if (!isCurrent(options)) return
       await store.deleteQueuedProgress(db, entry.bookId, entry.capture)
     },
   })
@@ -74,38 +103,48 @@ export async function flushQueuedProgress(
 export async function flushQueuedAnnotations(
   db: SQLiteDatabase,
   api: ApiClient,
+  options: FlushOptions = CURRENT_STORE,
 ): Promise<AnnotationFlushResult> {
   const creates = await store.listQueuedCreates(db)
   const deletes = await store.listQueuedDeletes(db)
   if (creates.length === 0 && deletes.length === 0) {
-    return { sent: 0, deleted: 0, unauthorized: false, dropped: [], refused: [], superseded: [] }
+    return emptyAnnotationFlushResult()
   }
 
   return flushAnnotationQueue(creates, deletes, senderFor(api), {
     onCreateSent: async (entry, stored) => {
-      await store.deleteQueuedCreate(db, entry.id)
-      /* Written whole, pending cleared. If a delete for the same id is
-       * queued behind this create, the row sits here hidden by that delete
-       * until the delete flushes — and visible at once if the library
-       * refuses the removal, which is the truth then. */
-      await store.putAnnotation(db, stored, false)
+      if (!isCurrent(options)) return
+      /* The queue entry is the owner's newest word. A change that landed while
+       * the POST was in flight is sent as the difference it is: replaying the
+       * create would answer with the older copy and leave the new text on this
+       * phone, unsent and unmarked (ADR-0073). */
+      const queued = await store.getQueuedCreate(db, entry.id)
+      const patch = createPatchFromQueue(entry, queued)
+      const answer =
+        patch === null ? stored : await api.updateAnnotation(entry.bookId, entry.id, patch)
+      /* the snapshot this answer settles is the one the patch was read from */
+      await store.commitAnnotationSent(db, queued ?? entry, answer)
     },
     onCreateSuperseded: async (entry) => {
       /* a newer tombstone owns this id: the local row goes with the entry */
-      await store.deleteQueuedCreate(db, entry.id)
-      await store.deleteAnnotationRow(db, entry.bookId, entry.id)
+      if (!isCurrent(options)) return
+      await store.commitAnnotationGone(db, entry)
     },
     onCreateDropped: async (entry) => {
+      /* The library refused it for good, so there is nothing left to send —
+       * but the row and its note exist nowhere else, so they stay on this
+       * phone marked unsent and the pass reports the refusal (ADR-0073). */
+      if (!isCurrent(options)) return
       await store.deleteQueuedCreate(db, entry.id)
-      await store.deleteAnnotationRow(db, entry.bookId, entry.id)
     },
     onDeleteAcknowledged: async (entry) => {
-      await store.deleteQueuedDelete(db, entry.bookId, entry.id)
-      await store.deleteAnnotationRow(db, entry.bookId, entry.id)
+      if (!isCurrent(options)) return
+      await store.commitAnnotationRemoved(db, entry)
     },
     onDeleteRefused: async (entry) => {
       /* the entry is spent, but the library still holds the row: if this
        * flush just created it, `onCreateSent` already stored it back */
+      if (!isCurrent(options)) return
       await store.deleteQueuedDelete(db, entry.bookId, entry.id)
     },
   })
@@ -115,15 +154,19 @@ export async function flushQueuedAnnotations(
 export async function flushAllQueues(
   db: SQLiteDatabase,
   api: ApiClient,
+  options: FlushOptions = CURRENT_STORE,
 ): Promise<FlushAllResult> {
-  const progress = await flushQueuedProgress(db, api)
+  const progress = await flushQueuedProgress(db, api, options)
+  const counts = await store.countQueues(db)
+  const pending = counts.creates + counts.deletes + counts.progress
   if (progress.unauthorized) {
     return {
       progress,
-      annotations: { sent: 0, deleted: 0, unauthorized: true, dropped: [], refused: [], superseded: [] },
+      annotations: { ...emptyAnnotationFlushResult(), unauthorized: true },
       unauthorized: true,
+      pending,
     }
   }
-  const annotations = await flushQueuedAnnotations(db, api)
-  return { progress, annotations, unauthorized: annotations.unauthorized }
+  const annotations = await flushQueuedAnnotations(db, api, options)
+  return { progress, annotations, unauthorized: annotations.unauthorized, pending }
 }

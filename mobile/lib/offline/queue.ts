@@ -17,7 +17,13 @@
  *   a refusal a retry would fail the same way, so that entry is dropped
  *   and reported;
  * - the list a reader sees is the stored rows, plus the creates still
- *   queued, minus the deletes still queued, newest first.
+ *   queued, minus the deletes still queued, newest first;
+ * - the queue row is the owner's newest word: a create patched while its
+ *   request was in flight sends the difference as a patch, and an answer only
+ *   settles the row if the copy that was queued is the copy that was sent;
+ * - a refusal is kept, not erased: the row stays on this phone marked unsent
+ *   and the flush result says how many, because the library refusing a write
+ *   is news the owner has to hear (ADR-0037, ADR-0040, ADR-0073).
  *
  * A failure nobody classified — a body that stopped mid-parse, a thrown
  * non-API error — is treated as retryable: the queue is the only copy.
@@ -157,6 +163,28 @@ export function applyAnnotationPatch(
     ...(patch.note !== undefined ? { note: patch.note ? patch.note : null } : {}),
     ...(patch.color !== undefined ? { color: patch.color } : {}),
   }
+}
+
+/**
+ * What the owner changed in a queued create while its request was in flight.
+ * A patch only ever touches the note and the colour (ADR-0037), so the fields
+ * those two could have changed are the whole revision: `null` means the row
+ * queued now is still the row that was sent, and its answer settles it.
+ */
+export function createPatchFromQueue(
+  sent: QueuedCreate,
+  queued: QueuedCreate | null,
+): UpdateAnnotationRequest | null {
+  if (queued === null) return null
+  const patch: UpdateAnnotationRequest = {}
+  if (queued.annotation.note !== sent.annotation.note) {
+    /* an empty note is the cleared one: the wire reads both as a clear */
+    patch.note = queued.annotation.note ?? ''
+  }
+  if (queued.annotation.color !== sent.annotation.color) {
+    patch.color = queued.annotation.color
+  }
+  return Object.keys(patch).length > 0 ? patch : null
 }
 
 /** The request a queued create is replayed with. */
@@ -322,10 +350,84 @@ export type AnnotationFlushResult = {
   dropped: QueuedCreate[]
   refused: QueuedDelete[]
   superseded: QueuedCreate[]
+  /**
+   * Creates that answered and whose row the caller stored. A list read that
+   * was already in flight when that happened cannot know them, so it must not
+   * delete them (ADR-0073).
+   */
+  stored: QueuedCreate[]
 }
 
 export function emptyAnnotationFlushResult(): AnnotationFlushResult {
-  return { sent: 0, deleted: 0, unauthorized: false, dropped: [], refused: [], superseded: [] }
+  return {
+    sent: 0,
+    deleted: 0,
+    unauthorized: false,
+    dropped: [],
+    refused: [],
+    superseded: [],
+    stored: [],
+  }
+}
+
+/**
+ * How many queued writes the library refused for good in one pass. They stay
+ * on this phone and will never be sent again, which the owner is told instead
+ * of the queue quietly shrinking under them.
+ */
+export function refusedCount(
+  progress: ProgressFlushResult,
+  annotations: AnnotationFlushResult,
+): number {
+  return progress.dropped.length + annotations.dropped.length + annotations.refused.length
+}
+
+/* ----------------------------------------------------------- store epochs -- */
+
+/**
+ * Whether a pass that started under `started` is still talking to the store it
+ * started against. Changing server empties the store and moves the counter, so
+ * an answer that lands afterwards is dropped: the row it carries belongs to
+ * the library being left, and writing it under a book id of the new one would
+ * put a position that book never had in front of the reader (ADR-0065,
+ * ADR-0073).
+ */
+export function isSameStoreGeneration(started: number, current: number): boolean {
+  return started === current
+}
+
+/**
+ * Annotation ids a flush stored after a list read had already been requested,
+ * per book. The read's answer was computed before those rows existed, so it
+ * cannot be allowed to delete them from this phone; they are spent by the next
+ * read, which starts after them (ADR-0073).
+ */
+export type SyncedIds = ReadonlyMap<number, ReadonlySet<string>>
+
+const NO_IDS: ReadonlySet<string> = new Set<string>()
+
+/** Adds the ids one pass stored for a book, keeping whatever is already held. */
+export function rememberSyncedIds(
+  synced: SyncedIds,
+  bookId: number,
+  ids: readonly string[],
+): SyncedIds {
+  if (ids.length === 0) return synced
+  const next = new Map(synced)
+  next.set(bookId, new Set([...(synced.get(bookId) ?? NO_IDS), ...ids]))
+  return next
+}
+
+/** What one list read must keep, and the map with those ids spent. */
+export function takeSyncedIds(
+  synced: SyncedIds,
+  bookId: number,
+): { keep: ReadonlySet<string>; rest: SyncedIds } {
+  const keep = synced.get(bookId) ?? NO_IDS
+  if (keep.size === 0) return { keep: NO_IDS, rest: synced }
+  const rest = new Map(synced)
+  rest.delete(bookId)
+  return { keep, rest }
 }
 
 /**
@@ -342,14 +444,18 @@ export async function flushAnnotationQueue(
 ): Promise<AnnotationFlushResult> {
   const result = emptyAnnotationFlushResult()
 
+  /* The sender's answer is what the verdicts below classify. A hook that
+   * throws is this device failing to write its own rows — a store error, a
+   * refused patch — never the library's verdict on the entry, so it leaves
+   * that entry queued for the next pass instead of being read as `4xx` and
+   * dropping the only copy (ADR-0073). */
   for (const entry of creates) {
+    let stored: ReaderAnnotation
     try {
-      const stored = await sender.createAnnotation(
+      stored = await sender.createAnnotation(
         entry.bookId,
         createRequestFromAnnotation(entry.annotation),
       )
-      result.sent += 1
-      await hooks.onCreateSent?.(entry, stored)
     } catch (failure) {
       const verdict = classifyCreateFailure(failure)
       if (verdict === 'unauthorized') {
@@ -364,14 +470,16 @@ export async function flushAnnotationQueue(
         result.dropped.push(entry)
         await hooks.onCreateDropped?.(entry)
       }
+      continue
     }
+    result.sent += 1
+    await hooks.onCreateSent?.(entry, stored)
+    result.stored.push(entry)
   }
 
   for (const entry of deletes) {
     try {
       await sender.deleteAnnotation(entry.bookId, entry.id, entry.deletedAt)
-      result.deleted += 1
-      await hooks.onDeleteAcknowledged?.(entry)
     } catch (failure) {
       const verdict = classifyDeleteFailure(failure)
       if (verdict === 'unauthorized') {
@@ -385,7 +493,10 @@ export async function flushAnnotationQueue(
         result.refused.push(entry)
         await hooks.onDeleteRefused?.(entry)
       }
+      continue
     }
+    result.deleted += 1
+    await hooks.onDeleteAcknowledged?.(entry)
   }
 
   return result

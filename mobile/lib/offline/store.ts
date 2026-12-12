@@ -33,6 +33,7 @@ import type {
 import { ApiError } from '../api.ts'
 import {
   CATALOGUE_LIMIT,
+  createPatchFromQueue,
   mergeAnnotationList,
   type QueuedCreate,
   type QueuedDelete,
@@ -60,6 +61,8 @@ export function openStore(): Promise<SQLiteDatabase> {
 }
 
 type Executor = Pick<SQLiteDatabase, 'runAsync' | 'getAllAsync' | 'getFirstAsync'>
+
+const NO_IDS: ReadonlySet<string> = new Set<string>()
 
 function parseJson<T>(text: string): T | null {
   try {
@@ -367,7 +370,7 @@ async function upsertAnnotationRow(
 }
 
 export async function putAnnotation(
-  db: SQLiteDatabase,
+  db: Executor,
   annotation: ReaderAnnotation,
   pending: boolean,
 ): Promise<void> {
@@ -375,7 +378,7 @@ export async function putAnnotation(
 }
 
 export async function deleteAnnotationRow(
-  db: SQLiteDatabase,
+  db: Executor,
   bookId: number,
   id: string,
 ): Promise<void> {
@@ -383,7 +386,7 @@ export async function deleteAnnotationRow(
 }
 
 export async function getAnnotationRow(
-  db: SQLiteDatabase,
+  db: Executor,
   bookId: number,
   id: string,
 ): Promise<{ annotation: ReaderAnnotation; pending: boolean } | null> {
@@ -423,10 +426,26 @@ export async function listAnnotationBookIds(db: SQLiteDatabase): Promise<number[
 }
 
 /**
+ * Every id whose row the library has not accepted: a create still queued, or
+ * one it refused for good and this phone kept. The cards mark both as
+ * *Not synced* — the second because it really is not in the library, and it is
+ * the only place its text exists (ADR-0073).
+ */
+export async function listUnsentAnnotationIds(db: SQLiteDatabase): Promise<string[]> {
+  const rows = await db.getAllAsync<{ id: string }>(
+    'SELECT id FROM annotation WHERE pending <> 0 AND deleted_at IS NULL',
+  )
+  return rows.map((row) => row.id)
+}
+
+/**
  * Replaces a book's stored copy with the list the library just answered
  * with. Rows still queued as creates survive — the server list cannot know
  * them — and rows queued for deletion are dropped rather than stored, so
- * the subtraction at read time is the only thing hiding them.
+ * the subtraction at read time is the only thing hiding them. A row the
+ * library never accepted survives too, and so does an id a flush stored after
+ * this request left: the answer was computed before that row existed
+ * (ADR-0073).
  */
 export async function replaceAnnotations(
   db: SQLiteDatabase,
@@ -434,6 +453,8 @@ export async function replaceAnnotations(
   annotations: ReaderAnnotation[],
   /** When the list request started; a row created since then may not be in it. */
   keepCreatedAfter?: number,
+  /** Ids a flush stored after this request started, see `SyncedIds`. */
+  keepIds: ReadonlySet<string> = NO_IDS,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (txn) => {
     const createRows = await txn.getAllAsync<{ id: string }>(
@@ -447,15 +468,24 @@ export async function replaceAnnotations(
     )
     const deleteIds = new Set(deleteRows.map((row) => row.id))
 
-    const existing = await txn.getAllAsync<{ id: string; created_at: number }>(
-      'SELECT id, created_at FROM annotation WHERE book_id = ?',
-      [bookId],
-    )
+    const existing = await txn.getAllAsync<{
+      id: string
+      created_at: number
+      pending: number
+    }>('SELECT id, created_at, pending FROM annotation WHERE book_id = ?', [bookId])
     const incomingIds = new Set(annotations.map((annotation) => annotation.id))
     for (const row of existing) {
       const createdDuringTheRead =
         keepCreatedAfter !== undefined && row.created_at >= keepCreatedAfter
-      if (!incomingIds.has(row.id) && !createIds.has(row.id) && !createdDuringTheRead) {
+      const keep =
+        incomingIds.has(row.id) ||
+        createIds.has(row.id) ||
+        keepIds.has(row.id) ||
+        createdDuringTheRead ||
+        /* the library refused it: there is no queue entry left to speak for
+         * this row, and the list is not where it would reappear */
+        row.pending !== 0
+      if (!keep) {
         await txn.runAsync('DELETE FROM annotation WHERE book_id = ? AND id = ?', [
           bookId,
           row.id,
@@ -531,7 +561,7 @@ export async function deleteQueuedProgress(
 }
 
 export async function putQueuedCreate(
-  db: SQLiteDatabase,
+  db: Executor,
   entry: QueuedCreate,
 ): Promise<void> {
   await db.runAsync(
@@ -544,7 +574,7 @@ export async function putQueuedCreate(
 
 /** Rewrites a queued create after a patch, keeping its original capture. */
 export async function updateQueuedCreate(
-  db: SQLiteDatabase,
+  db: Executor,
   annotation: ReaderAnnotation,
 ): Promise<void> {
   await db.runAsync('UPDATE queue_create SET json = ? WHERE id = ?', [
@@ -554,7 +584,7 @@ export async function updateQueuedCreate(
 }
 
 export async function getQueuedCreate(
-  db: SQLiteDatabase,
+  db: Executor,
   id: string,
 ): Promise<QueuedCreate | null> {
   const row = await db.getFirstAsync<QueueCreateRow>(
@@ -589,12 +619,12 @@ export async function listQueuedCreates(
   return entries
 }
 
-export async function deleteQueuedCreate(db: SQLiteDatabase, id: string): Promise<void> {
+export async function deleteQueuedCreate(db: Executor, id: string): Promise<void> {
   await db.runAsync('DELETE FROM queue_create WHERE id = ?', [id])
 }
 
 export async function putQueuedDelete(
-  db: SQLiteDatabase,
+  db: Executor,
   entry: QueuedDelete,
 ): Promise<void> {
   await db.runAsync(
@@ -621,7 +651,7 @@ export async function listQueuedDeletes(
 }
 
 export async function deleteQueuedDelete(
-  db: SQLiteDatabase,
+  db: Executor,
   bookId: number,
   id: string,
 ): Promise<void> {
@@ -643,10 +673,6 @@ export async function countQueues(db: SQLiteDatabase): Promise<QueueCounts> {
   }
 }
 
-/**
- * The list a reader sees for one book: stored rows plus queued creates
- * minus queued deletes, newest first (see `mergeAnnotationList`).
- */
 /** Every snapshot and every queued write: a different server starts empty. */
 export async function clearStore(db: SQLiteDatabase): Promise<void> {
   for (const table of [
@@ -672,6 +698,10 @@ export async function deleteStoredFiles(): Promise<void> {
   }
 }
 
+/**
+ * The list a reader sees for one book: stored rows plus queued creates
+ * minus queued deletes, newest first (see `mergeAnnotationList`).
+ */
 export async function visibleAnnotations(
   db: SQLiteDatabase,
   bookId: number,
@@ -684,4 +714,107 @@ export async function visibleAnnotations(
     creates,
     new Set(deletes.map((entry) => entry.id)),
   )
+}
+
+/* ---------------------------------------------- annotation writes, durably -- */
+
+/**
+ * Runs the two rows one annotation change owns as one write. `withTransactionAsync`
+ * shares the connection, so a statement issued from elsewhere can land in the
+ * middle; the exclusive transaction opens its own connection and cannot.
+ */
+async function inExclusive(
+  db: SQLiteDatabase,
+  work: (txn: Executor) => Promise<void>,
+): Promise<void> {
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await work(txn)
+  })
+}
+
+/**
+ * A create and the queue entry that will send it, in one durable step and the
+ * entry first: a process killed in between leaves an entry the next flush
+ * replays (idempotent by id, ADR-0037) instead of a row no queue will ever
+ * send (ADR-0073).
+ */
+export async function commitAnnotationCreate(
+  db: SQLiteDatabase,
+  entry: QueuedCreate,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await putQueuedCreate(txn, entry)
+    await upsertAnnotationRow(txn, entry.annotation, true)
+  })
+}
+
+/** A patch to a create still queued, written to the entry and the row together. */
+export async function commitAnnotationEdit(
+  db: SQLiteDatabase,
+  annotation: ReaderAnnotation,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await updateQueuedCreate(txn, annotation)
+    await upsertAnnotationRow(txn, annotation, true)
+  })
+}
+
+/**
+ * A removal and the tombstone's queue entry, the entry first for the same
+ * reason: a kill leaves the library still to be told, never the row gone with
+ * nothing left to say it (ADR-0040, ADR-0073).
+ */
+export async function commitAnnotationDelete(
+  db: SQLiteDatabase,
+  entry: QueuedDelete,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await putQueuedDelete(txn, entry)
+    await deleteAnnotationRow(txn, entry.bookId, entry.id)
+  })
+}
+
+/**
+ * The library took the create: `sent` is the snapshot its answer settles. The
+ * queue entry is cleared only when the copy queued now is still that snapshot:
+ * an edit that landed while the request was in flight is the owner's newer
+ * word, and deleting it here would throw away the only place that text exists
+ * (ADR-0073).
+ */
+export async function commitAnnotationSent(
+  db: SQLiteDatabase,
+  sent: QueuedCreate,
+  answer: ReaderAnnotation,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    const queued = await getQueuedCreate(txn, sent.id)
+    if (queued !== null && createPatchFromQueue(sent, queued) !== null) {
+      await upsertAnnotationRow(txn, queued.annotation, true)
+      return
+    }
+    await deleteQueuedCreate(txn, sent.id)
+    await upsertAnnotationRow(txn, answer, false)
+  })
+}
+
+/** The id is settled elsewhere: the create's entry and the local row both go. */
+export async function commitAnnotationGone(
+  db: SQLiteDatabase,
+  entry: QueuedCreate,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await deleteQueuedCreate(txn, entry.id)
+    await deleteAnnotationRow(txn, entry.bookId, entry.id)
+  })
+}
+
+/** The library recorded the removal (or never had the row): both go together. */
+export async function commitAnnotationRemoved(
+  db: SQLiteDatabase,
+  entry: QueuedDelete,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await deleteQueuedDelete(txn, entry.bookId, entry.id)
+    await deleteAnnotationRow(txn, entry.bookId, entry.id)
+  })
 }

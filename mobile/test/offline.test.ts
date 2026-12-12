@@ -5,15 +5,21 @@ import { ApiError } from '../lib/api.ts'
 import {
   applyAnnotationPatch,
   captureOfProgress,
+  createPatchFromQueue,
   createRequestFromAnnotation,
+  emptyAnnotationFlushResult,
   flushAnnotationQueue,
   flushProgressQueue,
+  isSameStoreGeneration,
   mergeAnnotationList,
   mergeCatalogueBooks,
   mergeQueuedProgress,
   optimisticAnnotation,
   progressCapture,
+  refusedCount,
+  rememberSyncedIds,
   shouldAdoptServerProgress,
+  takeSyncedIds,
   type QueuedCreate,
   type QueuedDelete,
   type QueueSender,
@@ -497,4 +503,118 @@ test('the catalogue copy merges by id, newest first, and is capped', () => {
     capped.map((entry) => entry.id),
     [4, 3, 2],
   )
+})
+
+test('a create edited while its request was in flight answers with the whole revision', () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first', color: 'moss' }))
+
+  /* the queued row is still the row that was sent: its answer settles it */
+  assert.equal(createPatchFromQueue(sent, queuedCreate(annotation('a', 100, { note: 'first' }))), null)
+  /* an entry that is already gone has nothing left to compare */
+  assert.equal(createPatchFromQueue(sent, null), null)
+
+  /* the note is the newest word and must go out, not be deleted */
+  const renoted = queuedCreate(annotation('a', 100, { note: 'second', color: 'moss' }))
+  assert.deepEqual(createPatchFromQueue(sent, renoted), { note: 'second' })
+
+  /* a cleared note is a clear on the wire, not `null` */
+  const cleared = queuedCreate(annotation('a', 100, { note: null, color: 'moss' }))
+  assert.deepEqual(createPatchFromQueue(sent, cleared), { note: '' })
+
+  /* the colour patch travels beside the note, or on its own */
+  const recoloured = queuedCreate(annotation('a', 100, { note: 'first', color: 'opal' }))
+  assert.deepEqual(createPatchFromQueue(sent, recoloured), { color: 'opal' })
+  assert.deepEqual(
+    createPatchFromQueue(sent, queuedCreate(annotation('a', 100, { note: 'third', color: 'opal' }))),
+    { note: 'third', color: 'opal' },
+  )
+})
+
+test('the annotation flush reports what it stored, dropped, refused and superseded', async () => {
+  const calls: string[] = []
+  const sender = recordingSender(calls, {
+    createAnnotation: async (bookId, request) => {
+      calls.push(`create:${request.id}`)
+      if (request.id === 'gone') throw new ApiError(409, 'deleted')
+      if (request.id === 'refused') throw new ApiError(400, 'invalid_request')
+      return annotation(request.id ?? 'x', request.createdAt ?? 0, { bookId })
+    },
+    deleteAnnotation: async (_bookId, annotationId) => {
+      calls.push(`delete:${annotationId}`)
+      if (annotationId === 'stuck') throw new ApiError(403, 'server_error')
+    },
+  })
+
+  const result = await flushAnnotationQueue(
+    [
+      queuedCreate(annotation('kept', 100)),
+      queuedCreate(annotation('gone', 200)),
+      queuedCreate(annotation('refused', 300)),
+    ],
+    [queuedDelete('stuck', 400), queuedDelete('fine', 500)],
+    sender,
+  )
+
+  assert.deepEqual(calls, ['create:kept', 'create:gone', 'create:refused', 'delete:stuck', 'delete:fine'])
+  assert.deepEqual(result.stored.map((entry) => entry.id), ['kept'])
+  assert.deepEqual(result.dropped.map((entry) => entry.id), ['refused'])
+  assert.deepEqual(result.superseded.map((entry) => entry.id), ['gone'])
+  assert.deepEqual(result.refused.map((entry) => entry.id), ['stuck'])
+  assert.equal(result.sent, 1)
+  assert.equal(result.deleted, 1)
+  assert.equal(result.unauthorized, false)
+  assert.deepEqual(emptyAnnotationFlushResult().stored, [])
+  /* every queue is counted, so a refused position is reported beside a refused row */
+  assert.equal(refusedCount({ sent: 0, dropped: [progressEntry(1, 1)], unauthorized: false }, result), 3)
+})
+
+test('a hook that fails is this device failing, not the library refusing the entry', async () => {
+  const calls: string[] = []
+  const sender = recordingSender(calls)
+
+  /* the patch a flush sends for an edited create can be refused; read as the
+   * create's own verdict it would delete the only copy of the owner's text */
+  await assert.rejects(
+    flushAnnotationQueue(
+      [queuedCreate(annotation('a', 100)), queuedCreate(annotation('b', 200))],
+      [],
+      sender,
+      {
+        onCreateSent: () => {
+          throw new ApiError(403, 'server_error')
+        },
+      },
+    ),
+  )
+
+  /* the pass stopped at the hook: nothing after it was attempted */
+  assert.deepEqual(calls, ['create:1:a'])
+})
+
+test('the store generation is the reset epoch: a pass from before it can write nothing', () => {
+  assert.equal(isSameStoreGeneration(0, 0), true)
+  assert.equal(isSameStoreGeneration(0, 1), false)
+  assert.equal(isSameStoreGeneration(4, 3), false)
+})
+
+test('ids a flush stored are kept for the next list read and then spent', () => {
+  let synced = rememberSyncedIds(new Map(), 1, ['a', 'b'])
+  synced = rememberSyncedIds(synced, 1, ['c'])
+  synced = rememberSyncedIds(synced, 2, ['other'])
+  assert.deepEqual([...(synced.get(1) ?? [])], ['a', 'b', 'c'])
+
+  /* the read that may be blind to them keeps all three, then they are spent */
+  const first = takeSyncedIds(synced, 1)
+  assert.deepEqual([...first.keep].sort(), ['a', 'b', 'c'])
+  assert.equal(first.rest.has(1), false)
+  assert.deepEqual([...(first.rest.get(2) ?? [])], ['other'])
+
+  /* a later read has nothing to protect, and the map is unchanged */
+  const second = takeSyncedIds(first.rest, 1)
+  assert.equal(second.keep.size, 0)
+  assert.equal(second.rest, first.rest)
+
+  /* no ids added leaves the same map, so a pass with nothing stored is free */
+  assert.equal(rememberSyncedIds(second.rest, 3, []), second.rest)
+  assert.equal((second.rest.get(2) ?? new Set()).size, 1)
 })

@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { DeviceInfo } from '../../shared/auth.ts'
 import { libraryErrorMessage } from '../lib/api'
 import { useOffline } from '../lib/offline/provider'
+import { refusedCount } from '../lib/offline/queue'
 import { useRootNavigation } from '../lib/navigation'
 import { useApi, useSession } from '../lib/session'
 import { fonts } from '../theme/fonts'
@@ -108,6 +109,7 @@ export function SettingsScreen(): JSX.Element {
 
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
+  const [syncSettled, setSyncSettled] = useState<string | null>(null)
 
   const loadDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -215,9 +217,36 @@ export function SettingsScreen(): JSX.Element {
     if (syncing) return
     setSyncing(true)
     setSyncError(null)
+    setSyncSettled(null)
     try {
-      await offline.flush()
+      const result = await offline.flush()
       await offline.refresh()
+      /* A refusal is the one answer that must not be silent: the queue drops
+       * the entry, so without this the count would simply fall to zero as if
+       * the change had been sent (ADR-0037, ADR-0040, ADR-0073). */
+      if (result === null) {
+        setSyncError('Could not sync the queued changes. Check the connection and try again.')
+        return
+      }
+      const refused = refusedCount(result.progress, result.annotations)
+      const superseded = result.annotations.superseded.length
+      if (result.unauthorized) {
+        setSyncError('This phone is signed out. Sign in again to sync.')
+      } else if (refused > 0) {
+        setSyncError(
+          `${formatCount(refused, 'change', 'changes')} stayed on this phone: the library refused ${refused === 1 ? 'it' : 'them'}.`,
+        )
+      } else if (superseded > 0) {
+        setSyncSettled(
+          `${formatCount(superseded, 'annotation was', 'annotations were')} removed on another device.`,
+        )
+      } else if (result.pending > 0) {
+        setSyncError(
+          `${formatCount(result.pending, 'change is', 'changes are')} still waiting: the library could not be reached.`,
+        )
+      } else {
+        setSyncSettled('Everything queued has been sent.')
+      }
     } catch {
       setSyncError('Could not sync the queued changes. Check the connection and try again.')
     } finally {
@@ -395,6 +424,18 @@ export function SettingsScreen(): JSX.Element {
             }}
           >
             {syncError}
+          </Text>
+        )}
+        {syncSettled === null ? null : (
+          <Text
+            style={{
+              color: colors['ink-muted'],
+              fontFamily: fonts.body,
+              fontSize: type.meta.fontSize,
+              lineHeight: type.meta.lineHeight,
+            }}
+          >
+            {syncSettled}
           </Text>
         )}
       </Section>
