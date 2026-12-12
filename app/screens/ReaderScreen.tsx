@@ -1534,7 +1534,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setNoteConflict(false)
   }
 
+  /* One card per annotation, whatever device wrote it (ADR-0083). A CFI names
+   * its spine item through the engine; a locator names its chapter through the
+   * resource it sits in, and only a row neither can place falls back to its
+   * whole-book fraction. */
   const annotationView = viewRef.current?.book ? viewRef.current : null
+  const sectionIds =
+    annotationView?.book?.sections.map((section) => String(section.id)) ?? []
   const panelAnnotations: PanelAnnotation[] = annotations.map((annotation) => {
     const locator =
       annotation.dialect === 'locator' ? parseReadiumLocator(annotation.cfi) : null
@@ -1545,30 +1551,30 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       } catch {
         index = undefined
       }
+    } else {
+      const found = locatorSectionIndex(sectionIds, locator.href)
+      index = found < 0 ? undefined : found
     }
 
     const fraction = locator ? locatorTotalFraction(locator) : null
-    const androidPlace =
-      fraction !== null
-        ? `${Math.round(fraction * 100)}%`
-        : locator?.title?.trim() || 'Android'
+    const location =
+      index !== undefined
+        ? fixedLayout
+          ? `p. ${index + 1}`
+          : `Ch. ${index + 1}`
+        : fraction !== null
+          ? `${Math.round(fraction * 100)}%`
+          : undefined
 
     return {
       id: annotation.id,
       kind: annotation.kind,
       page: (index ?? 0) + 1,
-      location: locator
-        ? androidPlace
-        : index === undefined
-          ? undefined
-          : fixedLayout
-            ? `p. ${index + 1}`
-            : `Ch. ${index + 1}`,
+      location,
       excerpt: annotation.excerpt ?? undefined,
       note: annotation.note ?? undefined,
       color: annotation.color,
       createdAt: shortDate(annotation.createdAt),
-      ...(locator ? { origin: 'From Android' } : {}),
     }
   })
 

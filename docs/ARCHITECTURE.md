@@ -139,12 +139,13 @@ surface, not the publisher's details.
 - **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the
   default, every pre-existing row) or `'locator'` (migration 15, ADR-0066). The string stays in
   `cfi` either way and is opaque to the server. The web writes CFIs; Android writes Readium
-  locator JSON. The web lists a locator row, marks it *From Android*, jumps to it by the CFI
-  derived from its selected text (or its whole-book fraction), and paints that CFI in the
-  section; Android lists CFI rows labelled *Created on the desktop reader* and never paints
-  them. What converges across the engines is `fraction`/`section`, capture time and the excerpt:
-  the web resumes a locator progress by `goToFraction`, and the phone opens a CFI progress at
-  the nearest position to its fraction (ADR-0066, ADR-0072).
+  locator JSON. Neither reader tells the owner which device a note came from (ADR-0083): the web
+  places a locator row by its chapter and paints the ones whose selected text it can find
+  (deriving a CFI in memory); Android places a CFI row by the spine item its `/6/N` step names and
+  jumps to the passage by searching for its excerpt inside that chapter, without painting it.
+  What converges across the engines is `fraction`/`section`, capture time and the excerpt: the web
+  resumes a locator progress by `goToFraction`, and the phone opens a CFI progress at the nearest
+  position to its fraction (ADR-0066, ADR-0072).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -362,9 +363,10 @@ JitPack for Readium (ADR-0065).
   flushes on background and unmount. A PDF opens through pdfium **read-only** — Android's PDF
   navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
   Highlights and notes live in the desktop app*; bookmarks work in both formats. AZW3 is not
-  read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). Desktop CFI
-  annotations are listed, labelled *Created on the desktop reader*, their note is editable, and
-  they are never painted (`mobile/reader/readerLogic.ts`).
+  read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). A CFI row
+  written by the web is placed by the chapter its spine item names, its note is editable, and it
+  is never painted; the jump searches for its excerpt inside that chapter and falls back to the
+  chapter's start (`mobile/reader/readerLogic.ts`, ADR-0083).
 - **Offline (Android only)** — SQLite (`library.db`: a `meta.origin` row naming the server the
   rows belong to, a catalogue capped at the newest 1000 and never a book saved on the phone,
   positions, annotations, three queues) plus files: a saved book's bytes in `documentDirectory`,
@@ -656,13 +658,13 @@ this list by number.
    this client cannot paint either (gap 6).
 
 6. Annotations cross engines in one direction. A highlight or note made on Android stores a
-   Readium locator; the web lists it, marks it *From Android* and paints it by finding the
-   selected text in its section and deriving a CFI in memory, falling back to its
+   Readium locator; the web lists it, places it by its chapter and paints it by finding the
+   selected text in that section and deriving a CFI in memory, falling back to its
    `totalProgression` or its chapter when the text no longer matches (ADR-0072). A highlight made
-   on the web stores a CFI the phone cannot resolve: Android lists it labelled *Created on the
-   desktop reader*, lets the owner edit the note, and does not paint it. The rows, excerpts,
-   colours and notes are all on the server; the phone-side passage remains invisible until a
-   CFI→locator mapping exists.
+   on the web stores a CFI the phone cannot resolve past its spine item: Android places it by that
+   chapter, jumps to the passage by searching for its excerpt there, and does not paint it. The
+   rows, excerpts, colours and notes are all on the server; the phone-side passage stays invisible
+   until a CFI→locator mapping exists, though the card no longer says so (ADR-0083).
 
 7. AZW3 on Android. Readium here opens EPUB and PDF; an AZW3 book's route answers *AZW3 can
    only be read on the desktop app* (ADR-0066). AZW3 remains readable in the web/desktop

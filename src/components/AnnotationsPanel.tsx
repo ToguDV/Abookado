@@ -21,14 +21,6 @@ export type Annotation = {
   color?: AnnotationColor
   createdAt: string
   /**
-   * Where the row was made, when it was not this reader (an Android locator
-   * listed here but not painted). The card says so instead of offering a
-   * “Go to page” that could not land on the passage.
-   */
-  origin?: string
-  /** Defaults to true; a locator without a usable target says so. */
-  jumpable?: boolean
-  /**
    * Made on this device and not in the library yet. The card says so instead
    * of pretending; editing waits for the sync, deleting only drops the queue.
    */
@@ -90,11 +82,6 @@ export function AnnotationCard({
               Not synced
             </Badge>
           )}
-          {annotation.origin && (
-            <Badge tone="neutral" size="sm">
-              {annotation.origin}
-            </Badge>
-          )}
         </span>
         <span className="shrink-0 font-mono text-eyebrow text-ink-muted">{annotation.createdAt}</span>
       </header>
@@ -112,20 +99,14 @@ export function AnnotationCard({
       )}
 
       <footer className="mt-2.5 flex items-center justify-between gap-2">
-        {annotation.jumpable === false ? (
-          <span className="font-mono text-eyebrow uppercase tracking-widest text-ink-muted">
-            {annotation.origin ?? 'Not jumpable'}
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onJump?.(annotation)}
-            className="inline-flex h-7 items-center gap-1 rounded-full px-1.5 text-meta text-ink-soft transition-colors duration-base hover:bg-wash hover:text-accent"
-          >
-            Go to page
-            <ArrowRight size={12} aria-hidden />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => onJump?.(annotation)}
+          className="inline-flex h-7 items-center gap-1 rounded-full px-1.5 text-meta text-ink-soft transition-colors duration-base hover:bg-wash hover:text-accent"
+        >
+          Go to page
+          <ArrowRight size={12} aria-hidden />
+        </button>
 
         <span className="flex items-center gap-0.5">
           {onEdit && !annotation.pending && annotation.kind !== 'bookmark' && (

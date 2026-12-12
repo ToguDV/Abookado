@@ -1944,6 +1944,10 @@ test('a failed compensating delete puts the annotation back', async ({ page }) =
  * behind a dialect filter. The row is made through the real route, under the
  * client id, exactly as the phone's queue would send it.
  *
+ * The card says where the note is, never which device made it (ADR-0083): a
+ * locator names its chapter through the resource it sits in, exactly as a CFI
+ * does, and both go to the passage.
+ *
  * The fixture repeats its prose every fourth paragraph, so the excerpt alone
  * names four paragraphs in the chapter and the context is what picks the
  * right one; a row without context cannot be placed and falls back to its
@@ -2027,7 +2031,9 @@ test('an Android locator is listed and jumpable on the web', async ({ page }) =>
   const panel = page.getByRole('dialog', { name: 'Annotations' })
   const card = panel.getByRole('article').filter({ hasText: excerpt })
   await expect(card).toBeVisible()
-  await expect(card.getByText('From Android')).toBeVisible()
+  /* the place, the way the same note reads when the phone wrote it: no badge
+     saying where it came from (ADR-0083) */
+  await expect(card.getByText('Ch. 1')).toBeVisible()
   await expect(card.getByText('Written on the phone.')).toBeVisible()
 
   /* jumping resolves the locator through its selected text; the engine then

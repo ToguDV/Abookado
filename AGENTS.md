@@ -303,12 +303,14 @@ A component is not done until all five steps are in:
   first write is a real move (ADR-0072).
 - **Two position dialects share one shelf.** `progress` and `annot` carry `dialect` (`'cfi'`
   default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
-  JSON in the `cfi` column. Neither client interprets the other's string: the web resumes a
-  locator progress by `fraction` and the phone opens a CFI progress at the nearest position to
-  its fraction. A locator annotation is now **listed and painted on the web** by finding its
-  selected text in its section and deriving a CFI in memory (`app/lib/reader/locator.ts`), and
-  the card says *From Android*; the phone still lists CFI annotations labelled *Created on the
-  desktop reader* unpainted. What is stored stays one dialect per row, so convergence rides on
+  JSON in the `cfi` column. Neither client interprets the other's string as a position: the web
+  resumes a locator progress by `fraction` and the phone opens a CFI progress at the nearest
+  position to its fraction. For annotations each reads what it can — a locator is listed and
+  **painted on the web** by finding its selected text in its section and deriving a CFI in memory
+  (`app/lib/reader/locator.ts`), and a CFI is **placed on the phone** by the spine item its
+  `/6/N` step names, jumping to the passage by searching for its excerpt in that chapter
+  (`mobile/reader/readerLogic.ts`), still unpainted — and **no card says which device made a
+  note** (ADR-0083). What is stored stays one dialect per row, so convergence rides on
   `fraction`/`section`, capture time and the excerpt, not on the position string (ADR-0066,
   ADR-0072).
 - **Android reads through Readium, natively.** `react-native-readium` 5.3.0 (Readium Kotlin
