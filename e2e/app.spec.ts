@@ -1666,11 +1666,18 @@ test('a page turn and a highlight are stored on the server', async ({ page }) =>
  * phone is visible — and painted — on the desktop reader instead of vanishing
  * behind a dialect filter. The row is made through the real route, under the
  * client id, exactly as the phone's queue would send it.
+ *
+ * The fixture repeats its prose every fourth paragraph, so the excerpt alone
+ * names four paragraphs in the chapter and the context is what picks the
+ * right one; a row without context cannot be placed and falls back to its
+ * whole-book fraction instead of being painted on the first hit (ADR-0076).
  */
 test('an Android locator is listed and jumpable on the web', async ({ page }) => {
   const title = `Smoke Android ${randomUUID()}`
   const excerpt =
     'A library is a slow machine: it remembers where you stopped and waits there.'
+  const repeated =
+    'The page turns under a thumb, which is the only progress bar that ever mattered.'
 
   await signIn(page)
   await importBook(page, 'smoke-android.epub', buildReadableEpub({ title }))
@@ -1688,7 +1695,15 @@ test('an Android locator is listed and jumpable on the web', async ({ page }) =>
     href: 'text/ch1.xhtml',
     type: 'application/xhtml+xml',
     locations: { position: 1, progression: 0, totalProgression: 0 },
-    text: { highlight: excerpt },
+    /* the prose sentence sits in paragraph 37 of the chapter; the paragraph
+     * numbers around it are what make this occurrence the only one */
+    text: {
+      before:
+        '36. Chapter breaks are promises that the next thing will be shorter than the last. 37.',
+      highlight: excerpt,
+      after:
+        '38. The page turns under a thumb, which is the only progress bar that ever mattered.',
+    },
   })
   const created = await page.request.post(`/api/books/${book!.id}/annotations`, {
     data: {
@@ -1704,6 +1719,28 @@ test('an Android locator is listed and jumpable on the web', async ({ page }) =>
   })
   expect(created.ok()).toBe(true)
 
+  /* a second row whose phrase repeats as the fixture's prose does, with no
+   * context to choose between the occurrences: an honest miss, not a guess */
+  const ambiguousId = randomUUID()
+  const ambiguous = JSON.stringify({
+    href: 'text/ch1.xhtml',
+    type: 'application/xhtml+xml',
+    locations: { position: 1, progression: 0, totalProgression: 0.5 },
+    text: { highlight: repeated },
+  })
+  const ambiguousCreated = await page.request.post(`/api/books/${book!.id}/annotations`, {
+    data: {
+      id: ambiguousId,
+      kind: 'highlight',
+      cfi: ambiguous,
+      dialect: 'locator',
+      excerpt: repeated,
+      color: 'sage',
+      createdAt: Date.now(),
+    },
+  })
+  expect(ambiguousCreated.ok()).toBe(true)
+
   await openReader(page, title)
 
   /* the passage is painted inside the engine's closed shadow root, which a
@@ -1717,12 +1754,33 @@ test('an Android locator is listed and jumpable on the web', async ({ page }) =>
   await expect(card.getByText('Written on the phone.')).toBeVisible()
 
   /* jumping resolves the locator through its selected text; the engine then
-   * lands on the passage and the drawer closes */
+   * lands on the passage and the drawer closes. The readout is what proves
+   * which occurrence: paragraph 37 of 120 is a third of the way in, and the
+   * first hit of the sentence is the opening paragraph (ADR-0076). */
   await card.getByRole('button', { name: 'Go to page' }).click()
   await expect(panel).toHaveCount(0)
+  await expect
+    .poll(async () => Number((await counter(page).innerText()).replace('%', '')))
+    .toBeGreaterThan(20)
+
+  /* the repeated phrase with no context is not placed: the jump falls back to
+   * the locator's whole-book fraction, which is the middle of the book, not
+   * the first paragraph the sentence appears in */
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const ambiguousCard = panel.getByRole('article').filter({ hasText: repeated })
+  await expect(ambiguousCard).toBeVisible()
+  await ambiguousCard.getByRole('button', { name: 'Go to page' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect
+    .poll(async () => Number((await counter(page).innerText()).replace('%', '')))
+    .toBeGreaterThan(35)
 
   const removed = await page.request.delete(`/api/books/${book!.id}/annotations/${id}`)
   expect(removed.ok()).toBe(true)
+  const removedAmbiguous = await page.request.delete(
+    `/api/books/${book!.id}/annotations/${ambiguousId}`,
+  )
+  expect(removedAmbiguous.ok()).toBe(true)
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
