@@ -20,7 +20,11 @@
  *   queued, minus the deletes still queued, newest first;
  * - the queue row is the owner's newest word: a create patched while its
  *   request was in flight sends the difference as a patch, and an answer only
- *   settles the row if the copy that was queued is the copy that was sent;
+ *   settles the row if the copy that was queued is the copy that was sent.
+ *   Once the library holds the row, the entry is marked `live` and every
+ *   later replay is a PATCH: a POST of a live id answers with the stored copy
+ *   and changes nothing, so falling back to one would silently drop the newer
+ *   text (ADR-0073);
  * - a refusal is kept, not erased: the row stays on this phone marked unsent
  *   and the flush result says how many, because the library refusing a write
  *   is news the owner has to hear (ADR-0037, ADR-0040, ADR-0073).
@@ -53,6 +57,13 @@ export type QueuedCreate = {
   bookId: number
   annotation: ReaderAnnotation
   capture: number
+  /**
+   * The library already holds this row, so the entry replays as a PATCH. A
+   * POST of a live id answers with the stored copy and updates nothing
+   * (`server/reader/repository.ts`), which is why the fallback after a create
+   * must never be another create.
+   */
+  live: boolean
 }
 
 /** A queued annotation removal, carrying when it was captured. */
@@ -187,6 +198,31 @@ export function createPatchFromQueue(
   return Object.keys(patch).length > 0 ? patch : null
 }
 
+/**
+ * The copy an answer leaves queued. `null` when the copy queued now is still
+ * the copy that was sent, so the answer settles the entry; otherwise the
+ * newer copy, which stays queued. The caller marks that entry `live`, because
+ * the library holds the row and the next replay must be the patch it is: a
+ * replayed create answers with the stored copy and changes nothing, so keeping
+ * it as a create would delete the entry next pass and overwrite the row with
+ * older words (ADR-0073).
+ */
+export function newerQueuedCreate(
+  sent: QueuedCreate,
+  queued: QueuedCreate | null,
+): QueuedCreate | null {
+  return createPatchFromQueue(sent, queued) === null ? null : queued
+}
+
+/**
+ * The revision a `live` entry replays: the row exists on the library, so the
+ * entry goes out as the patch it is — the whole note and colour it holds now,
+ * not a difference against a snapshot nobody kept.
+ */
+export function queuedCreatePatch(entry: QueuedCreate): UpdateAnnotationRequest {
+  return { note: entry.annotation.note ?? '', color: entry.annotation.color }
+}
+
 /** The request a queued create is replayed with. */
 export function createRequestFromAnnotation(
   annotation: ReaderAnnotation,
@@ -274,6 +310,12 @@ export type QueueSender = {
   createAnnotation(
     bookId: number,
     annotation: CreateAnnotationRequest,
+  ): Promise<ReaderAnnotation>
+  /** A queued create the library already holds replays through this. */
+  updateAnnotation(
+    bookId: number,
+    annotationId: string,
+    patch: UpdateAnnotationRequest,
   ): Promise<ReaderAnnotation>
   deleteAnnotation(bookId: number, annotationId: string, deletedAt: number): Promise<void>
 }
@@ -371,15 +413,35 @@ export function emptyAnnotationFlushResult(): AnnotationFlushResult {
 }
 
 /**
- * How many queued writes the library refused for good in one pass. They stay
- * on this phone and will never be sent again, which the owner is told instead
- * of the queue quietly shrinking under them.
+ * What the library refused for good in one pass, split by what happens to it:
+ * a refused create keeps its row and text on this phone, a refused removal is
+ * spent (the row reappears on the next read) and a refused position is gone —
+ * it is discarded, not kept. All three are the owner's news; the queue simply
+ * shrinking under them is not.
  */
-export function refusedCount(
+export type Refusals = {
+  /** Creates refused: row and text stay, marked unsent. */
+  kept: number
+  /** Removals refused: the entry is spent and the row comes back on a read. */
+  removals: number
+  /** Positions refused: the capture is discarded and cannot be sent again. */
+  positions: number
+}
+
+export function refusalsOf(
   progress: ProgressFlushResult,
   annotations: AnnotationFlushResult,
-): number {
-  return progress.dropped.length + annotations.dropped.length + annotations.refused.length
+): Refusals {
+  return {
+    kept: annotations.dropped.length,
+    removals: annotations.refused.length,
+    positions: progress.dropped.length,
+  }
+}
+
+/** How many queued writes the library refused for good in one pass. */
+export function refusedCount(refusals: Refusals): number {
+  return refusals.kept + refusals.removals + refusals.positions
 }
 
 /* ----------------------------------------------------------- store epochs -- */
@@ -452,10 +514,14 @@ export async function flushAnnotationQueue(
   for (const entry of creates) {
     let stored: ReaderAnnotation
     try {
-      stored = await sender.createAnnotation(
-        entry.bookId,
-        createRequestFromAnnotation(entry.annotation),
-      )
+      /* A live entry is an edit the library has not heard yet: it goes out as
+       * a patch, because a second create would answer with the stored copy. */
+      stored = entry.live
+        ? await sender.updateAnnotation(entry.bookId, entry.id, queuedCreatePatch(entry))
+        : await sender.createAnnotation(
+            entry.bookId,
+            createRequestFromAnnotation(entry.annotation),
+          )
     } catch (failure) {
       const verdict = classifyCreateFailure(failure)
       if (verdict === 'unauthorized') {

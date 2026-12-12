@@ -369,10 +369,14 @@ JitPack for Readium (ADR-0065).
   replay, never a silent loss (ADR-0073). Queues flush progress first, then annotation creates,
   then deletes: one progress entry per book (newest capture wins), a `409` create superseded by a
   tombstone dropped, a `404` delete counted as done, a `401` stopping the whole flush, other
-  `4xx` dropped as permanent refusals, network/`5xx` keeping their place. A refused create keeps
-  its row and text marked unsent, and the pass is reported (*Sync now* says how many were
-  refused, how many another device removed, how many are still waiting). Triggers: app
-  foreground, session landing, mount, and every 30 s while a write is queued — the platform's
+  `4xx` dropped as permanent refusals, network/`5xx` keeping their place. A create the library
+  accepted becomes a `live` queue entry the moment a newer copy is still waiting, so the edit
+  replays as a `PATCH` (a second `POST` would answer with the stored copy and change nothing).
+  A refused create keeps its row and text marked unsent, and the pass is reported (*Sync now*
+  says how many were refused and what happened to each — kept here, coming back on the next
+  refresh, or discarded — how many another device removed, and how many are still waiting once
+  the pass drained the queues). Triggers: app foreground, session landing, mount, the network
+  coming back, and every 30 s while a write is queued — the platform's
   internet flag is not evidence about the library, so a pass is attempted whenever there is a
   session (`mobile/lib/offline/`, ADR-0073).
 - **Visual system** — `scripts/make-mobile-tokens.mjs` generates `mobile/theme/tokens.ts` from

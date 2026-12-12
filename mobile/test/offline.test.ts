@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ApiError } from '../lib/api.ts'
+import type { SQLiteDatabase } from 'expo-sqlite'
+import { ApiError, type ApiClient } from '../lib/api.ts'
 import {
   applyAnnotationPatch,
   captureOfProgress,
@@ -14,16 +15,21 @@ import {
   mergeAnnotationList,
   mergeCatalogueBooks,
   mergeQueuedProgress,
+  newerQueuedCreate,
   optimisticAnnotation,
   progressCapture,
+  queuedCreatePatch,
+  refusalsOf,
   refusedCount,
   rememberSyncedIds,
   shouldAdoptServerProgress,
   takeSyncedIds,
   type QueuedCreate,
   type QueuedDelete,
+  type QueuedProgress,
   type QueueSender,
 } from '../lib/offline/queue.ts'
+import { flushAllQueues, type QueueStore } from '../lib/offline/sync.ts'
 import type { BookSummary } from '../../shared/books.ts'
 import type { ReaderAnnotation, ReadingProgress } from '../../shared/reader.ts'
 
@@ -42,8 +48,8 @@ function annotation(id: string, createdAt: number, overrides: Partial<ReaderAnno
   }
 }
 
-function queuedCreate(row: ReaderAnnotation): QueuedCreate {
-  return { id: row.id, bookId: row.bookId, annotation: row, capture: row.createdAt }
+function queuedCreate(row: ReaderAnnotation, live = false): QueuedCreate {
+  return { id: row.id, bookId: row.bookId, annotation: row, capture: row.createdAt, live }
 }
 
 function queuedDelete(id: string, deletedAt: number): QueuedDelete {
@@ -80,6 +86,10 @@ function recordingSender(
     createAnnotation: async (bookId, request) => {
       calls.push(`create:${bookId}:${request.id}`)
       return annotation(request.id ?? 'minted', request.createdAt ?? 0, { bookId })
+    },
+    updateAnnotation: async (bookId, annotationId, patch) => {
+      calls.push(`patch:${bookId}:${annotationId}:${patch.note ?? ''}`)
+      return annotation(annotationId, 0, { bookId, note: patch.note ?? null })
     },
     deleteAnnotation: async (bookId, annotationId) => {
       calls.push(`delete:${bookId}:${annotationId}`)
@@ -564,8 +574,11 @@ test('the annotation flush reports what it stored, dropped, refused and supersed
   assert.equal(result.deleted, 1)
   assert.equal(result.unauthorized, false)
   assert.deepEqual(emptyAnnotationFlushResult().stored, [])
-  /* every queue is counted, so a refused position is reported beside a refused row */
-  assert.equal(refusedCount({ sent: 0, dropped: [progressEntry(1, 1)], unauthorized: false }, result), 3)
+  /* every refusal is counted, split by what happens to it: the create's row
+   * stays, the refused removal comes back, the refused position is gone */
+  const refusals = refusalsOf({ sent: 0, dropped: [progressEntry(1, 1)], unauthorized: false }, result)
+  assert.deepEqual(refusals, { kept: 1, removals: 1, positions: 1 })
+  assert.equal(refusedCount(refusals), 3)
 })
 
 test('a hook that fails is this device failing, not the library refusing the entry', async () => {
@@ -617,4 +630,217 @@ test('ids a flush stored are kept for the next list read and then spent', () => 
   /* no ids added leaves the same map, so a pass with nothing stored is free */
   assert.equal(rememberSyncedIds(second.rest, 3, []), second.rest)
   assert.equal((second.rest.get(2) ?? new Set()).size, 1)
+})
+
+/* --------------------------------------------------- the pass, wired to a store -- */
+
+/*
+ * `sync.ts` takes the store as a parameter, so the pass that used to be
+ * hand-checked on a device runs here against a fake: the rows it reads are
+ * fields, the rows it writes are recorded. What the fake does not do is decide
+ * anything — the purge rule of `commitAnnotationSent` is the pure
+ * `newerQueuedCreate` above, and `store.ts` is where the SQL lives.
+ */
+
+type FakeStore = {
+  progress: QueuedProgress[]
+  creates: QueuedCreate[]
+  deletes: QueuedDelete[]
+  positions: Map<number, ReadingProgress>
+  settled: string[]
+  live: string[]
+  gone: string[]
+  removed: string[]
+}
+
+function fakeStoreState(overrides: Partial<FakeStore> = {}): FakeStore {
+  return {
+    progress: [],
+    creates: [],
+    deletes: [],
+    positions: new Map<number, ReadingProgress>(),
+    settled: [],
+    live: [],
+    gone: [],
+    removed: [],
+    ...overrides,
+  }
+}
+
+function fakeStore(state: FakeStore): QueueStore {
+  return {
+    listQueuedProgress: async () => state.progress,
+    getQueuedProgress: async (_db, bookId) =>
+      state.progress.find((entry) => entry.bookId === bookId) ?? null,
+    deleteQueuedProgress: async (_db, bookId, capture) => {
+      state.progress = state.progress.filter(
+        (entry) => entry.bookId !== bookId || entry.capture !== capture,
+      )
+    },
+    putPosition: async (_db, progress) => {
+      state.positions.set(progress.bookId, progress)
+    },
+    listQueuedCreates: async () => state.creates,
+    getQueuedCreate: async (_db, id) => state.creates.find((entry) => entry.id === id) ?? null,
+    deleteQueuedCreate: async (_db, id) => {
+      state.creates = state.creates.filter((entry) => entry.id !== id)
+    },
+    listQueuedDeletes: async () => state.deletes,
+    deleteQueuedDelete: async (_db, bookId, id) => {
+      state.deletes = state.deletes.filter((entry) => entry.bookId !== bookId || entry.id !== id)
+    },
+    commitAnnotationSent: async (_db, sent) => {
+      state.settled.push(sent.id)
+      state.creates = state.creates.filter((entry) => entry.id !== sent.id)
+    },
+    commitAnnotationLive: async (_db, entry) => {
+      state.live.push(entry.id)
+    },
+    commitAnnotationGone: async (_db, entry) => {
+      state.gone.push(entry.id)
+      state.creates = state.creates.filter((queued) => queued.id !== entry.id)
+    },
+    commitAnnotationRemoved: async (_db, entry) => {
+      state.removed.push(entry.id)
+      state.deletes = state.deletes.filter(
+        (queued) => queued.bookId !== entry.bookId || queued.id !== entry.id,
+      )
+    },
+    countQueues: async () => ({
+      creates: state.creates.length,
+      deletes: state.deletes.length,
+      progress: state.progress.length,
+    }),
+  }
+}
+
+/** The store handle is opaque here: every fake method ignores it. */
+const NO_DB = null as unknown as SQLiteDatabase
+
+function fakeApi(calls: string[], overrides: Record<string, unknown> = {}): ApiClient {
+  return {
+    saveProgress: async (bookId: number, progress: { cfi: string }) => {
+      calls.push(`progress:${bookId}:${progress.cfi}`)
+      return {
+        progress: {
+          bookId,
+          cfi: progress.cfi,
+          fraction: 0.5,
+          section: 2,
+          updatedAt: 999,
+        },
+        applied: true,
+      }
+    },
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, { bookId })
+    },
+    updateAnnotation: async (
+      bookId: number,
+      annotationId: string,
+      patch: { note?: string },
+    ) => {
+      calls.push(`patch:${bookId}:${annotationId}:${patch.note ?? ''}`)
+      return annotation(annotationId, 0, { bookId, note: patch.note ?? null })
+    },
+    deleteAnnotation: async (bookId: number, annotationId: string) => {
+      calls.push(`delete:${bookId}:${annotationId}`)
+    },
+    ...overrides,
+  } as unknown as ApiClient
+}
+
+test('a sync reports what is still queued after the annotations were drained', async () => {
+  const state = fakeStoreState({ creates: [queuedCreate(annotation('a', 100))] })
+  const calls: string[] = []
+  const result = await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls))
+
+  /* the queue is empty when the pass ends, and the report says so: counting
+   * it before the drain made a successful sync claim changes were waiting */
+  assert.deepEqual(calls, ['create:1:a'])
+  assert.equal(result.annotations.sent, 1)
+  assert.deepEqual(state.creates, [])
+  assert.equal(result.unauthorized, false)
+  assert.equal(result.pending, 0)
+})
+
+test('a pass the library could not reach reports the depth it kept', async () => {
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100))],
+    deletes: [queuedDelete('b', 200)],
+    progress: [progressEntry(1, 300)],
+  })
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    createAnnotation: async () => {
+      calls.push('create:down')
+      throw new ApiError(503, 'server_error')
+    },
+    saveProgress: async () => {
+      calls.push('progress:down')
+      throw new ApiError(503, 'server_error')
+    },
+  })
+
+  const result = await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  /* a 503 on progress keeps that entry and stops the position pass, not the
+   * annotations: only a 401 stops everything, and a 503 on the create keeps
+   * its entry too, so all three are still queued when the pass ends */
+  assert.deepEqual(calls, ['progress:down', 'create:down'])
+  assert.equal(result.annotations.sent, 0)
+  assert.equal(result.pending, 3)
+})
+
+test('a create the library already holds replays as a patch, never a second create', async () => {
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'newest' }), true)],
+  })
+  const calls: string[] = []
+
+  await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls))
+
+  /* a POST of a live id answers with the stored copy and updates nothing, so
+   * the newer text would be overwritten on the pass after this one */
+  assert.deepEqual(calls, ['patch:1:a:newest'])
+  assert.deepEqual(state.settled, ['a'])
+  assert.deepEqual(state.creates, [])
+})
+
+test('a pass from before the store moved writes nothing it was answered', async () => {
+  const state = fakeStoreState({
+    progress: [progressEntry(1, 100)],
+    creates: [queuedCreate(annotation('a', 100))],
+  })
+  const calls: string[] = []
+
+  const result = await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls), {
+    generation: 0,
+    currentGeneration: () => 1,
+  })
+
+  /* the answers went out under the old address; no row of the new store is
+   * written from them, and the queues keep their entries for the next one */
+  assert.equal(calls.length, 2)
+  assert.equal(state.positions.size, 0)
+  assert.deepEqual(state.settled, [])
+  assert.equal(state.creates.length, 1)
+  assert.equal(state.progress.length, 1)
+  assert.equal(result.pending, 2)
+})
+
+test('a newer copy is kept as the patch it is, so no replay can drop it', () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first' }))
+
+  /* the copy queued now is the copy that was sent: the answer settles it */
+  assert.equal(newerQueuedCreate(sent, queuedCreate(annotation('a', 100, { note: 'first' }))), null)
+  assert.equal(newerQueuedCreate(sent, null), null)
+
+  /* an edit landed inside the request: the entry stays, and the replay of it
+   * is a patch carrying the newest words rather than a create the library
+   * would answer with the stored copy */
+  const newer = queuedCreate(annotation('a', 100, { note: 'second' }), true)
+  assert.equal(newerQueuedCreate(sent, newer), newer)
+  assert.deepEqual(queuedCreatePatch(newer), { note: 'second', color: 'moss' })
 })

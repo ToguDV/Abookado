@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { DeviceInfo } from '../../shared/auth.ts'
 import { libraryErrorMessage } from '../lib/api'
 import { useOffline } from '../lib/offline/provider'
-import { refusedCount } from '../lib/offline/queue'
+import { refusalsOf, refusedCount, type Refusals } from '../lib/offline/queue'
 import { useRootNavigation } from '../lib/navigation'
 import { useApi, useSession } from '../lib/session'
 import { fonts } from '../theme/fonts'
@@ -26,6 +26,33 @@ import { formatCount, formatDate } from '../components/format'
 
 /** The app the owner installed, which is this package's version. */
 const { version } = require('../../package.json') as { version: string }
+
+/**
+ * What a refused pass means for what the owner wrote. The three refusals end
+ * differently — a create keeps its text here, a refused removal spends the
+ * entry and the row comes back, a refused position is gone — so one sentence
+ * claiming they all stayed would be false for two of them (ADR-0073).
+ */
+function refusalNotice(refusals: Refusals): string {
+  const parts: string[] = []
+  if (refusals.kept > 0) {
+    parts.push(
+      `${formatCount(refusals.kept, 'annotation stays', 'annotations stay')} on this phone, marked Not synced.`,
+    )
+  }
+  if (refusals.removals > 0) {
+    parts.push(
+      `${formatCount(refusals.removals, 'removal was', 'removals were')} refused, so ${refusals.removals === 1 ? 'it comes' : 'they come'} back on the next refresh.`,
+    )
+  }
+  if (refusals.positions > 0) {
+    parts.push(
+      `${formatCount(refusals.positions, 'reading position was', 'reading positions were')} discarded.`,
+    )
+  }
+  const total = refusedCount(refusals)
+  return `The library refused ${formatCount(total, 'change', 'changes')}. ${parts.join(' ')}`
+}
 
 function Section({ title, children }: { title: string; children: ReactNode }): JSX.Element {
   const { colors, radius, space } = useTheme()
@@ -228,14 +255,13 @@ export function SettingsScreen(): JSX.Element {
         setSyncError('Could not sync the queued changes. Check the connection and try again.')
         return
       }
-      const refused = refusedCount(result.progress, result.annotations)
+      const refusals = refusalsOf(result.progress, result.annotations)
+      const refused = refusedCount(refusals)
       const superseded = result.annotations.superseded.length
       if (result.unauthorized) {
         setSyncError('This phone is signed out. Sign in again to sync.')
       } else if (refused > 0) {
-        setSyncError(
-          `${formatCount(refused, 'change', 'changes')} stayed on this phone: the library refused ${refused === 1 ? 'it' : 'them'}.`,
-        )
+        setSyncError(refusalNotice(refusals))
       } else if (superseded > 0) {
         setSyncSettled(
           `${formatCount(superseded, 'annotation was', 'annotations were')} removed on another device.`,

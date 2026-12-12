@@ -33,8 +33,8 @@ import type {
 import { ApiError } from '../api.ts'
 import {
   CATALOGUE_LIMIT,
-  createPatchFromQueue,
   mergeAnnotationList,
+  newerQueuedCreate,
   type QueuedCreate,
   type QueuedDelete,
   type QueuedProgress,
@@ -441,7 +441,8 @@ export async function listUnsentAnnotationIds(db: SQLiteDatabase): Promise<strin
 /**
  * Replaces a book's stored copy with the list the library just answered
  * with. Rows still queued as creates survive — the server list cannot know
- * them — and rows queued for deletion are dropped rather than stored, so
+ * them, and a `live` entry's own text is newer than the copy that list holds —
+ * and rows queued for deletion are dropped rather than stored, so
  * the subtraction at read time is the only thing hiding them. A row the
  * library never accepted survives too, and so does an id a flush stored after
  * this request left: the answer was computed before that row existed
@@ -501,7 +502,14 @@ export async function replaceAnnotations(
         ])
         continue
       }
-      await upsertAnnotationRow(txn, annotation, createIds.has(annotation.id))
+      if (createIds.has(annotation.id)) {
+        /* The queue holds this id's newest text: a create still waiting, or a
+         * patch. The list was computed before that text reached the library,
+         * so storing its copy would put the older words back on screen until
+         * the next pass (ADR-0073); the local row is left as it is. */
+        continue
+      }
+      await upsertAnnotationRow(txn, annotation, false)
     }
   })
 }
@@ -509,7 +517,13 @@ export async function replaceAnnotations(
 /* --------------------------------------------------------------- the queues -- */
 
 type QueueProgressRow = { book_id: number; json: string; capture: number }
-type QueueCreateRow = { id: string; book_id: number; json: string; capture: number }
+type QueueCreateRow = {
+  id: string
+  book_id: number
+  json: string
+  capture: number
+  live: number
+}
 type QueueDeleteRow = { book_id: number; id: string; deleted_at: number }
 
 export async function putQueuedProgress(
@@ -565,10 +579,17 @@ export async function putQueuedCreate(
   entry: QueuedCreate,
 ): Promise<void> {
   await db.runAsync(
-    `INSERT INTO queue_create (id, book_id, json, capture) VALUES (?, ?, ?, ?)
+    `INSERT INTO queue_create (id, book_id, json, capture, live) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
-       book_id = excluded.book_id, json = excluded.json, capture = excluded.capture`,
-    [entry.id, entry.bookId, JSON.stringify(entry.annotation), entry.capture],
+       book_id = excluded.book_id, json = excluded.json, capture = excluded.capture,
+       live = excluded.live`,
+    [
+      entry.id,
+      entry.bookId,
+      JSON.stringify(entry.annotation),
+      entry.capture,
+      entry.live ? 1 : 0,
+    ],
   )
 }
 
@@ -583,17 +604,30 @@ export async function updateQueuedCreate(
   ])
 }
 
+/** Records that the library holds this row, so every later replay is a patch. */
+export async function markQueuedCreateLive(db: Executor, id: string): Promise<void> {
+  await db.runAsync('UPDATE queue_create SET live = 1 WHERE id = ?', [id])
+}
+
 export async function getQueuedCreate(
   db: Executor,
   id: string,
 ): Promise<QueuedCreate | null> {
   const row = await db.getFirstAsync<QueueCreateRow>(
-    'SELECT id, book_id, json, capture FROM queue_create WHERE id = ?',
+    'SELECT id, book_id, json, capture, live FROM queue_create WHERE id = ?',
     [id],
   )
   if (!row) return null
   const annotation = parseJson<ReaderAnnotation>(row.json)
-  return annotation ? { id: row.id, bookId: row.book_id, annotation, capture: row.capture } : null
+  return annotation
+    ? {
+        id: row.id,
+        bookId: row.book_id,
+        annotation,
+        capture: row.capture,
+        live: row.live !== 0,
+      }
+    : null
 }
 
 export async function listQueuedCreates(
@@ -603,17 +637,23 @@ export async function listQueuedCreates(
   const rows =
     bookId === undefined
       ? await db.getAllAsync<QueueCreateRow>(
-          'SELECT id, book_id, json, capture FROM queue_create ORDER BY capture ASC, id ASC',
+          'SELECT id, book_id, json, capture, live FROM queue_create ORDER BY capture ASC, id ASC',
         )
       : await db.getAllAsync<QueueCreateRow>(
-          'SELECT id, book_id, json, capture FROM queue_create WHERE book_id = ? ORDER BY capture ASC, id ASC',
+          'SELECT id, book_id, json, capture, live FROM queue_create WHERE book_id = ? ORDER BY capture ASC, id ASC',
           [bookId],
         )
   const entries: QueuedCreate[] = []
   for (const row of rows) {
     const annotation = parseJson<ReaderAnnotation>(row.json)
     if (annotation) {
-      entries.push({ id: row.id, bookId: row.book_id, annotation, capture: row.capture })
+      entries.push({
+        id: row.id,
+        bookId: row.book_id,
+        annotation,
+        capture: row.capture,
+        live: row.live !== 0,
+      })
     }
   }
   return entries
@@ -779,7 +819,9 @@ export async function commitAnnotationDelete(
  * queue entry is cleared only when the copy queued now is still that snapshot:
  * an edit that landed while the request was in flight is the owner's newer
  * word, and deleting it here would throw away the only place that text exists
- * (ADR-0073).
+ * (ADR-0073). Such an entry stays queued **as a patch** — the row is live on
+ * the library now, and a replayed POST would answer with the stored, older
+ * copy and change nothing.
  */
 export async function commitAnnotationSent(
   db: SQLiteDatabase,
@@ -788,12 +830,29 @@ export async function commitAnnotationSent(
 ): Promise<void> {
   await inExclusive(db, async (txn) => {
     const queued = await getQueuedCreate(txn, sent.id)
-    if (queued !== null && createPatchFromQueue(sent, queued) !== null) {
-      await upsertAnnotationRow(txn, queued.annotation, true)
+    const newer = newerQueuedCreate(sent, queued)
+    if (newer !== null) {
+      await markQueuedCreateLive(txn, sent.id)
+      await upsertAnnotationRow(txn, newer.annotation, true)
       return
     }
     await deleteQueuedCreate(txn, sent.id)
     await upsertAnnotationRow(txn, answer, false)
+  })
+}
+
+/**
+ * The library holds this create's row: record it before the patch derived
+ * from a newer copy is attempted, so a patch that never gets an answer leaves
+ * an entry the next pass replays as a patch instead of as a create.
+ */
+export async function commitAnnotationLive(
+  db: SQLiteDatabase,
+  entry: QueuedCreate,
+): Promise<void> {
+  await inExclusive(db, async (txn) => {
+    await markQueuedCreateLive(txn, entry.id)
+    await upsertAnnotationRow(txn, entry.annotation, true)
   })
 }
 

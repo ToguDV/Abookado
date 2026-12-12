@@ -4136,10 +4136,13 @@ those promises found six places where the implementation had not kept them.
   goes first in every direction: a process killed in between leaves an idempotent replay
   (ADR-0037) instead of a row no queue will ever send.
 - **A pass carries the store's generation, and `reset` waits for the old one.** The provider
-  keeps a counter `reset` moves *before* it awaits the in-flight flush and empties the store;
-  every hook of that pass asks `isSameStoreGeneration` before it writes and drops its answer
-  when the store moved. `save` checks the same counter after the download, and re-checks the
-  file after writing the row, so a reset inside the write takes the row back out.
+  keeps a counter `reset` moves *before* it awaits the in-flight flush and the in-flight writes
+  (a save, a position, an annotation change) and empties the store; every hook of that pass asks
+  `isSameStoreGeneration` before it writes and drops its answer when the store moved. `save`
+  checks the same counter after the download and re-checks the file after writing the row, but
+  those checks are not what closes the race — the check only says the address had not changed
+  when it ran, so a row it had already decided to write could still land after the store was
+  emptied. Waiting for the whole write is what closes it.
 - **The flush is attempted whenever there is a session and a store.** The platform's
   `isInternetReachable` is not evidence about the library, so `online` now means *the phone has
   a network* (`isConnected`), and the retry timer asks the queue rather than the platform. A
@@ -4151,13 +4154,26 @@ those promises found six places where the implementation had not kept them.
   the entry that was sent with the entry queued now (`createPatchFromQueue`, note and colour —
   the only fields a patch can change, ADR-0037). A difference is sent as the `PATCH` it is; an
   equal entry is settled, and `commitAnnotationSent` clears the entry only when the copy queued
-  now is still the copy that was sent.
+  now is still the copy that was sent (`newerQueuedCreate`).
+- **An entry the library already holds replays as a patch, never as a second create.** The
+  moment a create answers, the row is live on the library, so a newer copy that is still queued
+  is marked `live` (`queue_create.live`, schema 2) *before* the derived `PATCH` is attempted.
+  That order is the whole point: a `PATCH` that fails, or an edit that lands inside it, leaves
+  an entry that the next pass sends as a patch. Replaying it as a create would not converge —
+  `server/reader/repository.ts` updates on conflict only when the stored row is a tombstone, so
+  a `POST` of a live id answers with the stored, older copy; the next pass would then see no
+  difference, delete the entry and write those older words over the local row.
 - **A refusal is kept, reported and never silent.** `onCreateDropped` removes the queue entry
   and **keeps** the row, marked unsent (`annotation.pending`), which `replaceAnnotations` now
   spares from a list read — the library does not have it and never will, so the list is not
   where it would come back. `flush()` returns the pass (`FlushAllResult`, with `stored`,
-  `dropped`, `refused`, `superseded` and the depth still queued) and Settings' *Sync now* says
-  how many the library refused, how many another device removed and how many are still waiting.
+  `dropped`, `refused`, `superseded` and the depth still queued *after* the pass — the queues
+  are counted once the annotations have drained, so a successful sync reports zero) and
+  Settings' *Sync now* says how many the library refused, how many another device removed and
+  how many are still waiting. A refusal is reported by what happens to it
+  (`refusalsOf`): a refused create keeps its row here, a refused removal spends the entry and
+  the annotation returns on the next read, and a refused position is discarded — the panel says
+  which, because "stayed on this phone" is false for the last two.
 - **A row a flush stored after a list read left is kept.** The result carries the creates it
   stored; the provider remembers them per book and the next list read protects them
   (`SyncedIds`), so a highlight that landed on the server while the read was in flight does not
@@ -4187,15 +4203,25 @@ those promises found six places where the implementation had not kept them.
 - The reader's *Not synced* badge now follows the row (`listUnsentAnnotationIds`), not only the
   queue, so a refused create keeps its badge and its text. `pendingCount` still counts the
   queue: a refused row is not waiting, and it is reported by the pass that refused it.
-- Changing server while a flush is in flight costs the wait for that request (up to the 20 s
-  request timeout), in exchange for never writing one library's position under another's book
-  id. A save that loses the race deletes its own download.
+- Changing server while a flush, a save or an annotation change is in flight waits for it (up to
+  the request or download timeout) in exchange for never writing one library's position under
+  another's book id. Waiting for the flush alone was not enough: a save that had already decided
+  to write its row still landed in the emptied store and drew the old library's shelf again, so
+  every tracked write is awaited, and a save whose download finishes after the switch deletes
+  its own copy and writes nothing.
+- `queue_create` gains a `live` column. `CREATE TABLE IF NOT EXISTS` cannot add one, so
+  `schema.ts` adds it where the table's own column list does not find it (`pragma_table_info`)
+  — idempotent on every open, on a fresh database and on a migrated one.
 - `mobile/test/offline.test.ts` pins what a plain Node test can reach: the revision guard
-  (`createPatchFromQueue`), the flush result shape (`stored`/`dropped`/`refused`/`superseded`
-  and `refusedCount`), a throwing hook not being classified as a library verdict, the reset
-  epoch (`isSameStoreGeneration`) and the per-book `SyncedIds`. The wiring itself — React
-  Native's store, network flag and app-state events — has no harness here and is hand-checked
-  on a device; this ADR records the rules, not a claim that a test runs them.
+  (`createPatchFromQueue`, `newerQueuedCreate`), the live replay (`queuedCreatePatch`), the
+  flush result shape (`stored`/`dropped`/`refused`/`superseded` and `refusalsOf`), a throwing
+  hook not being classified as a library verdict, the reset epoch (`isSameStoreGeneration`), the
+  per-book `SyncedIds`, and `flushAllQueues` itself against a fake store — `sync.ts` takes the
+  store as a parameter for exactly that, which is what caught the depth being counted before
+  the annotations drained. The wiring left outside: React Native's own store, network flag and
+  app-state events, and the SQL of `store.ts` (it imports `expo-sqlite` at module scope, so a
+  Node test cannot load it); those are hand-checked on a device, and this ADR records the rules,
+  not a claim that a test runs them.
 
 ---
 

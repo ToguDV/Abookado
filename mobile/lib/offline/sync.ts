@@ -8,6 +8,10 @@
  * the whole flush — the session provider owns the dead credential and the
  * queues simply wait for the next sign-in.
  *
+ * The store is a parameter (`QueueStore`), not an import: every call this file
+ * makes to it is a row statement, so a suite can hand it a fake and pin the
+ * order of the pass — which queue is counted when, and what an answer writes.
+ *
  * A position the library refused (`applied: false`) still lands here: the
  * stored row is the library's answer whether or not the capture won, and
  * this device must not keep reopening where it lost.
@@ -29,7 +33,25 @@ import {
   type ProgressFlushResult,
   type QueueSender,
 } from './queue.ts'
-import * as store from './store.ts'
+import type * as Store from './store.ts'
+
+/** The rows a pass reads and writes; `store.ts` in the app, a fake in a suite. */
+export type QueueStore = {
+  listQueuedProgress: typeof Store.listQueuedProgress
+  getQueuedProgress: typeof Store.getQueuedProgress
+  deleteQueuedProgress: typeof Store.deleteQueuedProgress
+  putPosition: typeof Store.putPosition
+  listQueuedCreates: typeof Store.listQueuedCreates
+  getQueuedCreate: typeof Store.getQueuedCreate
+  deleteQueuedCreate: typeof Store.deleteQueuedCreate
+  listQueuedDeletes: typeof Store.listQueuedDeletes
+  deleteQueuedDelete: typeof Store.deleteQueuedDelete
+  commitAnnotationSent: typeof Store.commitAnnotationSent
+  commitAnnotationLive: typeof Store.commitAnnotationLive
+  commitAnnotationGone: typeof Store.commitAnnotationGone
+  commitAnnotationRemoved: typeof Store.commitAnnotationRemoved
+  countQueues: typeof Store.countQueues
+}
 
 export type FlushAllResult = {
   progress: ProgressFlushResult
@@ -60,17 +82,20 @@ function senderFor(api: ApiClient): QueueSender {
   return {
     saveProgress: (bookId, progress) => api.saveProgress(bookId, progress),
     createAnnotation: (bookId, annotation) => api.createAnnotation(bookId, annotation),
+    updateAnnotation: (bookId, annotationId, patch) =>
+      api.updateAnnotation(bookId, annotationId, patch),
     deleteAnnotation: (bookId, annotationId, deletedAt) =>
       api.deleteAnnotation(bookId, annotationId, { deletedAt }),
   }
 }
 
 export async function flushQueuedProgress(
+  queues: QueueStore,
   db: SQLiteDatabase,
   api: ApiClient,
   options: FlushOptions = CURRENT_STORE,
 ): Promise<ProgressFlushResult> {
-  const entries = await store.listQueuedProgress(db)
+  const entries = await queues.listQueuedProgress(db)
   if (entries.length === 0) return { ...EMPTY_PROGRESS }
 
   return flushProgressQueue(entries, senderFor(api), {
@@ -82,31 +107,32 @@ export async function flushQueuedProgress(
        * and its position; this write is only stored when nothing newer is
        * already waiting, and the queue entry is removed by capture so the
        * newer entry can never be deleted by an older flush. */
-      const stillQueued = await store.getQueuedProgress(db, entry.bookId)
+      const stillQueued = await queues.getQueuedProgress(db, entry.bookId)
       const supersededLocally =
         stillQueued !== null && stillQueued.capture > entry.capture
       if (!supersededLocally) {
         /* The row the library answered with is exposed under the capture it was
          * written with, so the next open compares like for like. */
         const capture = captureOfProgress(stored)
-        await store.putPosition(db, { ...stored, updatedAt: capture }, capture)
+        await queues.putPosition(db, { ...stored, updatedAt: capture }, capture)
       }
-      await store.deleteQueuedProgress(db, entry.bookId, entry.capture)
+      await queues.deleteQueuedProgress(db, entry.bookId, entry.capture)
     },
     onDropped: async (entry) => {
       if (!isCurrent(options)) return
-      await store.deleteQueuedProgress(db, entry.bookId, entry.capture)
+      await queues.deleteQueuedProgress(db, entry.bookId, entry.capture)
     },
   })
 }
 
 export async function flushQueuedAnnotations(
+  queues: QueueStore,
   db: SQLiteDatabase,
   api: ApiClient,
   options: FlushOptions = CURRENT_STORE,
 ): Promise<AnnotationFlushResult> {
-  const creates = await store.listQueuedCreates(db)
-  const deletes = await store.listQueuedDeletes(db)
+  const creates = await queues.listQueuedCreates(db)
+  const deletes = await queues.listQueuedDeletes(db)
   if (creates.length === 0 && deletes.length === 0) {
     return emptyAnnotationFlushResult()
   }
@@ -115,58 +141,76 @@ export async function flushQueuedAnnotations(
     onCreateSent: async (entry, stored) => {
       if (!isCurrent(options)) return
       /* The queue entry is the owner's newest word. A change that landed while
-       * the POST was in flight is sent as the difference it is: replaying the
-       * create would answer with the older copy and leave the new text on this
-       * phone, unsent and unmarked (ADR-0073). */
-      const queued = await store.getQueuedCreate(db, entry.id)
+       * the request was in flight is sent as the difference it is: replaying
+       * the create would answer with the older copy and leave the new text on
+       * this phone, unsent and unmarked (ADR-0073). */
+      const queued = await queues.getQueuedCreate(db, entry.id)
       const patch = createPatchFromQueue(entry, queued)
-      const answer =
-        patch === null ? stored : await api.updateAnnotation(entry.bookId, entry.id, patch)
-      /* the snapshot this answer settles is the one the patch was read from */
-      await store.commitAnnotationSent(db, queued ?? entry, answer)
+      if (patch === null) {
+        /* no newer copy: this answer settles the entry */
+        await queues.commitAnnotationSent(db, entry, stored)
+        return
+      }
+      /* The library holds the row now, so the entry becomes a patch *before*
+       * the patch is attempted: if it fails, the next pass must replay it as
+       * a patch, never as a create — a create of a live id answers with the
+       * stored copy and would drop the newer text for good (ADR-0073). */
+      const newer = queued ?? entry
+      await queues.commitAnnotationLive(db, newer)
+      const answer = await api.updateAnnotation(entry.bookId, entry.id, patch)
+      await queues.commitAnnotationSent(db, newer, answer)
     },
     onCreateSuperseded: async (entry) => {
       /* a newer tombstone owns this id: the local row goes with the entry */
       if (!isCurrent(options)) return
-      await store.commitAnnotationGone(db, entry)
+      await queues.commitAnnotationGone(db, entry)
     },
     onCreateDropped: async (entry) => {
       /* The library refused it for good, so there is nothing left to send —
        * but the row and its note exist nowhere else, so they stay on this
        * phone marked unsent and the pass reports the refusal (ADR-0073). */
       if (!isCurrent(options)) return
-      await store.deleteQueuedCreate(db, entry.id)
+      await queues.deleteQueuedCreate(db, entry.id)
     },
     onDeleteAcknowledged: async (entry) => {
       if (!isCurrent(options)) return
-      await store.commitAnnotationRemoved(db, entry)
+      await queues.commitAnnotationRemoved(db, entry)
     },
     onDeleteRefused: async (entry) => {
       /* the entry is spent, but the library still holds the row: if this
        * flush just created it, `onCreateSent` already stored it back */
       if (!isCurrent(options)) return
-      await store.deleteQueuedDelete(db, entry.bookId, entry.id)
+      await queues.deleteQueuedDelete(db, entry.bookId, entry.id)
     },
   })
 }
 
 /** Progress, then annotations; a `401` anywhere stops the rest. */
 export async function flushAllQueues(
+  queues: QueueStore,
   db: SQLiteDatabase,
   api: ApiClient,
   options: FlushOptions = CURRENT_STORE,
 ): Promise<FlushAllResult> {
-  const progress = await flushQueuedProgress(db, api, options)
-  const counts = await store.countQueues(db)
-  const pending = counts.creates + counts.deletes + counts.progress
+  const progress = await flushQueuedProgress(queues, db, api, options)
   if (progress.unauthorized) {
+    const counts = await queues.countQueues(db)
     return {
       progress,
       annotations: { ...emptyAnnotationFlushResult(), unauthorized: true },
       unauthorized: true,
-      pending,
+      pending: counts.creates + counts.deletes + counts.progress,
     }
   }
-  const annotations = await flushQueuedAnnotations(db, api, options)
-  return { progress, annotations, unauthorized: annotations.unauthorized, pending }
+  const annotations = await flushQueuedAnnotations(queues, db, api, options)
+  /* Counted after both passes: the depth a caller reports is what the queues
+   * still hold once the annotations have been drained, not what they held
+   * before the pass began. */
+  const counts = await queues.countQueues(db)
+  return {
+    progress,
+    annotations,
+    unauthorized: annotations.unauthorized,
+    pending: counts.creates + counts.deletes + counts.progress,
+  }
 }
