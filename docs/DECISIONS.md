@@ -4136,13 +4136,18 @@ those promises found six places where the implementation had not kept them.
   goes first in every direction: a process killed in between leaves an idempotent replay
   (ADR-0037) instead of a row no queue will ever send.
 - **A pass carries the store's generation, and `reset` waits for the old one.** The provider
-  keeps a counter `reset` moves *before* it awaits the in-flight flush and the in-flight writes
-  (a save, a position, an annotation change) and empties the store; every hook of that pass asks
-  `isSameStoreGeneration` before it writes and drops its answer when the store moved. `save`
-  checks the same counter after the download and re-checks the file after writing the row, but
-  those checks are not what closes the race — the check only says the address had not changed
-  when it ran, so a row it had already decided to write could still land after the store was
-  emptied. Waiting for the whole write is what closes it.
+  keeps a counter `reset` moves *before* it awaits the in-flight flush and the writes tracked
+  under the generation that just ended — a save, a position (stored by the reader or adopted
+  from the library), a catalogue or annotation snapshot, a removal, an annotation change — and
+  empties the store; every hook of that pass asks `isSameStoreGeneration` before it writes and
+  drops its answer when the store moved. Each local write is tagged with the generation it
+  started under (`TrackedWrite`), so the drain takes exactly the writes that could still land
+  in the emptied store and not a write that begins after the bump, which belongs to the store
+  being filled (`writesToDrain`, `drainBeforeReset`, `resetStore`). `save` checks the same
+  counter after the download and re-checks the file after writing the row, but those checks are
+  not what closes the race — the check only says the address had not changed when it ran, so a
+  row it had already decided to write could still land after the store was emptied. Waiting for
+  the whole write is what closes it.
 - **The flush is attempted whenever there is a session and a store.** The platform's
   `isInternetReachable` is not evidence about the library, so `online` now means *the phone has
   a network* (`isConnected`), and the retry timer asks the queue rather than the platform. A
@@ -4203,19 +4208,31 @@ those promises found six places where the implementation had not kept them.
 - The reader's *Not synced* badge now follows the row (`listUnsentAnnotationIds`), not only the
   queue, so a refused create keeps its badge and its text. `pendingCount` still counts the
   queue: a refused row is not waiting, and it is reported by the pass that refused it.
-- Changing server while a flush, a save or an annotation change is in flight waits for it (up to
-  the request or download timeout) in exchange for never writing one library's position under
-  another's book id. Waiting for the flush alone was not enough: a save that had already decided
-  to write its row still landed in the emptied store and drew the old library's shelf again, so
-  every tracked write is awaited, and a save whose download finishes after the switch deletes
-  its own copy and writes nothing.
+- Changing server while a flush or any local write is in flight waits for it (up to the request
+  or download timeout) in exchange for never writing one library's position under another's
+  book id. Waiting for the flush alone was not enough: a save that had already decided to write
+  its row still landed in the emptied store and drew the old library's shelf again, so every
+  local writer now goes through `tracked()` — `save`, `remove`, `saveProgress`,
+  `reconcileProgress`, `rememberCatalogue`, `rememberAnnotations` and the three annotation
+  changes — and a fire-and-forget shelf read can no longer land its catalogue row after
+  `clearStore`. `resetStore` moves the epoch, drains the tagged writes and the flush, then
+  empties the store, in that order (`resetStore`/`drainBeforeReset` are pinned in the suite). A
+  write that starts once the epoch has moved carries the new generation and is not waited on: it
+  belongs to the store being filled, so its row is legitimate (the practically unreachable
+  window is a new save between the bump and `forgetServer()`, which the Change-server modal
+  blocks). A save whose download finishes after the switch still deletes its own copy and writes
+  nothing.
 - `queue_create` gains a `live` column. `CREATE TABLE IF NOT EXISTS` cannot add one, so
   `schema.ts` adds it where the table's own column list does not find it (`pragma_table_info`)
   — idempotent on every open, on a fresh database and on a migrated one.
 - `mobile/test/offline.test.ts` pins what a plain Node test can reach: the revision guard
-  (`createPatchFromQueue`, `newerQueuedCreate`), the live replay (`queuedCreatePatch`), the
-  flush result shape (`stored`/`dropped`/`refused`/`superseded` and `refusalsOf`), a throwing
-  hook not being classified as a library verdict, the reset epoch (`isSameStoreGeneration`), the
+  (`createPatchFromQueue`, `newerQueuedCreate`), the live replay (`queuedCreatePatch`), the live
+  marking before the derived patch (against the fake store: an edit that lands inside the create
+  survives it marked live and replays as a `PATCH`), the flush result shape
+  (`stored`/`dropped`/`refused`/`superseded` and `refusalsOf`), a throwing hook not being
+  classified as a library verdict, the reset epoch (`isSameStoreGeneration`) and its drain
+  (`writesToDrain`, `drainBeforeReset`, `resetStore`: a write from before the bump is awaited,
+  one that starts after it is not, and the store is emptied only once they have landed), the
   per-book `SyncedIds`, and `flushAllQueues` itself against a fake store — `sync.ts` takes the
   store as a parameter for exactly that, which is what caught the depth being counted before
   the annotations drained. The wiring left outside: React Native's own store, network flag and

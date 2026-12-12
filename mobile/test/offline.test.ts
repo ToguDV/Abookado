@@ -8,6 +8,7 @@ import {
   captureOfProgress,
   createPatchFromQueue,
   createRequestFromAnnotation,
+  drainBeforeReset,
   emptyAnnotationFlushResult,
   flushAnnotationQueue,
   flushProgressQueue,
@@ -22,12 +23,15 @@ import {
   refusalsOf,
   refusedCount,
   rememberSyncedIds,
+  resetStore,
   shouldAdoptServerProgress,
   takeSyncedIds,
+  writesToDrain,
   type QueuedCreate,
   type QueuedDelete,
   type QueuedProgress,
   type QueueSender,
+  type TrackedWrite,
 } from '../lib/offline/queue.ts'
 import { flushAllQueues, type QueueStore } from '../lib/offline/sync.ts'
 import type { BookSummary } from '../../shared/books.ts'
@@ -610,6 +614,109 @@ test('the store generation is the reset epoch: a pass from before it can write n
   assert.equal(isSameStoreGeneration(4, 3), false)
 })
 
+test('the reset drain waits for the writes that started before the bump, not after', async () => {
+  let release!: () => void
+  const startedBefore = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const order: string[] = []
+  const oldWrite: TrackedWrite = {
+    generation: 3,
+    running: startedBefore.then(() => {
+      order.push('before')
+    }),
+  }
+  /* a write that begins once the epoch already moved belongs to the store
+   * being filled, so the drain must not take it */
+  const newWrite: TrackedWrite = {
+    generation: 4,
+    running: Promise.resolve().then(() => {
+      order.push('after')
+    }),
+  }
+  const writes = new Set<TrackedWrite>([oldWrite, newWrite])
+
+  assert.deepEqual(writesToDrain(writes, 4), [oldWrite.running])
+  assert.deepEqual(writesToDrain(new Set([newWrite]), 4), [])
+
+  const drained = drainBeforeReset(writes, 4).then(() => {
+    order.push('drained')
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  /* the write from after the bump ran, and the drain is still waiting on the
+   * one from before it: only that snapshot can land in the emptied store */
+  assert.deepEqual(order, ['after'])
+
+  release()
+  await drained
+  assert.deepEqual(order, ['after', 'before', 'drained'])
+})
+
+test('the reset drain also outlives the flush already in flight', async () => {
+  let release!: () => void
+  const flush = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let drained = false
+  const drain = drainBeforeReset([], 1, flush).then(() => {
+    drained = true
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(drained, false)
+
+  release()
+  await drain
+  assert.equal(drained, true)
+})
+
+test('reset moves the epoch and empties the store only after the old writes land', async () => {
+  let release!: () => void
+  const startedBefore = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const order: string[] = []
+
+  const reset = resetStore({
+    bumpGeneration: () => {
+      order.push('bump')
+      return 8
+    },
+    writes: () =>
+      new Set<TrackedWrite>([
+        {
+          generation: 7,
+          running: startedBefore.then(() => {
+            order.push('write')
+          }),
+        },
+        {
+          generation: 8,
+          running: Promise.resolve().then(() => {
+            order.push('late')
+          }),
+        },
+      ]),
+    flush: () => null,
+    clear: async () => {
+      order.push('clear')
+    },
+    deleteFiles: async () => {
+      order.push('files')
+    },
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  /* the epoch moved and the post-bump write ran, but the write from before
+   * the switch is still in flight: the store must still be untouched */
+  assert.deepEqual(order, ['bump', 'late'])
+
+  release()
+  await reset
+  assert.deepEqual(order, ['bump', 'late', 'write', 'clear', 'files'])
+})
+
 test('ids a flush stored are kept for the next list read and then spent', () => {
   let synced = rememberSyncedIds(new Map(), 1, ['a', 'b'])
   synced = rememberSyncedIds(synced, 1, ['c'])
@@ -695,6 +802,13 @@ function fakeStore(state: FakeStore): QueueStore {
     },
     commitAnnotationLive: async (_db, entry) => {
       state.live.push(entry.id)
+      /* the real store marks the queued row live and stores the copy it is
+       * given, so the entry the next pass reads carries both */
+      state.creates = state.creates.map((queued) =>
+        queued.id === entry.id
+          ? { ...queued, annotation: entry.annotation, live: true }
+          : queued,
+      )
     },
     commitAnnotationGone: async (_db, entry) => {
       state.gone.push(entry.id)
@@ -805,6 +919,41 @@ test('a create the library already holds replays as a patch, never a second crea
    * the newer text would be overwritten on the pass after this one */
   assert.deepEqual(calls, ['patch:1:a:newest'])
   assert.deepEqual(state.settled, ['a'])
+  assert.deepEqual(state.creates, [])
+})
+
+test('an edit that lands inside the create marks it live before its patch is sent', async () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first' }))
+  /* the row the queue holds now: the edit landed while the create travelled */
+  const edited = queuedCreate(annotation('a', 100, { note: 'second' }))
+  const state = fakeStoreState({ creates: [sent] })
+  const queues = fakeStore(state)
+  queues.getQueuedCreate = async () => edited
+
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    updateAnnotation: async () => {
+      calls.push('patch:down')
+      throw new ApiError(503, 'server_error')
+    },
+  })
+
+  /* the library took the create; the patch derived from the edit could not
+   * be sent, and the failure leaves the pass through the hook */
+  await assert.rejects(flushAllQueues(queues, NO_DB, api))
+
+  /* the entry is live before the patch was attempted, so it still carries the
+   * newest words and the next pass can only replay it as a patch */
+  assert.deepEqual(calls, ['create:1:a', 'patch:down'])
+  assert.deepEqual(state.live, ['a'])
+  assert.deepEqual(state.settled, [])
+  assert.equal(state.creates.length, 1)
+  assert.equal(state.creates[0].live, true)
+  assert.equal(state.creates[0].annotation.note, 'second')
+
+  const replayCalls: string[] = []
+  await flushAllQueues(queues, NO_DB, fakeApi(replayCalls))
+  assert.deepEqual(replayCalls, ['patch:1:a:second'])
   assert.deepEqual(state.creates, [])
 })
 

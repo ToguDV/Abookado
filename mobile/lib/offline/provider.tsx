@@ -54,9 +54,11 @@ import {
   optimisticAnnotation,
   progressCapture,
   rememberSyncedIds,
+  resetStore,
   shouldAdoptServerProgress,
   takeSyncedIds,
   type SyncedIds,
+  type TrackedWrite,
 } from './queue.ts'
 import * as store from './store.ts'
 import { flushAllQueues, type FlushAllResult } from './sync.ts'
@@ -160,18 +162,21 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
    * first one is still sending */
   const flushRef = useRef<Promise<FlushAllResult | null> | null>(null)
   /* Local writes still running: `reset` waits for them, because a row that
-   * lands after the store is emptied belongs to the library being left */
-  const writesRef = useRef<Set<Promise<unknown>>>(new Set())
+   * lands after the store is emptied belongs to the library being left. Each
+   * one is tagged with the generation it started under, so the drain takes
+   * exactly those and not a write that begins once the epoch already moved. */
+  const writesRef = useRef<Set<TrackedWrite>>(new Set())
 
   /* Holds a write for `reset` to wait on, for the whole of it and not only for
    * one check inside it. */
   const tracked = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
     const running = work()
-    writesRef.current.add(running)
+    const write: TrackedWrite = { generation: generationRef.current, running }
+    writesRef.current.add(write)
     try {
       return await running
     } finally {
-      writesRef.current.delete(running)
+      writesRef.current.delete(write)
     }
   }, [])
   /* moved by `reset`: an answer from the server being left is dropped instead
@@ -273,21 +278,21 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
 
   /* Only "change server" calls this, and it does so before forgetting the
      address: the bytes, the catalogue, the positions and the queues all
-     belong to the server that minted them. */
+     belong to the server that minted them. `resetStore` does the part that
+     matters: move the epoch, wait out the writes and the flush that started
+     under the old one, then empty the store. */
   const reset = useCallback(async () => {
     const db = await requireDb()
-    /* A pass that is still waiting on the network belongs to the server being
-     * left: move the generation first, then let it finish, so its answers are
-     * dropped rather than written into the store this is about to empty. */
-    generationRef.current += 1
-    /* A write in flight is awaited for the same reason, and not closed by its
-     * own check alone: a row it had already decided to write would otherwise
-     * land in the emptied store and draw the old library's shelf again. */
-    const waiting: Promise<unknown>[] = [...writesRef.current]
-    if (flushRef.current !== null) waiting.push(flushRef.current)
-    if (waiting.length > 0) await Promise.allSettled(waiting)
-    await store.clearStore(db)
-    await store.deleteStoredFiles()
+    await resetStore({
+      bumpGeneration: () => {
+        generationRef.current += 1
+        return generationRef.current
+      },
+      writes: () => writesRef.current,
+      flush: () => flushRef.current,
+      clear: () => store.clearStore(db),
+      deleteFiles: () => store.deleteStoredFiles(),
+    })
     syncedRef.current = new Map()
     setSaved(new Set<number>())
     setPending(new Set<string>())
@@ -424,18 +429,19 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   )
 
   const remove = useCallback(
-    async (bookId: number) => {
-      const db = await requireDb()
-      const savedBook = await store.getSavedBook(db, bookId)
-      if (savedBook !== null) {
-        /* the file goes first: if it cannot, the row stays so a retry can */
-        await store.deleteFile(savedBook.path)
-        await store.deleteSavedBook(db, bookId)
-      }
-      /* position, annotations and the catalogue copy stay on purpose */
-      await loadState(db)
-    },
-    [loadState, requireDb],
+    async (bookId: number) =>
+      tracked(async () => {
+        const db = await requireDb()
+        const savedBook = await store.getSavedBook(db, bookId)
+        if (savedBook !== null) {
+          /* the file goes first: if it cannot, the row stays so a retry can */
+          await store.deleteFile(savedBook.path)
+          await store.deleteSavedBook(db, bookId)
+        }
+        /* position, annotations and the catalogue copy stay on purpose */
+        await loadState(db)
+      }),
+    [loadState, requireDb, tracked],
   )
 
   const openFile = useCallback(
@@ -475,35 +481,36 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
     async (
       bookId: number,
       server: ReadingProgress | null,
-    ): Promise<ReadingProgress | null> => {
-      const db = await requireDb()
-      const local = await store.getPosition(db, bookId)
-      if (server === null) return local
+    ): Promise<ReadingProgress | null> =>
+      tracked(async () => {
+        const db = await requireDb()
+        const local = await store.getPosition(db, bookId)
+        if (server === null) return local
 
-      const queued = await store.getQueuedProgress(db, bookId)
-      const capture = captureOfProgress(server)
+        const queued = await store.getQueuedProgress(db, bookId)
+        const capture = captureOfProgress(server)
 
-      /* An unsent write this phone captured after the library's row is the one
-       * to keep: the library has not heard it yet. A queued write the library
-       * has already outlived would be refused by the server, so it is dropped
-       * here instead of replaying an older position over a newer one. */
-      if (queued !== null && (local === null || local.updatedAt >= capture)) {
-        return local
-      }
-      if (!shouldAdoptServerProgress(local, server)) return local
-      if (queued !== null) {
-        await store.deleteQueuedProgress(db, bookId, queued.capture)
-      }
+        /* An unsent write this phone captured after the library's row is the one
+         * to keep: the library has not heard it yet. A queued write the library
+         * has already outlived would be refused by the server, so it is dropped
+         * here instead of replaying an older position over a newer one. */
+        if (queued !== null && (local === null || local.updatedAt >= capture)) {
+          return local
+        }
+        if (!shouldAdoptServerProgress(local, server)) return local
+        if (queued !== null) {
+          await store.deleteQueuedProgress(db, bookId, queued.capture)
+        }
 
-      /* The library's row wins: store it under the capture it was written with,
-       * not the server's arrival clock, so the next comparison is like for
-       * like. `position()` exposes that capture as `updatedAt`. */
-      const adopted: ReadingProgress = { ...server, updatedAt: capture }
-      await store.putPosition(db, adopted, capture)
-      await loadState(db)
-      return adopted
-    },
-    [loadState, requireDb],
+        /* The library's row wins: store it under the capture it was written with,
+         * not the server's arrival clock, so the next comparison is like for
+         * like. `position()` exposes that capture as `updatedAt`. */
+        const adopted: ReadingProgress = { ...server, updatedAt: capture }
+        await store.putPosition(db, adopted, capture)
+        await loadState(db)
+        return adopted
+      }),
+    [loadState, requireDb, tracked],
   )
 
   const annotations = useCallback(
@@ -514,12 +521,13 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   const catalogue = useCallback((): BookSummary[] => catalogueRows, [catalogueRows])
 
   const rememberCatalogue = useCallback(
-    async (books: BookSummary[]) => {
-      const db = await requireDb()
-      await store.upsertCatalogueBooks(db, books)
-      setCatalogueRows(await store.listCatalogue(db))
-    },
-    [requireDb],
+    async (books: BookSummary[]) =>
+      tracked(async () => {
+        const db = await requireDb()
+        await store.upsertCatalogueBooks(db, books)
+        setCatalogueRows(await store.listCatalogue(db))
+      }),
+    [requireDb, tracked],
   )
 
   const saveProgress = useCallback(
@@ -555,17 +563,18 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   )
 
   const rememberAnnotations = useCallback(
-    async (bookId: number, rows: ReaderAnnotation[], keepCreatedAfter?: number) => {
-      const db = await requireDb()
-      /* an id this phone flushed after the request left is not in the answer:
-       * keeping it is the difference between a highlight and a gap until the
-       * next read (ADR-0073) */
-      const { keep, rest } = takeSyncedIds(syncedRef.current, bookId)
-      await store.replaceAnnotations(db, bookId, rows, keepCreatedAfter, keep)
-      syncedRef.current = rest
-      await refreshBookAnnotations(bookId)
-    },
-    [refreshBookAnnotations, requireDb],
+    async (bookId: number, rows: ReaderAnnotation[], keepCreatedAfter?: number) =>
+      tracked(async () => {
+        const db = await requireDb()
+        /* an id this phone flushed after the request left is not in the answer:
+         * keeping it is the difference between a highlight and a gap until the
+         * next read (ADR-0073) */
+        const { keep, rest } = takeSyncedIds(syncedRef.current, bookId)
+        await store.replaceAnnotations(db, bookId, rows, keepCreatedAfter, keep)
+        syncedRef.current = rest
+        await refreshBookAnnotations(bookId)
+      }),
+    [refreshBookAnnotations, requireDb, tracked],
   )
 
   const createAnnotation = useCallback(

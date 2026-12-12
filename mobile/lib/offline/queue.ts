@@ -458,6 +458,78 @@ export function isSameStoreGeneration(started: number, current: number): boolean
   return started === current
 }
 
+/* ------------------------------------------------------- in-flight writes -- */
+
+/**
+ * A local write still running, tagged with the store generation it started
+ * under. `reset` moves the generation and waits for exactly these, because a
+ * row the write had already decided to store would otherwise land in the
+ * store it empties (ADR-0073).
+ */
+export type TrackedWrite = {
+  generation: number
+  running: Promise<unknown>
+}
+
+/**
+ * The tracked writes a reset has to outlive: those that started **before** the
+ * generation moved. A write that begins after the bump carries the new
+ * generation, so its row belongs to the store being filled rather than the
+ * one being emptied, and draining it would hold the switch open for nothing.
+ */
+export function writesToDrain(
+  writes: Iterable<TrackedWrite>,
+  generation: number,
+): Promise<unknown>[] {
+  const waiting: Promise<unknown>[] = []
+  for (const write of writes) {
+    if (write.generation < generation) waiting.push(write.running)
+  }
+  return waiting
+}
+
+/**
+ * What `reset` does before it empties the store: wait for every write that
+ * started under the old generation and for the flush already in flight.
+ * Settled either way — a write that failed has nothing left to land.
+ */
+export async function drainBeforeReset(
+  writes: Iterable<TrackedWrite>,
+  generation: number,
+  flush: Promise<unknown> | null = null,
+): Promise<void> {
+  const waiting = writesToDrain(writes, generation)
+  if (flush !== null) waiting.push(flush)
+  if (waiting.length === 0) return
+  await Promise.allSettled(waiting)
+}
+
+/** The store's end of a reset, as steps a plain test can hand fakes to. */
+export type ResetSteps = {
+  /** Moves the store's epoch and answers the new one. */
+  bumpGeneration(): number
+  /** The writes tracked at this moment. */
+  writes(): Iterable<TrackedWrite>
+  /** The flush already in flight, if any. */
+  flush(): Promise<unknown> | null
+  /** Empties every row. */
+  clear(): Promise<void>
+  /** Deletes the bytes the rows pointed at. */
+  deleteFiles(): Promise<void>
+}
+
+/**
+ * Reset, in the only order that is safe: move the epoch, wait for the writes
+ * and the flush that belong to the store being left, and only then empty it.
+ * Clearing first is the race this exists to make impossible (ADR-0073).
+ */
+export async function resetStore(steps: ResetSteps): Promise<void> {
+  const generation = steps.bumpGeneration()
+  await drainBeforeReset(steps.writes(), generation, steps.flush())
+  await steps.clear()
+  await steps.deleteFiles()
+}
+
 /**
  * Annotation ids a flush stored after a list read had already been requested,
  * per book. The read's answer was computed before those rows existed, so it
