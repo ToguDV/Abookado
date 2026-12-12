@@ -1240,14 +1240,45 @@ test('a PDF opens in the fixed-layout renderer, turns pages and keeps a highligh
   await page.getByRole('button', { name: 'Next page' }).click()
   await expect(counter(page)).toHaveText('2 / 3')
 
+  /* A bookmark is a page mark, not a range, but its answer used to deselect
+   * and drop the palette like a highlight's: tapping the page mark and
+   * selecting text at once lost the menu whenever the answer landed inside the
+   * read's 10 ms wait (4 of 6 runs — ADR-0088). Hold the answer open, select
+   * under it, then let it land: the menu has to survive the answer, not merely
+   * the selection, and the answer is also what re-enables its buttons, so
+   * waiting on them is waiting on the answer itself. */
+  let releaseBookmark = () => {}
+  const bookmarkHeld = new Promise<void>((resolve) => {
+    releaseBookmark = resolve
+  })
+  await page.route('**/api/books/*/annotations', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await bookmarkHeld
+    return route.continue()
+  })
+
   /* a page bookmark still works: the base page CFI is what "go to" needs */
   await page.getByRole('button', { name: 'Bookmark page' }).click()
   await expect(page.getByRole('button', { name: 'Remove bookmark' })).toBeVisible()
+
+  const bookmarkSaved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && response.url().endsWith('/annotations'),
+  )
 
   /* the PDF text layer is selectable, and the palette offers a highlight */
   await selectPageText(page)
   const palette = page.getByRole('toolbar', { name: 'Add annotation' })
   await expect(palette).toBeVisible()
+
+  /* the bookmark is still being saved here: its answer is what re-enables the
+   * palette's buttons, and the menu must still be over the text afterwards */
+  await expect(palette.getByRole('button', { name: 'moss highlight' })).toBeDisabled()
+  releaseBookmark()
+  await bookmarkSaved
+  await expect(palette.getByRole('button', { name: 'moss highlight' })).toBeEnabled()
+  await expect(palette).toBeVisible()
+  await page.unroute('**/api/books/*/annotations')
 
   /* A click in the book's own document is the dismissal that matters: the
    * palette is a portal in the app's document and the page is in the frame's,
