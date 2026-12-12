@@ -56,11 +56,13 @@ import {
 import { openPdfRange } from '../lib/reader/range'
 import { applyReaderSettings, defaultReaderSettings, readerThemeColor } from '../lib/reader/settings'
 import {
+  locatorResumeTarget,
   locatorSectionIndex,
   locateTextRange,
   locatorTotalFraction,
   parseReadiumLocator,
 } from '../lib/reader/locator'
+import type { LocatorResume } from '../lib/reader/locator'
 import { useSession } from '../lib/session'
 
 /**
@@ -898,8 +900,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         setChapters(toChapters(mounted.book?.toc ?? []))
 
         /* A saved CFI is only valid inside this book; resolve before trusting it.
-         * A locator progress carries no CFI to resolve: it resumes by fraction
-         * after init, which is the shared position both dialects agree on. */
+         * A locator progress carries no CFI to resolve, and its whole-book
+         * fraction is another engine's measurement: it reopens on the chapter
+         * its own locator names, placed by that locator's own progression
+         * (ADR-0086). */
         let lastLocation: string | undefined
         if (savedProgress?.cfi && savedProgress.dialect !== 'locator') {
           try {
@@ -909,11 +913,28 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
+        let locatorTarget: LocatorResume | null = null
+        if (savedProgress?.dialect === 'locator') {
+          const locator = parseReadiumLocator(savedProgress.cfi)
+          const ids = mounted.book?.sections.map((section) => String(section.id)) ?? []
+          if (locator) locatorTarget = locatorResumeTarget(locator, ids, savedProgress.section)
+        }
+
         await mounted.init({
           lastLocation,
           showTextStart: !lastLocation,
         })
-        if (!disposed && savedProgress?.dialect === 'locator' && savedProgress.fraction > 0) {
+        if (!disposed && locatorTarget && mounted.renderer) {
+          /* the call `view.js` makes for a `{ index, anchor }` target: the
+           * locator's chapter, then the place inside it. `goToFraction` is
+           * the fallback only — its number was computed on the other engine's
+           * scale, so it names a chapter one or two away (ADR-0084) */
+          await mounted.renderer.goTo(locatorTarget)
+        } else if (
+          !disposed &&
+          savedProgress?.dialect === 'locator' &&
+          savedProgress.fraction > 0
+        ) {
           await mounted.goToFraction(savedProgress.fraction)
         }
         if (disposed) {

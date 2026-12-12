@@ -304,10 +304,11 @@ locators as JSON in the same `cfi` column with `dialect: 'locator'`. A stored ro
 the other reader reads as much of it as it can, and no card says which device wrote the note
 (ADR-0083). The web places a locator row by its chapter and paints the ones whose selected text it
 can find, deriving a CFI in memory; the phone places a CFI row by the spine item its `/6/N` step
-names and jumps to the passage by searching for its excerpt inside that chapter. Both resume a
-position by `fraction`/`section` and capture time, which is how the two converge: the chapter comes
-from `section`, the page inside it from the fraction, because the engines weigh a book differently
-(ADR-0066, ADR-0072, ADR-0084).
+names and jumps to the passage by searching for its excerpt inside that chapter. A resume is a
+chapter first, because the engines weigh a book differently: the web reopens a locator row in the
+chapter its href names, placed by the locator's own `progression`, and the phone opens a CFI row in
+the chapter its `section` names, the fraction only placing the page inside it (ADR-0066, ADR-0072,
+ADR-0084, ADR-0086).
 
 Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
 directory; an open that was never saved lands in the cache directory instead. Catalogue,

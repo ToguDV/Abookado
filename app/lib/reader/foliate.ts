@@ -54,6 +54,13 @@ export type FoliateRelocateDetail = {
 
 export type FoliateRenderer = HTMLElement & {
   setAttribute(name: string, value: string): void
+  /**
+   * The engine's own entry point into a section: `view.js` calls it from
+   * `init`, `goTo` and `goToFraction` with what `resolveNavigation` answered.
+   * The anchor is the place inside the section — a 0–1 fraction for the
+   * paginator, ignored by the fixed-layout renderer, which is per-page.
+   */
+  goTo(target: { index: number; anchor?: number }): Promise<void>
   /** Paginator only: the fixed-layout renderer has no style sheets. */
   setStyles?: (styles: string | [string, string]) => void
 }

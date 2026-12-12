@@ -306,9 +306,10 @@ A component is not done until all five steps are in:
 - **Two position dialects share one shelf.** `progress` and `annot` carry `dialect` (`'cfi'`
   default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
   JSON in the `cfi` column. Neither client interprets the other's string as a position: the web
-  resumes a locator progress by `fraction`, and the phone opens a CFI progress in the chapter its
-  `section` names, the fraction only placing the page inside it — the two engines weigh a book
-  differently (ADR-0084). For annotations each reads what it can — a locator is listed and
+  reopens a locator progress in the chapter its href names, placed by the locator's own
+  `progression` (ADR-0086), and the phone opens a CFI progress in the chapter its `section` names,
+  the fraction only placing the page inside it — the two engines weigh a book differently
+  (ADR-0084). For annotations each reads what it can — a locator is listed and
   **painted on the web** by finding its selected text in its section and deriving a CFI in memory
   (`app/lib/reader/locator.ts`), and a CFI is **placed on the phone** by the spine item its
   `/6/N` step names, jumping to the passage by searching for its excerpt in that chapter

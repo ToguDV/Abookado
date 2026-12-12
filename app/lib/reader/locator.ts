@@ -80,6 +80,49 @@ export function locatorSectionIndex(ids: readonly string[], href: string): numbe
   })
 }
 
+/** A section and a place inside it, the shape the renderer's `goTo` takes. */
+export type LocatorResume = { index: number; anchor: number }
+
+/**
+ * Where a saved locator reopens: its chapter, then its place inside it.
+ *
+ * The whole-book `fraction` cannot answer the chapter: the two engines weigh a
+ * spine section on different scales, Readium by a resource's stored
+ * (compressed) length and foliate by its uncompressed size, so the same number
+ * names a different section (ADR-0084). What crosses intact is the locator's
+ * own material — the `href` of the resource it sits in, which
+ * `locatorSectionIndex` matches against this book's spine, and
+ * `locations.progression`, a fraction of *that resource* (ADR-0086).
+ *
+ * An href this book does not have falls back to `section`, the spine ordinal
+ * both engines agree on; `null` means nothing here can place the row, and the
+ * caller keeps whatever it had before (the fraction).
+ */
+export function locatorResumeTarget(
+  locator: ReadiumLocator,
+  ids: readonly string[],
+  section: number,
+): LocatorResume | null {
+  /* the resource names the chapter; an ordinal is only the fallback, for a row
+   * whose href this book no longer has. A row whose ordinal names no section
+   * either places nothing, and the caller keeps its fraction */
+  const matched = locatorSectionIndex(ids, locator.href)
+  const fallback =
+    Number.isInteger(section) && section >= 0 && section < ids.length ? section : -1
+  const index = matched !== -1 ? matched : fallback
+  if (index < 0) return null
+
+  /* a fraction of the resource, which is exactly what the renderer's anchor
+   * takes; a locator without one opens its chapter at the start */
+  const progression = locator.locations?.progression
+  const anchor =
+    typeof progression === 'number' && Number.isFinite(progression)
+      ? Math.min(1, Math.max(0, progression))
+      : 0
+
+  return { index, anchor }
+}
+
 type TextEntry = { node: Text; start: number }
 
 /** Collapse whitespace, keeping a map from every output char to its source. */
