@@ -231,6 +231,12 @@ data/tmp/                                 upload staging, same filesystem as boo
 A rendition (`?w=`, ADR-0053) adds no file: it is the stored cover through Lanczos at the width a
 box paints, memoised in memory and never written, so the data directory is exactly the library.
 
+The table is the authority, and `npm run gc` is how that is checked: it lists every file under
+`books/` and `covers/` that no row names — an unlink a read-only volume refused, a crash between a
+delete's commit and its unlink — and `--delete` removes the ones old enough not to be an import
+still landing (ADR-0075). An unlink that fails for any reason other than `ENOENT` is logged, never
+counted as a clean delete.
+
 | Format | Metadata source | Cover |
 | --- | --- | --- |
 | EPUB | `container.xml` → OPF `dc:title`, `dc:creator`, `dc:subject`, `dc:language` | manifest `cover-image`, `<meta name="cover">`, `cover.*`, base name |

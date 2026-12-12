@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import sharp from 'sharp'
 import { COVER_WIDTHS, type BookDetail, type UploadBookResponse } from '../shared/books.ts'
@@ -12,7 +21,14 @@ import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
 import { COVER_MAX_EDGE } from './import/cover.ts'
 import { capStoredCovers } from './catalogue/backfill.ts'
-import { createStorage } from './catalogue/storage.ts'
+import { ORPHAN_MIN_AGE_MS, findOrphans, reclaimable } from './catalogue/orphans.ts'
+import { insertBook } from './catalogue/repository.ts'
+import {
+  bookRelativePath,
+  coverRelativePath,
+  createStorage,
+  removeFiles,
+} from './catalogue/storage.ts'
 import { buildAzw3, buildCompressedPdf, buildEpub, buildPdf, coverImage, TINY_GIF, TINY_PNG } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
@@ -110,6 +126,35 @@ function coverRow(db: Db, id: number) {
       `select cover_path, custom_cover_path, cover_version from book where id = ?`,
     )
     .get(id) as { cover_path: string | null; custom_cover_path: string | null; cover_version: number }
+}
+
+type Statement = ReturnType<Db['prepare']>
+
+/**
+ * A db whose next statement matching `when` runs `before` first — the owner's
+ * upload landing while a maintenance pass waits on the disk.
+ */
+function dbWith(db: Db, when: (sql: string) => boolean, before: () => void): Db {
+  let fired = false
+  return new Proxy(db, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target)
+      if (property !== 'prepare') return typeof value === 'function' ? value.bind(target) : value
+
+      return (sql: string): Statement => {
+        const statement = target.prepare(sql)
+        if (fired || !when(sql)) return statement
+
+        return {
+          run: (...args: unknown[]) => {
+            fired = true
+            before()
+            return (statement.run as (...values: unknown[]) => unknown)(...args)
+          },
+        } as unknown as Statement
+      }
+    },
+  }) as Db
 }
 
 test('imports an EPUB: metadata, subjects, cover and the file itself', async () => {
@@ -454,6 +499,121 @@ test('a shelf imported before the cap is fixed in one pass', async () => {
   await app.close()
 })
 
+test('a jacket uploaded while the cap runs is not reverted', async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'late.epub', buildEpub({ title: 'Late', authors: ['A'] }))
+  ).json() as UploadBookResponse
+  const id = uploaded.book.id
+  const bookHash = db.prepare('select hash from book where id = ?').get(id) as { hash: string }
+
+  /* The state the pass exists for, in the shape that makes the race dangerous:
+     an uncapped jacket at the path the row names, already a JPEG, so the capped
+     bytes are rewritten *over* a live file rather than beside it. */
+  const big = await sharp(await coverImage(2100, 2756)).jpeg().toBuffer()
+  const cappedPath = coverRelativePath(bookHash.hash, 'jpg')
+  writeFileSync(join(dir, cappedPath), big)
+  db.prepare('update book set cover_path = ?, cover_mime = ? where id = ?').run(
+    cappedPath,
+    'image/jpeg',
+    id,
+  )
+  const before = coverRow(db, id)
+
+  /* the owner uploads a new jacket between the pass reading the row and writing
+     it: the route points the row at the new file and bumps the version */
+  const ownerPath = `covers/${bookHash.hash}-0000000000000000.gif`
+  writeFileSync(join(dir, ownerPath), TINY_GIF)
+
+  const racing = dbWith(
+    db,
+    (sql) => sql.includes('cover_path is ?'),
+    () => {
+      db.prepare(
+        `update book
+            set custom_cover_path = ?, custom_cover_mime = 'image/gif',
+                cover_version = cover_version + 1
+          where id = ?`,
+      ).run(ownerPath, id)
+    },
+  )
+
+  const report = await capStoredCovers({ db: racing, storage: createStorage(dir) })
+  assert.equal(report.skipped, 1, 'the row moved, so the pass left it alone')
+  assert.equal(report.capped, 0)
+  assert.deepEqual(report.leftovers, [])
+
+  const after = coverRow(db, id)
+  assert.equal(after.custom_cover_path, ownerPath, "the owner's jacket is what the row names")
+  assert.equal(after.cover_path, cappedPath, 'the book keeps its own cover')
+  assert.equal(after.cover_version, before.cover_version + 1, 'only the upload moved the version')
+
+  /* the file the row still names is capped in place: same picture, inside the
+     cap, never deleted by the pass that declined to point the row at it */
+  const capped = await sharp(readFileSync(join(dir, cappedPath))).metadata()
+  assert.equal(Math.max(capped.width ?? 0, capped.height ?? 0), COVER_MAX_EDGE)
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.statusCode, 200)
+  assert.ok(served.rawPayload.equals(TINY_GIF))
+  await app.close()
+})
+
+test('a file the volume refuses to remove is reported, not swallowed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-unlink-'))
+  dirs.push(dir)
+  const storage = createStorage(dir)
+
+  /* a directory where a file is expected: unlink answers EISDIR, which is the
+     shape of every failure that is not ENOENT — EACCES after a restore, EROFS
+     after a volume remounts read-only */
+  mkdirSync(join(dir, 'covers', 'stubborn.jpg'), { recursive: true })
+
+  const failures = await removeFiles(storage, [
+    'covers/stubborn.jpg',
+    'covers/already-gone.jpg',
+    null,
+  ])
+
+  assert.deepEqual(
+    failures.map((failure) => failure.path),
+    ['covers/stubborn.jpg'],
+    'a missing file is success; a refused one is not',
+  )
+  assert.notEqual(failures[0].code, 'ENOENT')
+})
+
+test('the gc pass lists the blobs no row names', async () => {
+  const { app, db, dir, cookie } = setup()
+  const uploaded = (
+    await upload(app, cookie, 'kept.epub', buildEpub({ title: 'Kept', authors: ['A'] }))
+  ).json() as UploadBookResponse
+  const row = bookRow(db, uploaded.book.id)
+  assert.ok(row.cover_path)
+
+  /* the shape an interrupted delete leaves: the row is gone, the bytes are not */
+  const orphan = bookRelativePath('e'.repeat(64), 'epub')
+  mkdirSync(dirname(join(dir, orphan)), { recursive: true })
+  writeFileSync(join(dir, orphan), Buffer.alloc(4096, 0x20))
+
+  const report = await findOrphans({ db, storage: createStorage(dir) })
+  assert.equal(report.scanned, 3, 'the book, its cover and the orphan')
+  assert.deepEqual(report.orphans.map((blob) => blob.path), [orphan])
+  assert.equal(report.bytes, 4096)
+
+  /* an import renames before it inserts, so a blob this fresh is not deleted */
+  assert.equal(reclaimable(report.orphans[0]), false)
+  const old = new Date(Date.now() - 2 * ORPHAN_MIN_AGE_MS)
+  utimesSync(join(dir, orphan), old, old)
+  const later = await findOrphans({ db, storage: createStorage(dir) })
+  assert.equal(reclaimable(later.orphans[0]), true)
+  await app.close()
+})
+
 test('a book the file left bare gets a jacket from the owner', async () => {
   const { app, cookie } = setup()
   const uploaded = (
@@ -535,6 +695,92 @@ test('the same bytes are not imported twice', async () => {
 
   const books = (await list(app, cookie)).json() as { books: BookDetail[] }
   assert.equal(books.books.length, 1)
+  await app.close()
+})
+
+/**
+ * The upload renames its bytes onto a content-addressed path before it inserts
+ * the row, so the same file posted twice — two tabs, a client retrying a slow
+ * upload — names one path. What a request may delete when its own insert fails
+ * is therefore not a question about its own files (ADR-0075).
+ */
+test('a failed insert leaves the bytes a committed row already owns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-upload-race-'))
+  dirs.push(dir)
+
+  const epub = buildEpub({ title: 'Same Bytes', authors: ['A'] })
+  const hash = createHash('sha256').update(epub).digest('hex')
+  const path = bookRelativePath(hash, 'epub')
+  const coverPath = coverRelativePath(hash, 'png')
+
+  const db = openDatabase(':memory:')
+  const config = loadConfig({
+    databasePath: ':memory:',
+    dataDir: dir,
+    cookieSecure: false,
+    sessionTtlMs: 60_000,
+  })
+  upsertOwner(db, USERNAME, PASSWORD)
+  const { token } = createSession(db, 1, config.sessionTtlMs)
+
+  /* The other request commits the same book between this one's rename and its
+     own insert — then this one's transaction fails on a volume with no room
+     left. `before` runs outside it, the way a second request's insert does. */
+  let committed = false
+  const racing = new Proxy(db, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target)
+      if (typeof value !== 'function') return value
+      if (property !== 'transaction') return value.bind(target)
+
+      return (_insert: unknown) => {
+        const failing = target.transaction(() => {
+          throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' })
+        })
+        return (...args: never[]) => {
+          if (!committed) {
+            committed = true
+            insertBook(db, {
+              title: 'Committed First',
+              authors: [],
+              format: 'epub',
+              path,
+              size: epub.length,
+              hash,
+              originalName: 'first.epub',
+              language: null,
+              coverPath,
+              coverMime: 'image/png',
+              titleSource: 'filename',
+              subjects: [],
+              genres: [],
+            })
+          }
+          return (failing as (...values: never[]) => unknown)(...args)
+        }
+      }
+    },
+  }) as Db
+
+  const app = buildApp({ db: racing, config })
+  const response = await upload(app, `library_session=${token}`, 'same.epub', epub)
+
+  assert.equal(response.statusCode, 200)
+  const { book, duplicate } = response.json() as UploadBookResponse
+  assert.equal(duplicate, true)
+  assert.equal(book.title, 'Committed First')
+
+  /* the bytes are the committed row's, and the retry did not take them away */
+  assert.ok(existsSync(join(dir, path)))
+  assert.ok(existsSync(join(dir, coverPath)))
+
+  const file = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie: `library_session=${token}` },
+  })
+  assert.equal(file.statusCode, 200, 'the dedupe answered for a book that still has its file')
+  assert.ok(file.rawPayload.equals(epub))
   await app.close()
 })
 
