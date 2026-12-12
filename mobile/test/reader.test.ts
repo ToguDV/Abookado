@@ -9,11 +9,15 @@ import {
   bookmarkAtLocator,
   buildDecorations,
   cfiSpineIndex,
+  fractionForLocator,
+  hrefWithoutFragment,
   locatorForCfi,
   locatorKey,
+  nearestPositionToFraction,
   parseLocator,
   positionIndexForLocator,
   positionLabel,
+  resumeTargetFor,
   sameLocator,
   searchQueryForExcerpt,
   sectionForLocator,
@@ -251,4 +255,188 @@ test('a selection locator is capped before it reaches the route, and keeps its p
   assert.equal(round?.text?.before?.length, 200)
   assert.equal(round?.text?.after?.length, 200)
   assert.equal(round?.text?.highlight?.length, 3_000)
+})
+
+/* -------------------------------------------------------------- resuming -- */
+
+/** The chapter a target opens: its resource, fragment aside, or `none`. */
+function chapterOf(target: Locator | undefined): string {
+  return target === undefined ? 'none' : hrefWithoutFragment(target.href)
+}
+
+/**
+ * A publication as Readium weighs it: `ceil(storedBytes / 1024)` positions per
+ * spine section, so `totalProgression = (position - 1) / total`. Foliate weighs
+ * a section by its uncompressed bytes instead, and the comments beside each
+ * test state those shares: the two scales disagree on purpose, because that
+ * disagreement is the bug (ADR-0084).
+ */
+function spinePositions(counts: number[]): Locator[] {
+  const total = counts.reduce((sum, count) => sum + count, 0)
+  const positions: Locator[] = []
+  counts.forEach((count, section) => {
+    for (let index = 0; index < count; index += 1) {
+      const position = positions.length + 1
+      positions.push(
+        locator(`ch${section + 1}.xhtml`, position, {
+          locations: {
+            position,
+            progression: count === 1 ? 0 : index / (count - 1),
+            totalProgression: (position - 1) / total,
+          },
+        }),
+      )
+    }
+  })
+  return positions
+}
+
+/** A PDF: one resource, one position per page, numbered from one. */
+function pdfPages(count: number): Locator[] {
+  const pages: Locator[] = []
+  for (let index = 0; index < count; index += 1) {
+    pages.push(
+      locator('book.pdf', index + 1, {
+        locations: {
+          position: index + 1,
+          progression: count === 1 ? 0 : index / (count - 1),
+          totalProgression: index / count,
+        },
+      }),
+    )
+  }
+  return pages
+}
+
+test('a saved position reopens in the chapter its section names, not where the fraction lands', () => {
+  /* four spine sections of 30, 10, 30 and 30 Readium positions — 30%, 10%, 30%
+     and 30% of the book — against foliate's uncompressed shares of 10%, 45%,
+     10% and 35% */
+  const positions = spinePositions([30, 10, 30, 30])
+
+  /* the desktop's 0.50 is inside section 1 on foliate's scale (10%–55%) and
+     inside section 2 on Readium's (40%–70%), which is the owner's report: the
+     fraction alone opens a chapter they were not reading */
+  assert.equal(chapterOf(nearestPositionToFraction(positions, 0.5)), 'ch3.xhtml')
+  assert.equal(
+    chapterOf(resumeTargetFor(positions, { section: 1, fraction: 0.5 }, 'epub')),
+    'ch2.xhtml',
+  )
+
+  /* and the other way round: 0.67 is section 3 on foliate's scale (65%–100%)
+     and section 2 on Readium's */
+  assert.equal(chapterOf(nearestPositionToFraction(positions, 0.67)), 'ch3.xhtml')
+  assert.equal(
+    chapterOf(resumeTargetFor(positions, { section: 3, fraction: 0.67 }, 'epub')),
+    'ch4.xhtml',
+  )
+})
+
+test('inside the chapter it reopens, the fraction still chooses the page', () => {
+  const positions = spinePositions([30, 10, 30, 30])
+
+  /* section 2 holds positions 41–70: 0.50 is its own position 51, and 0.45
+     five pages earlier — a resume that dropped the owner on the chapter's
+     first page would answer 41 both times */
+  assert.equal(
+    resumeTargetFor(positions, { section: 2, fraction: 0.5 }, 'epub')?.locations
+      ?.position,
+    51,
+  )
+  assert.equal(
+    resumeTargetFor(positions, { section: 2, fraction: 0.45 }, 'epub')?.locations
+      ?.position,
+    46,
+  )
+})
+
+test('a PDF reopens on the page its section names, and on the fraction without one', () => {
+  const pages = pdfPages(20)
+
+  /* the desktop's 5% is page 2; the saved section says page 4 */
+  assert.equal(
+    resumeTargetFor(pages, { section: 3, fraction: 0.05 }, 'pdf')?.locations?.position,
+    4,
+  )
+  assert.equal(nearestPositionToFraction(pages, 0.05)?.locations?.position, 2)
+
+  /* a page the document does not have, a negative one and one that is not an
+     index at all: the fraction answers, and nothing throws */
+  for (const section of [20, -1, 2.5, Number.NaN]) {
+    assert.equal(
+      resumeTargetFor(pages, { section, fraction: 0.5 }, 'pdf')?.locations?.position,
+      11,
+      `section ${section}`,
+    )
+  }
+})
+
+test('a section the reading order does not have falls back to the fraction', () => {
+  const positions = spinePositions([30, 10, 30, 30])
+
+  /* the fraction is all that is left once the chapter cannot be placed */
+  for (const section of [4, -1, 1.5, Number.NaN]) {
+    assert.equal(
+      chapterOf(resumeTargetFor(positions, { section, fraction: 0.5 }, 'epub')),
+      'ch3.xhtml',
+      `section ${section}`,
+    )
+  }
+})
+
+test('no positions is no target, whatever the format', () => {
+  assert.equal(resumeTargetFor([], { section: 0, fraction: 0.5 }, 'epub'), undefined)
+  assert.equal(resumeTargetFor([], { section: 3, fraction: 0.5 }, 'pdf'), undefined)
+})
+
+test('a positions list with an all-zero whole-book scale answers by index, not page one', () => {
+  /* Readium reports `(position - 1) / total`, and a hand-built or older list
+     can carry 0 on every entry; a scale that says nothing must never pin the
+     owner to page one */
+  const flat = Array.from({ length: 11 }, (_, index) =>
+    locator('book.pdf', index + 1, {
+      locations: { position: index + 1, progression: 0, totalProgression: 0 },
+    }),
+  )
+
+  assert.equal(nearestPositionToFraction(flat, 0)?.locations?.position, 1)
+  assert.equal(nearestPositionToFraction(flat, 0.5)?.locations?.position, 6)
+  assert.equal(nearestPositionToFraction(flat, 1)?.locations?.position, 11)
+})
+
+test('a locator that carries a whole-book progression reports that, not a mixed index', () => {
+  const positions = spinePositions([4, 4, 4])
+  const eighth = positions[7]
+
+  assert.equal(eighth?.locations?.totalProgression, 7 / 12)
+  /* the publication's own answer, not the position index blended with a
+     progression that is relative to the resource */
+  assert.equal(fractionForLocator(eighth, positions.length), 7 / 12)
+})
+
+test('a fraction taken from a locator brings back the same position', () => {
+  /* a whole-book position reports `(position - 1) / total`; reading it back
+     through the same scale has to land on the position it came from, whatever
+     the shape of the chapters */
+  const positions = spinePositions([7, 3, 9, 5])
+  for (const position of positions) {
+    const back = nearestPositionToFraction(
+      positions,
+      fractionForLocator(position, positions.length),
+    )
+    assert.equal(
+      back?.locations?.position,
+      position.locations?.position,
+      `position ${position.locations?.position} came back at ${back?.locations?.position}`,
+    )
+  }
+})
+
+test('a selection locator without a whole-book progression still answers by position', () => {
+  /* a highlight's locator carries its place and its progression inside that
+     resource, not the publication's scale: the position index is all there is */
+  const selected = locator('ch2.xhtml', 4, {
+    locations: { position: 4, progression: 0.5 },
+  })
+  assert.equal(fractionForLocator(selected, 10), 0.35)
 })

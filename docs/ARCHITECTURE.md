@@ -144,8 +144,9 @@ surface, not the publisher's details.
   (deriving a CFI in memory); Android places a CFI row by the spine item its `/6/N` step names and
   jumps to the passage by searching for its excerpt inside that chapter, without painting it.
   What converges across the engines is `fraction`/`section`, capture time and the excerpt: the web
-  resumes a locator progress by `goToFraction`, and the phone opens a CFI progress at the nearest
-  position to its fraction (ADR-0066, ADR-0072).
+  resumes a locator progress by `goToFraction`, and the phone opens a CFI progress in the
+  chapter `section` names, the fraction only placing the page inside it — the engines weigh a
+  book on different scales (ADR-0066, ADR-0072, ADR-0084).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -313,7 +314,8 @@ true of it; offline reading is Android's section, not this one's.
   arrows and a download link; `Escape` closes the reader unless a drawer or popover owns it.
 - **Memory** — on open the reader fetches the saved position and annotations, resolves a CFI
   against this book (a locator is never resolved as one), and drops a CFI that no longer resolves;
-  a locator progress resumes by `fraction` after `init`. Relocations are written back after
+  a locator progress resumes by `fraction` after `init`, the web's half of the rule ADR-0084 leaves
+  for its next branch. Relocations are written back after
   900 ms and flushed on close/pagehide. Text selections create highlights or notes on both formats:
   a flowable EPUB inside reflowed text, a PDF inside the page's text layer (ADR-0034). A scanned
   page has no text to select, so it gets page bookmarks and nothing else. A create goes straight

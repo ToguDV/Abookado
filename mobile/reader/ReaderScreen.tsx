@@ -115,12 +115,12 @@ import {
   locatorForAnnotation,
   locatorForCfi,
   locatorKey,
-  nearestPositionToFraction,
   parseLocator,
   parseReaderSettings,
   PDF_READ_ONLY_NOTICE,
   positionLabel,
   readerPreferences,
+  resumeTargetFor,
   sameLocator,
   searchQueryForExcerpt,
   sectionForLocator,
@@ -520,6 +520,8 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const jumpTargetRef = useRef<Locator | null>(null)
   const lastWrittenKeyRef = useRef<string | null>(null)
   const resumeFractionRef = useRef<number | undefined>(undefined)
+  /* the chapter the saved fraction places its page inside (ADR-0084) */
+  const resumeSectionRef = useRef<number | undefined>(undefined)
   const resumedLocatorRef = useRef<Locator | null>(null)
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /* the keys the opening emits (and the publication's first position), so a
@@ -625,6 +627,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     jumpTargetRef.current = null
     lastWrittenKeyRef.current = null
     resumeFractionRef.current = undefined
+    resumeSectionRef.current = undefined
     resumedLocatorRef.current = null
     progressCaptureRef.current = 0
     openingKeysRef.current.clear()
@@ -669,11 +672,20 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           if (initialLocation !== undefined) {
             resumedLocatorRef.current = initialLocation
             lastWrittenKeyRef.current = locatorKey(initialLocation)
-          } else if (saved.fraction > 0) {
-            resumeFractionRef.current = saved.fraction
           }
-        } else if (saved !== null && saved.fraction > 0) {
-          /* a desktop CFI this engine cannot read: land nearest its fraction */
+        }
+
+        if (
+          saved !== null &&
+          initialLocation === undefined &&
+          (saved.section > 0 || saved.fraction > 0)
+        ) {
+          /* A row this engine cannot open as a locator — the desktop's CFI, or
+           * a locator whose JSON did not survive — reopens in the chapter its
+           * `section` names, with the fraction only placing it inside that
+           * chapter: a whole-book fraction is not the same quantity in the two
+           * engines (ADR-0084). */
+          resumeSectionRef.current = saved.section
           resumeFractionRef.current = saved.fraction
         }
 
@@ -841,10 +853,15 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       setOpenError(null)
 
       if (resumeFractionRef.current !== undefined) {
-        const target = nearestPositionToFraction(
+        const target = resumeTargetFor(
           event.positions,
-          resumeFractionRef.current,
+          {
+            section: resumeSectionRef.current ?? Number.NaN,
+            fraction: resumeFractionRef.current,
+          },
+          bookRef.current.format,
         )
+        resumeSectionRef.current = undefined
         resumeFractionRef.current = undefined
         if (target !== undefined) {
           jumpTargetRef.current = target

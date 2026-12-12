@@ -370,7 +370,10 @@ export function sectionForLocator(
 /**
  * The position nearest a whole-book fraction, for reopening where a CFI
  * position left off: closest `totalProgression` when positions carry one,
- * else the proportional index.
+ * else the proportional index. A scale where every entry carries the same
+ * value (an all-zero list — `totalProgression` is `(position - 1) / total`)
+ * says nothing about position, so it answers by index rather than pinning the
+ * owner to its first entry (ADR-0084).
  */
 export function nearestPositionToFraction(
   positions: Locator[],
@@ -381,16 +384,21 @@ export function nearestPositionToFraction(
 
   let best: Locator | undefined
   let bestDistance = Number.POSITIVE_INFINITY
+  let firstValue: number | undefined
+  let flat = true
   for (const position of positions) {
     const progression = position.locations?.totalProgression
-    if (typeof progression !== 'number') continue
+    if (typeof progression !== 'number' || !Number.isFinite(progression)) continue
+    if (firstValue === undefined) firstValue = progression
+    else if (progression !== firstValue) flat = false
     const distance = Math.abs(progression - clamped)
     if (distance < bestDistance) {
       best = position
       bestDistance = distance
     }
   }
-  if (best !== undefined) return best
+  /* one usable value is no scale either: it cannot place anything but itself */
+  if (best !== undefined && !flat) return best
 
   const index = Math.min(
     positions.length - 1,
@@ -401,10 +409,18 @@ export function nearestPositionToFraction(
 
 /** How far through the book a locator is, 0–1. */
 export function fractionForLocator(locator: Locator, positionsLength: number): number {
-  /* `totalProgression` is computed from the publication's positions, and on
-     a short book every position can report 0 until the next chapter. The
-     position plus its progression inside it is the finer measure: a turn
-     inside chapter one moves the bar instead of leaving it at zero. */
+  /* The publication's own whole-book scale first: this is the number
+     `nearestPositionToFraction` consumes, so what this reader writes is what
+     it can read back, whatever shape the chapters have. The resource-relative
+     `progression` is not that scale, and blending it with the position index
+     is what made the written fraction unrecoverable (ADR-0084). */
+  const total = locator.locations?.totalProgression
+  if (typeof total === 'number' && Number.isFinite(total)) {
+    return Math.min(1, Math.max(0, total))
+  }
+
+  /* a selection locator carries a place and a progression inside its own
+     resource, not the publication's scale: the position index is all there is */
   const position = locator.locations?.position
   if (typeof position === 'number' && position > 0 && positionsLength > 0) {
     const progression = locator.locations?.progression
@@ -414,12 +430,47 @@ export function fractionForLocator(locator: Locator, positionsLength: number): n
         : 0
     return Math.min(1, Math.max(0, (position - 1 + within) / positionsLength))
   }
-
-  const total = locator.locations?.totalProgression
-  if (typeof total === 'number' && Number.isFinite(total)) {
-    return Math.min(1, Math.max(0, total))
-  }
   return 0
+}
+
+/**
+ * Where a saved position reopens: the chapter its `section` names, then the
+ * position inside that chapter nearest `fraction`. A whole-book fraction is not
+ * the same number in both engines — foliate weighs a section by its
+ * uncompressed bytes and Readium by its stored bytes — so the fraction must
+ * never choose the chapter; `section` does, and it is the spine ordinal in both
+ * (ADR-0077, ADR-0084). A PDF has one resource and one position per page, so
+ * its `section` is the page index instead. No positions is no target, and a
+ * section the publication cannot place falls back to the fraction rather than
+ * throwing.
+ */
+export function resumeTargetFor(
+  positions: Locator[],
+  saved: { section: number; fraction: number },
+  format: BookFormat,
+): Locator | undefined {
+  if (positions.length === 0) return undefined
+  const index = saved.section
+
+  if (Number.isInteger(index) && index >= 0) {
+    if (format === 'pdf') {
+      /* one resource, one position per page: the section is the page */
+      const page = positions[index]
+      if (page !== undefined) return page
+    } else {
+      const resource = readingOrderForPositions(positions)[index]
+      if (resource !== undefined) {
+        const chapter = positions.filter(
+          (position) => hrefWithoutFragment(position.href) === resource,
+        )
+        const target = nearestPositionToFraction(chapter, saved.fraction)
+        if (target !== undefined) return target
+      }
+    }
+  }
+
+  /* no placeable section: the fraction is all that is left */
+  return nearestPositionToFraction(positions, saved.fraction)
 }
 
 /** `position/length` when the publication has positions, else the percent read. */
