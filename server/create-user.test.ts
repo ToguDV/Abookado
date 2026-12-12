@@ -113,3 +113,44 @@ test('--reset replaces the hash and revokes open sessions', () => {
   check.close()
   assert.equal(sessions.count, 0)
 })
+
+test('--reset reports one outcome when the rotation cannot finish', () => {
+  const first = runCli(['--username', 'owner'], 'correct-horse-battery\n')
+  assert.equal(first.status, 0)
+
+  const db = openDatabase(first.database)
+  db.prepare(
+    "insert into session (token_hash, user_id, created_at, expires_at) values ('t', 1, 1, 9999999999999)",
+  ).run()
+  /* the container's SQLITE_BUSY on the second statement of the rotation: the
+   * trigger aborts it after the password was written */
+  db.exec(`
+    create trigger refuse_session_revoke before delete on session
+    begin select raise(abort, 'database is locked'); end;
+  `)
+  db.close()
+
+  const rotation = runCli(
+    ['--username', 'owner', '--reset'],
+    'another-long-password\n',
+    first.dir,
+  )
+
+  assert.equal(rotation.status, 1)
+  assert.match(rotation.stderr, /database is locked — nothing was changed/)
+  assert.doesNotMatch(rotation.stdout, /Replaced the credential/)
+
+  /* one transaction, reported as one outcome: the old credential and its
+   * session are untouched, so the owner knows to try again rather than believe
+   * the rotation half-happened */
+  assert.ok(verifyPassword('correct-horse-battery', ownerRow(first.database)?.password_hash ?? ''))
+  assert.equal(
+    verifyPassword('another-long-password', ownerRow(first.database)?.password_hash ?? ''),
+    false,
+  )
+
+  const check = openDatabase(first.database)
+  const sessions = check.prepare('select count(*) as count from session').get() as { count: number }
+  check.close()
+  assert.equal(sessions.count, 1)
+})

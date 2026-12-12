@@ -67,25 +67,34 @@ export function upsertOwner(
   password: string,
   now = Date.now(),
 ): { created: boolean } {
-  const existing = db.prepare('select id from user where id = 1').get()
+  /* scrypt runs outside the transaction: it is deliberately slow, and holding
+   * the write lock through it would stall every API request behind it (the CLI
+   * rotates while the server is running) */
   const passwordHash = hashPassword(password)
-
-  db.prepare(
-    `insert into user (id, username, password_hash, created_at, updated_at)
-     values (1, ?, ?, ?, ?)
-     on conflict(id) do update
-       set username = excluded.username,
-           password_hash = excluded.password_hash,
-           updated_at = excluded.updated_at`,
-  ).run(username, passwordHash, now, now)
 
   /* a new credential ends every session opened with the previous one, and
    * every device token minted under it: both credentials die together, so a
-   * rotation on the desktop also signs the phone out */
-  db.prepare('delete from session').run()
-  db.prepare(
-    'update device_token set revoked_at = ? where user_id = 1 and revoked_at is null',
-  ).run(now)
+   * rotation on the desktop also signs the phone out. The three writes are one
+   * action — a rotation that dies on the second statement (a busy database) must
+   * leave the previous credential, its sessions and its tokens exactly as they
+   * were, not a new password beside a stolen laptop's live cookie */
+  return db.transaction(() => {
+    const existing = db.prepare('select id from user where id = 1').get()
 
-  return { created: !existing }
+    db.prepare(
+      `insert into user (id, username, password_hash, created_at, updated_at)
+       values (1, ?, ?, ?, ?)
+       on conflict(id) do update
+         set username = excluded.username,
+             password_hash = excluded.password_hash,
+             updated_at = excluded.updated_at`,
+    ).run(username, passwordHash, now, now)
+
+    db.prepare('delete from session').run()
+    db.prepare(
+      'update device_token set revoked_at = ? where user_id = 1 and revoked_at is null',
+    ).run(now)
+
+    return { created: !existing }
+  })()
 }

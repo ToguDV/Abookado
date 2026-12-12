@@ -158,7 +158,18 @@ async function main() {
     }
 
     const sessions = db.prepare('select count(*) as count from session').get() as { count: number }
-    const { created } = upsertOwner(db, username, password)
+    let created: boolean
+    try {
+      created = upsertOwner(db, username, password).created
+    } catch (error) {
+      /* the rotation is one transaction, so a failure means the previous
+       * credential still works: say that, rather than name a step that did or
+       * did not land and send the owner back to an unchanged library */
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)} — nothing was changed: ` +
+          'the credential, its sessions and its device tokens are untouched',
+      )
+    }
 
     console.log('')
     console.log(`✔ ${created ? 'Created' : 'Replaced'} the credential for "${username}".`)
