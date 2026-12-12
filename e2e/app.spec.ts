@@ -216,6 +216,25 @@ test('the shelf is closed until the owner signs in', async ({ page }) => {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
   await expect(page.getByText(`signed in as ${smoke.user}`)).toBeVisible()
+
+  /* A sign-out is a request, and one that never arrives has ended nothing: the
+   * cookie still resolves, so the shelf stays and says why (ADR-0081). */
+  await page.route('**/api/auth/logout', (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: '{"error":"server_error"}',
+    }),
+  )
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'still signed in' })).toBeVisible()
+
+  /* with the API answering again, the same tap ends the session */
+  await page.unroute('**/api/auth/logout')
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toHaveCount(0)
 })
 
 test('an EPUB is imported, read and remembered', async ({ page }) => {
@@ -1593,7 +1612,7 @@ async function storedAnnotations(page: Page, title: string) {
   expect(response.ok()).toBe(true)
   return (
     (await response.json()) as {
-      annotations: Array<{ id: string; kind: string; excerpt: string | null }>
+      annotations: Array<{ id: string; bookId: number; kind: string; excerpt: string | null }>
     }
   ).annotations
 }
@@ -1655,6 +1674,264 @@ test('a page turn and a highlight are stored on the server', async ({ page }) =>
   await expect
     .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
     .toBe(before.length)
+  await page.getByRole('button', { name: 'Close panel' }).click()
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * The library refuses a write whose capture it already has a newer one for, and
+ * the reader used to drop that answer: the readout kept advancing while the
+ * shelf kept the other device's page. A stored capture ahead of this clock can
+ * never be beaten, so the reader says so once instead of reading into nowhere
+ * (ADR-0081).
+ */
+test('a refused position is reported instead of read into nowhere', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  let refusedWrites = 0
+  await page.route('**/api/books/*/progress', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    refusedWrites += 1
+    const sent = route.request().postDataJSON() as {
+      cfi: string
+      fraction: number
+      section: number
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        applied: false,
+        progress: {
+          bookId: 0,
+          cfi: sent.cfi,
+          fraction: sent.fraction,
+          section: sent.section,
+          updatedAt: Date.now(),
+          /* the shape a phone whose clock is a month fast is clamped to */
+          capturedAt: Date.now() + 86_400_000,
+        },
+      }),
+    })
+  })
+
+  const refused = page.getByRole('alert').filter({ hasText: 'clock is behind the library' })
+
+  const first = await counter(page).innerText()
+  await page.getByRole('button', { name: 'Next location' }).click()
+  await expect(counter(page)).not.toHaveText(first)
+  await expect(refused).toBeVisible()
+
+  /* once per session, not once per refused turn: the notice goes away and a
+     second refusal does not bring it back */
+  await page.getByRole('button', { name: 'Dismiss notification' }).click()
+  await expect(refused).toHaveCount(0)
+
+  const second = await counter(page).innerText()
+  await page.getByRole('button', { name: 'Next location' }).click()
+  await expect(counter(page)).not.toHaveText(second)
+  await expect.poll(() => refusedWrites).toBe(2)
+  await expect(refused).toHaveCount(0)
+
+  await page.unroute('**/api/books/*/progress')
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * A `401` on a write is the session ending mid-page, not a reason to unmount
+ * the reader: the page, the pending position and the note dialog are exactly
+ * what re-authenticating is supposed to save (ADR-0081).
+ */
+test('an expired session asks for the password over the open book', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  let refused = false
+  await page.route('**/api/books/*/progress', async (route) => {
+    if (route.request().method() !== 'PUT' || refused) return route.continue()
+    refused = true
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: '{"error":"unauthorized"}',
+    })
+  })
+
+  const first = await counter(page).innerText()
+  await page.getByRole('button', { name: 'Next location' }).click()
+  await expect(counter(page)).not.toHaveText(first)
+
+  const prompt = page.getByRole('dialog', { name: 'Sign in again' })
+  await expect(prompt).toBeVisible()
+  /* the reader is behind the prompt, still on the page it turned to */
+  const shown = Number((await counter(page).innerText()).replace('%', ''))
+
+  await prompt.getByLabel('Username', { exact: true }).fill(smoke.user)
+  await prompt.getByLabel('Password', { exact: true }).fill(smoke.password)
+  await prompt.getByRole('button', { name: 'Sign in' }).click()
+  await expect(prompt).toHaveCount(0)
+
+  /* the position the refused write was carrying went out again */
+  await expect
+    .poll(async () => {
+      const stored = await storedProgress(page, EPUB_TITLE)
+      return stored === null ? null : Math.round(stored * 100)
+    })
+    .toBe(shown)
+
+  await page.unroute('**/api/books/*/progress')
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * The other half of the same loss: the note in the dialog. A `401` on its save
+ * used to unmount the reader and take the typed text with it; the dialog waits
+ * behind the prompt now, and the same press lands once the session is back.
+ */
+test('a note typed while the session expired keeps its text', async ({ page }) => {
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  const before = await storedAnnotations(page, EPUB_TITLE)
+  const typed = 'A sentence I do not want to type twice.'
+
+  await page.route('**/api/books/*/annotations', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: '{"error":"unauthorized"}',
+    })
+  })
+
+  await selectBookText(page)
+  await page
+    .getByRole('toolbar', { name: 'Add annotation' })
+    .getByRole('button', { name: 'Note' })
+    .click()
+
+  const dialog = page.getByRole('dialog', { name: 'Add a note' })
+  await dialog.getByLabel('Note').fill(typed)
+  await dialog.getByRole('button', { name: 'Save note' }).click()
+
+  const prompt = page.getByRole('dialog', { name: 'Sign in again' })
+  await expect(prompt).toBeVisible()
+  await prompt.getByLabel('Username', { exact: true }).fill(smoke.user)
+  await prompt.getByLabel('Password', { exact: true }).fill(smoke.password)
+  await prompt.getByRole('button', { name: 'Sign in' }).click()
+  await expect(prompt).toHaveCount(0)
+
+  /* the dialog came back with the text still in it */
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Note')).toHaveValue(typed)
+
+  await page.unroute('**/api/books/*/annotations')
+  await dialog.getByRole('button', { name: 'Save note' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  const added = (await storedAnnotations(page, EPUB_TITLE)).filter(
+    (annotation) => !before.some((prior) => prior.id === annotation.id),
+  )
+  expect(added).toHaveLength(1)
+
+  /* leave the book as it was found */
+  const removed = await page.request.delete(
+    `/api/books/${added[0].bookId}/annotations/${added[0].id}`,
+  )
+  expect(removed.ok()).toBe(true)
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * A create deleted before its own answer arrives is compensated with a DELETE.
+ * That DELETE used to be fire-and-forget: when it failed the row stayed live on
+ * the server and came back on the next open, unannounced (ADR-0081).
+ */
+test('a failed compensating delete puts the annotation back', async ({ page }) => {
+  test.setTimeout(120_000)
+  await signIn(page)
+  await openReader(page, EPUB_TITLE)
+
+  const before = await storedAnnotations(page, EPUB_TITLE)
+  const excerpt = 'A library is a slow'
+
+  let releaseCreate: () => void = () => {}
+  let markHeld: () => void = () => {}
+  const createHeld = new Promise<void>((resolve) => {
+    markHeld = resolve
+  })
+  let createLanded = false
+
+  await page.route('**/api/books/*/annotations/*', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue()
+    /* the delete sent before the create landed is the server's own 404; the
+     * compensating one, after it, is the failure this test is about */
+    if (!createLanded) return route.continue()
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: '{"error":"server_error"}',
+    })
+  })
+
+  await page.route('**/api/books/*/annotations', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    /* held until the owner has deleted the row the POST is about */
+    await new Promise<void>((resolve) => {
+      releaseCreate = resolve
+      markHeld()
+    })
+    createLanded = true
+    await route.continue()
+  })
+
+  await selectBookText(page)
+  await page
+    .getByRole('toolbar', { name: 'Add annotation' })
+    .getByRole('button', { name: 'moss highlight' })
+    .click()
+  await createHeld
+
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const panel = page.getByRole('dialog', { name: 'Annotations' })
+  const card = panel.getByRole('article').filter({ hasText: excerpt })
+  await expect(card).toBeVisible()
+
+  await card.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect(card).toHaveCount(0)
+
+  /* now the create lands, and the compensating delete is refused */
+  releaseCreate()
+  await expect(card).toBeVisible()
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'removal did not reach the library' }),
+  ).toBeVisible()
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length + 1)
+
+  /* leave the book as it was found: the row is real, so remove it for real */
+  await page.unroute('**/api/books/*/annotations/*')
+  await page.unroute('**/api/books/*/annotations')
+  await card.getByRole('button', { name: 'Delete annotation' }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete this annotation?' })
+    .getByRole('button', { name: 'Delete annotation' })
+    .click()
+  await expect
+    .poll(async () => (await storedAnnotations(page, EPUB_TITLE)).length)
+    .toBe(before.length)
+
   await page.getByRole('button', { name: 'Close panel' }).click()
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()

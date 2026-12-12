@@ -71,7 +71,7 @@ function SkeletonShelf() {
 }
 
 export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
-  const { user, signOut } = useSession()
+  const { user, signOut, expire } = useSession()
   const { toast } = useToast()
 
   const [query, setQuery] = useState('')
@@ -120,9 +120,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
     remove,
   } = useLibrary({
     query: libraryQuery,
-    onUnauthorized: () => {
-      void signOut()
-    },
+    onUnauthorized: () => handleUnauthorized(),
   })
 
   /*
@@ -198,8 +196,28 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       if (!cover) return
       replace(await uploadCover(book.id, cover, book.coverVersion))
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 401) void signOut()
+      if (failure instanceof ApiError && failure.status === 401) handleUnauthorized()
     }
+  }
+
+  /**
+   * Signing out is a request; a sign-out nobody answered is not one (ADR-0081).
+   * The button stays where it is, so the owner can simply try again.
+   */
+  async function handleSignOut() {
+    const ended = await signOut()
+    if (!ended) {
+      toast({
+        message: 'The library could not be reached, so you are still signed in. Try again.',
+        tone: 'danger',
+      })
+    }
+  }
+
+  function handleUnauthorized() {
+    /* the server refused the cookie: the session is over whatever the network
+     * does next, and there is nothing left to end (ADR-0081) */
+    expire()
   }
 
   function handleSaved(book: BookSummary) {
@@ -222,7 +240,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
       toast({ message: `Deleted "${target.title}"`, tone: 'success' })
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        void signOut()
+        handleUnauthorized()
         return
       }
       toast({ message: libraryErrorMessage(failure), tone: 'danger' })
@@ -323,7 +341,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
             >
               Import
             </Button>
-            <IconButton label="Sign out" onClick={() => void signOut()}>
+            <IconButton label="Sign out" onClick={() => void handleSignOut()}>
               <LogOut size={15} strokeWidth={1.8} aria-hidden />
             </IconButton>
           </div>
@@ -421,7 +439,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onImported={handleImported}
-        onUnauthorized={() => void signOut()}
+        onUnauthorized={handleUnauthorized}
       />
 
       <BookDrawer
@@ -440,7 +458,7 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
         onClose={() => setEditing(null)}
         onSaved={handleSaved}
         onCoverSaved={handleSaved}
-        onUnauthorized={() => void signOut()}
+        onUnauthorized={handleUnauthorized}
       />
 
       <ConfirmDialog
