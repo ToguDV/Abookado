@@ -4973,8 +4973,11 @@ was already floored above it, unbounded in time, which is the failure the floor 
   on a conflict; after this, the only create that moves a stamp carries a capture the clamp trusts.
 - **The revival rule is unchanged for a clock the clamp trusts.** A create captured strictly after
   the tombstone and inside the skew answers `201` and dates the row with its own capture. Only the
-  unprovable case lost: a device more than a day ahead cannot revive an annotation it deletes until
-  its clock is back inside the skew, the same trade ADR-0040 already made for an uncaptured create.
+  unprovable case lost: a device more than a day ahead cannot revive an annotation it deletes. Its
+  replay is refused with `409 deleted`, which the phone classifies as `superseded` and drops — the
+  entry and the row go, so the write is not deferred until the clock agrees, it is gone. `ADR-0040`
+  already made the same trade for an uncaptured create; this fix stops a *replay* from turning that
+  refusal into a revival.
 - **No migration and no wire change.** `created_at` is still the clamped create stamp, `409 deleted`
   still means "the library does not have it", and the gate gained one conjunct.
 

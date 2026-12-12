@@ -461,8 +461,10 @@ export function deleteAnnotation(
   const row = readAnnotation(db, bookId, id)
   if (!row) return null
 
-  /* a tombstone always postdates the row it hides (ADR-0040): only that
-   * guarantees the create gate refuses a replay of the row's own create */
+  /* a tombstone always postdates the row it hides (ADR-0040): for a create the
+   * clamp trusted, that floor is what guarantees the create gate refuses a
+   * replay of the row's own create; for a clamped one the gate's `proven`
+   * conjunct is (ADR-0082) */
   const at = Math.max(captureTime(deletedAt, now) ?? now, row.created_at + 1)
 
   if (row.deleted_at !== null) {
