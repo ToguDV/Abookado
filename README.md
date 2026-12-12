@@ -95,14 +95,45 @@ docker compose logs -f api
   (ADR-0049). 326 MB image, ~30 MB of its 512 MB ceiling at boot, 1.1 s from `docker start` to
   `Server listening`.
 - **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
-  content-addressed `books/` and `covers/`. Back it up with
-  `docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine tar czf /backup/library.tgz -C /data .`
+  content-addressed `books/` and `covers/`. The database is in WAL mode, so it has its own backup
+  recipe below instead of a `tar` of the whole volume.
 
 The port is **loopback** (`127.0.0.1:8787`) and the project's network has a stable name
 (`library`, or `LIBRARY_NETWORK`). That is not decoration: with `TRUST_PROXY=true` the address the
 login throttle counts comes from `X-Forwarded-For`, so the proxy has to be the only way in —
 published on every interface, anyone who reaches the port picks their own throttle key with a
 header.
+
+#### Backups
+
+`library.db` and its `-wal` are one logical database: a `tar` of the running volume reads them at
+two different instants, and a restore whose log does not match the file it was archiving silently
+drops every write still in that log (ADR-0074). So the recipe copies the files that are frozen and
+asks SQLite for a snapshot of the one that is not — `books/` and `covers/` are content-addressed and
+never rewritten in place, so they are safe to walk while that snapshot stands still.
+
+```bash
+# the database, from inside the container, while the API keeps serving; the
+# SQLite online backup API replaces a previous snapshot of the same name
+docker compose exec api node --input-type=commonjs -e "new (require('better-sqlite3'))('/data/library.db').backup('/data/backup.db').then(() => process.exit(0))"
+
+docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/library.tgz -C /data backup.db books covers
+docker compose exec api rm /data/backup.db
+
+# a restore is verified, not assumed: a truncated or mismatched copy fails here
+docker compose exec api node --input-type=commonjs -e "console.log(new (require('better-sqlite3'))('/data/library.db', { readonly: true }).pragma('integrity_check'))"
+```
+
+Stopping the container is the other safe shape: shutdown checkpoints the log into `library.db`
+before the process exits, so the three paths can be copied as they lie.
+
+```bash
+docker compose stop api
+docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/library.tgz -C /data library.db books covers
+docker compose start api
+```
 
 #### Your own proxy
 
@@ -688,7 +719,7 @@ server/
   index.ts                bootstrap: config + SQLite + Fastify, graceful shutdown
   app.ts                  the Fastify instance (cookies, gzip, hooks, error shape)
   site.ts                 the built client: cache policy, `.mjs` types, `/components` (ADR-0049)
-  db.ts                   schema migrations, WAL, foreign keys
+  db.ts                   schema migrations, WAL + a full fsync per commit, foreign keys
   auth/                   password (scrypt), sessions, throttle, guard, routes
   catalogue/              repository (SQL), storage (hash paths), routes, input cleaning
   import/                 zip, xml, epub, pdf, azw3 readers + format detection

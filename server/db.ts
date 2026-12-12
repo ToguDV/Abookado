@@ -382,7 +382,13 @@ export function openDatabase(path: string): Db {
 
   const db = new Database(path)
   db.pragma('journal_mode = WAL')
-  db.pragma('synchronous = NORMAL')
+  /* FULL, not NORMAL: WAL with `synchronous = NORMAL` does not fsync the log
+   * at commit, so an acknowledged write — a highlight the phone has already
+   * dropped from its queue, a position the drawer shows as saved — is gone
+   * when the host reboots or loses power mid-checkpoint (ADR-0074). The cost
+   * is one fsync per write transaction on a single-owner box whose progress
+   * writes are debounced to about one a second. */
+  db.pragma('synchronous = FULL')
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')
   /* the one folding rule both the client filter and the server search use
@@ -392,6 +398,20 @@ export function openDatabase(path: string): Db {
   )
   migrate(db)
   return db
+}
+
+/**
+ * Close the database without leaving committed frames in the write-ahead log,
+ * so a copy taken with the server stopped is the whole library and a restart
+ * has nothing to replay. `TRUNCATE` is the checkpoint a passive one is not: it
+ * empties the log instead of racing the next writer for room in it.
+ * `:memory:` has no log to fold back, which is what the guard skips.
+ */
+export function closeDatabase(db: Db) {
+  if (db.pragma('journal_mode', { simple: true }) === 'wal') {
+    db.pragma('wal_checkpoint(TRUNCATE)')
+  }
+  db.close()
 }
 
 function migrate(db: Db) {

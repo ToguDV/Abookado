@@ -260,6 +260,13 @@ Rules that are not optional:
 - **Downloads are private and revalidatable**: the file route streams with the SHA-256 as
   `ETag`, answers one range (`206` / `416`) and never mounts `data/books/` publicly
   (ADR-0020). The PDF reader is the range client; an EPUB is still fetched whole (ADR-0033).
+- **A write is durable when its answer leaves the server, and a backup is a snapshot.** WAL stays,
+  and `synchronous = FULL` fsyncs the log before a commit is acknowledged: a queued annotation the
+  phone deleted on a 2xx (`mobile/lib/offline/sync.ts`) cannot be a frame a power cut rewinds.
+  Shutdown folds the log back with `wal_checkpoint(TRUNCATE)`, and the README's backup takes a
+  SQLite snapshot of the database beside the frozen `books/` and `covers/`, never a `tar` of the
+  live volume — a WAL read at a different instant than its database is a stale log SQLite discards
+  (ADR-0074). `server/db.test.ts` pins the pragmas and the shutdown checkpoint.
 
 ## Client (shipped)
 
