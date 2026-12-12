@@ -25,7 +25,13 @@ export type ReadingProgress = {
   dialect?: PositionDialect
   /** 0–1 across the whole document. */
   fraction: number
-  /** Spine section (EPUB) or page index (PDF). */
+  /**
+   * The section the position sits in, on one scale in both dialects: the
+   * spine index for an EPUB, the page index for a PDF. The web writes
+   * foliate's `detail.section.current`; the phone writes the ordinal of the
+   * locator's resource in the publication's reading order (ADR-0066,
+   * ADR-0077).
+   */
   section: number
   /** The server's clock when the row was written. */
   updatedAt: number
