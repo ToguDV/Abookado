@@ -98,6 +98,15 @@ test('a newer capture time wins and an older one is refused with the stored row'
   assert.equal(newer.applied, true)
   assert.equal(newer.progress?.cfi, cfi)
   assert.equal(newer.progress?.fraction, 0.6)
+  /* the capture is on the wire, so another device can order itself against it */
+  assert.equal(newer.progress?.capturedAt, 1_700_000_000_000)
+
+  const loaded = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+  })
+  assert.equal((loaded.json() as ProgressResponse).progress?.capturedAt, 1_700_000_000_000)
 
   const older = await put(app, cookie, book.id, {
     cfi: 'epubcfi(/6/2!/4/2)',

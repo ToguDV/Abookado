@@ -94,7 +94,9 @@ export function parseLocator(raw: string): Locator | null {
   try {
     const parsed = JSON.parse(raw) as Partial<Locator>
     if (typeof parsed.href !== 'string' || parsed.href.length === 0) return null
-    if (typeof parsed.type !== 'string') return null
+    /* `type` is part of Readium's locator, but the place is what this reader
+     * needs to reopen; a row missing it is still a place, not a CFI */
+    if (parsed.type !== undefined && typeof parsed.type !== 'string') return null
     return parsed as Locator
   } catch {
     return null
@@ -105,6 +107,57 @@ export function parseLocator(raw: string): Locator | null {
 export function locatorForAnnotation(annotation: ReaderAnnotation): Locator | null {
   if (annotation.dialect !== 'locator') return null
   return parseLocator(annotation.cfi)
+}
+
+/** The server's ceiling for the `cfi` column (`server/reader/routes.ts`). */
+const LOCATOR_MAX_LENGTH = 4096
+
+/** Enough context for the web reader to disambiguate a repeated phrase. */
+const LOCATOR_CONTEXT_LENGTH = 200
+
+/** The passage kept for the other engine; the excerpt field may carry more. */
+const LOCATOR_HIGHLIGHT_LENGTH = 3000
+
+function cut(value: string | undefined, length: number): string | undefined {
+  if (value === undefined) return undefined
+  return value.length > length ? value.slice(0, length) : value
+}
+
+/**
+ * The locator as it goes into the `cfi` column. Readium's selection locator
+ * carries the text around the passage; a long paragraph can push the JSON past
+ * the route's 4096-character cap and the server would refuse the create — a
+ * queued highlight that never lands. The context is capped first, then the
+ * before/after pair is dropped, and only a locator that still cannot fit loses
+ * its text entirely. The place survives every step.
+ */
+export function serializeLocator(locator: Locator): string {
+  const highlight = cut(locator.text?.highlight, LOCATOR_HIGHLIGHT_LENGTH)
+  const before = cut(locator.text?.before, LOCATOR_CONTEXT_LENGTH)
+  const after = cut(locator.text?.after, LOCATOR_CONTEXT_LENGTH)
+
+  if (highlight !== undefined) {
+    const withContext = JSON.stringify({
+      ...locator,
+      text: {
+        ...(before !== undefined ? { before } : {}),
+        highlight,
+        ...(after !== undefined ? { after } : {}),
+      },
+    })
+    if (withContext.length <= LOCATOR_MAX_LENGTH) return withContext
+
+    const withHighlight = JSON.stringify({ ...locator, text: { highlight } })
+    if (withHighlight.length <= LOCATOR_MAX_LENGTH) return withHighlight
+  }
+
+  /* the place is the part that must survive */
+  return JSON.stringify({
+    href: locator.href,
+    type: locator.type,
+    ...(locator.locations ? { locations: locator.locations } : {}),
+    ...(locator.target !== undefined ? { target: locator.target } : {}),
+  })
 }
 
 /** True when the row was written by a locator reader (this one), not the desktop. */
@@ -122,6 +175,34 @@ export function toFileUrl(uri: string): string {
 export function hrefWithoutFragment(href: string): string {
   const at = href.indexOf('#')
   return at === -1 ? href : href.slice(0, at)
+}
+
+/**
+ * The identity of a place inside a book, stable across the extra text Readium
+ * puts on a locator it reports later (a title, a snippet, the exact fragment).
+ * Two locators with the same key are the same position for progress and for a
+ * bookmark; the raw JSON is not, because Readium refines it as the page settles.
+ */
+export function locatorKey(locator: Locator): string {
+  const href = hrefWithoutFragment(locator.href)
+  const position = locator.locations?.position
+  if (typeof position === 'number' && Number.isFinite(position)) {
+    return `${href}#p${position}`
+  }
+  const progression = locator.locations?.progression
+  if (typeof progression === 'number' && Number.isFinite(progression)) {
+    return `${href}#g${progression.toFixed(6)}`
+  }
+  const total = locator.locations?.totalProgression
+  if (typeof total === 'number' && Number.isFinite(total)) {
+    return `${href}#t${total.toFixed(6)}`
+  }
+  return `${href}#start`
+}
+
+/** True when two locators describe the same place in the same book. */
+export function sameLocator(left: Locator, right: Locator): boolean {
+  return locatorKey(left) === locatorKey(right)
 }
 
 /** The spine index a locator sits in: first position with its href, else 0. */
@@ -196,6 +277,35 @@ export function positionLabel(locator: Locator | null, positionsLength: number):
   }
   if (locator === null) return formatPercent(0)
   return formatPercent(fractionForLocator(locator, positionsLength))
+}
+
+/**
+ * Where an annotation sits, in the same words the web reader uses: a PDF gives
+ * a page, an EPUB a chapter. A CFI row was made by foliate on another device;
+ * this engine cannot resolve it, so it is labelled as a desktop row instead of
+ * pretending to be chapter one.
+ */
+export function annotationPlaceLabel(
+  annotation: ReaderAnnotation,
+  positions: Locator[],
+  format: BookFormat,
+): string {
+  const locator = locatorForAnnotation(annotation)
+  if (locator === null) return 'Desktop'
+  const section = sectionIndexForLocator(positions, locator)
+  return format === 'pdf' ? `p. ${section + 1}` : `Ch. ${section + 1}`
+}
+
+/** The bookmark on this exact place, if the owner already made one. */
+export function bookmarkAtLocator(
+  annotations: ReaderAnnotation[],
+  locator: Locator,
+): ReaderAnnotation | undefined {
+  return annotations.find((annotation) => {
+    if (annotation.kind !== 'bookmark') return false
+    const saved = locatorForAnnotation(annotation)
+    return saved !== null && sameLocator(saved, locator)
+  })
 }
 
 /* ------------------------------------------------------------ decorations -- */

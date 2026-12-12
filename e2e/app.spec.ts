@@ -1660,6 +1660,73 @@ test('a page turn and a highlight are stored on the server', async ({ page }) =>
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
 
+/**
+ * A row Android wrote is a Readium locator, not a CFI (ADR-0066). The web
+ * lists it and finds the passage by its selected text, so a note made on the
+ * phone is visible — and painted — on the desktop reader instead of vanishing
+ * behind a dialect filter. The row is made through the real route, under the
+ * client id, exactly as the phone's queue would send it.
+ */
+test('an Android locator is listed and jumpable on the web', async ({ page }) => {
+  const title = `Smoke Android ${randomUUID()}`
+  const excerpt =
+    'A library is a slow machine: it remembers where you stopped and waits there.'
+
+  await signIn(page)
+  await importBook(page, 'smoke-android.epub', buildReadableEpub({ title }))
+
+  const catalogue = (await (await page.request.get('/api/books')).json()) as {
+    books: Array<{ id: number; title: string }>
+  }
+  const book = catalogue.books.find((candidate) => candidate.title === title)
+  expect(book).toBeTruthy()
+
+  const id = randomUUID()
+  const locator = JSON.stringify({
+    /* relative to the package, as Readium writes it; foliate's spine ids are
+     * relative to the zip root, which is what the suffix match is for */
+    href: 'text/ch1.xhtml',
+    type: 'application/xhtml+xml',
+    locations: { position: 1, progression: 0, totalProgression: 0 },
+    text: { highlight: excerpt },
+  })
+  const created = await page.request.post(`/api/books/${book!.id}/annotations`, {
+    data: {
+      id,
+      kind: 'note',
+      cfi: locator,
+      dialect: 'locator',
+      excerpt,
+      note: 'Written on the phone.',
+      color: 'sand',
+      createdAt: Date.now(),
+    },
+  })
+  expect(created.ok()).toBe(true)
+
+  await openReader(page, title)
+
+  /* the passage is painted inside the engine's closed shadow root, which a
+   * page cannot inspect; the card is the observable contract, and the engine
+   * receiving a CFI is covered by the paint itself on a real screen. */
+  await page.getByRole('button', { name: 'Annotations' }).click()
+  const panel = page.getByRole('dialog', { name: 'Annotations' })
+  const card = panel.getByRole('article').filter({ hasText: excerpt })
+  await expect(card).toBeVisible()
+  await expect(card.getByText('From Android')).toBeVisible()
+  await expect(card.getByText('Written on the phone.')).toBeVisible()
+
+  /* jumping resolves the locator through its selected text; the engine then
+   * lands on the passage and the drawer closes */
+  await card.getByRole('button', { name: 'Go to page' }).click()
+  await expect(panel).toHaveCount(0)
+
+  const removed = await page.request.delete(`/api/books/${book!.id}/annotations/${id}`)
+  expect(removed.ok()).toBe(true)
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
 const NEIGHBOUR_TITLE = 'Smoke History'
 
 /**

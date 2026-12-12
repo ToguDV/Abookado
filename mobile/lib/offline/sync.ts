@@ -15,6 +15,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
 import type { ApiClient } from '../api.ts'
 import {
+  captureOfProgress,
   flushAnnotationQueue,
   flushProgressQueue,
   type AnnotationFlushResult,
@@ -57,7 +58,10 @@ export async function flushQueuedProgress(
       const supersededLocally =
         stillQueued !== null && stillQueued.capture > entry.capture
       if (!supersededLocally) {
-        await store.putPosition(db, stored, stored.updatedAt)
+        /* The row the library answered with is exposed under the capture it was
+         * written with, so the next open compares like for like. */
+        const capture = captureOfProgress(stored)
+        await store.putPosition(db, { ...stored, updatedAt: capture }, capture)
       }
       await store.deleteQueuedProgress(db, entry.bookId, entry.capture)
     },

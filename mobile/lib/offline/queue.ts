@@ -62,6 +62,31 @@ export function progressCapture(progress: SaveProgressRequest, now: number = Dat
 }
 
 /**
+ * The capture a stored row was written with. Newer rows carry it on the wire
+ * (`capturedAt`); a legacy row only has the server's clock, which is the best
+ * ordering it can support.
+ */
+export function captureOfProgress(progress: ReadingProgress): number {
+  return progress.capturedAt ?? progress.updatedAt
+}
+
+/**
+ * Whether a stored library row is newer than what this phone holds. An equal
+ * capture is the same write and keeps the local row.
+ *
+ * The caller settles the queue first: a queued write captured after the
+ * library's row is this phone's newer truth and is not put to this test; one
+ * the library has outlived is dropped instead of replayed.
+ */
+export function shouldAdoptServerProgress(
+  local: ReadingProgress | null,
+  server: ReadingProgress,
+): boolean {
+  if (local === null) return true
+  return local.updatedAt < captureOfProgress(server)
+}
+
+/**
  * One entry per book, newest capture wins; an equal capture keeps the entry
  * already queued, exactly as the web queue dropped the later write.
  */

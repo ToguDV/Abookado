@@ -3,22 +3,28 @@
  *
  * The file comes from the offline store (`openFile`: the saved copy when
  * there is one, a download through it when there is not) and opens as a
- * `file://` URL. Where it opens depends on the saved position's dialect:
- * a locator reopens exactly there, while a desktop CFI cannot be read by
- * this engine at all — the publication opens at its start and
- * `onPublicationReady` jumps to the position nearest the saved fraction.
+ * `file://` URL. Where it opens is decided by the newer of the two positions
+ * that matter: the library's row (read on every open) and this phone's copy.
+ * `reconcileProgress` compares them by capture time, so opening a book never
+ * replaces a position another device read later with the page one.
  *
- * Positions are written back as locators (`dialect: 'locator'`, JSON in
- * the `cfi` column), debounced 900 ms and flushed on unmount and when the
- * app backgrounds, through the offline queue — the same capture-time
- * ordering the web reader uses (ADR-0040).
+ * A locator reopens exactly there. A desktop CFI cannot be read by this engine,
+ * so the publication opens at its start and `onPublicationReady` jumps to the
+ * position nearest the saved fraction.
  *
- * Highlights and notes are the selection menu's: five actions, coloured
- * from the brand palette, painted as one `annotations` decoration group.
- * Desktop (CFI) annotations are never painted; the panel lists them and
- * says where they were made. A PDF's navigator is not selectable on
- * Android (`capabilities.selection` is false for it), so a PDF gets no
- * selection menu and a persistent sentence saying why.
+ * Positions are written back as locators (`dialect: 'locator'`, JSON in the
+ * `cfi` column), debounced 900 ms and flushed on unmount and when the app
+ * backgrounds, through the offline queue — the same capture-time ordering the
+ * web reader uses (ADR-0040). Opening a book does not write: the first
+ * location event is the engine settling, and a programmatic resume is not a
+ * position the owner captured.
+ *
+ * Highlights and notes are the selection menu's: five actions, coloured from
+ * the brand palette, painted as one `annotations` decoration group. Desktop
+ * (CFI) annotations are never painted; the panel lists them and says where
+ * they were made. A PDF's navigator is not selectable on Android
+ * (`capabilities.selection` is false for it), so a PDF gets no selection menu
+ * and a persistent sentence saying why.
  */
 import {
   useCallback,
@@ -31,8 +37,12 @@ import {
 } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   AppState,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -52,15 +62,35 @@ import {
   type SelectionActionEvent,
 } from 'react-native-readium'
 import Storage from 'expo-sqlite/kv-store'
+import {
+  ArrowLeft,
+  Bookmark,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Highlighter,
+  Info,
+  ListTree,
+  Minus,
+  Moon,
+  Plus,
+  Scaling,
+  StickyNote,
+  Sun,
+  Type,
+  X,
+} from 'lucide-react-native'
 import type { BookDetail } from '../../shared/books.ts'
 import type {
   AnnotationColor,
   ReaderAnnotation,
+  ReadingProgress,
   SaveProgressRequest,
 } from '../../shared/reader.ts'
+import { Badge } from '../components/Badge'
 import { Button } from '../components/Button'
-import { EmptyState } from '../components/EmptyState'
 import { ErrorState } from '../components/ErrorState'
+import { IconButton } from '../components/IconButton'
 import { ProgressBar } from '../components/ProgressBar'
 import { formatDate, formatPercent } from '../components/format.ts'
 import { libraryErrorMessage } from '../lib/api'
@@ -69,7 +99,9 @@ import { useRootNavigation } from '../lib/navigation'
 import { useSession } from '../lib/session'
 import { fonts } from '../theme/fonts'
 import { borderWidth, tracking, useTheme } from '../theme'
+import { AnnotationsPanel } from './AnnotationsPanel'
 import {
+  bookmarkAtLocator,
   buildDecorations,
   clampReaderSettings,
   defaultReaderSettings,
@@ -77,17 +109,19 @@ import {
   fallbackLocatorType,
   flattenToc,
   fractionForLocator,
-  hexForAnnotationColor,
-  isLocatorAnnotation,
   locatorForAnnotation,
+  locatorKey,
   nearestPositionToFraction,
   parseLocator,
   parseReaderSettings,
   PDF_READ_ONLY_NOTICE,
+  positionLabel,
   readerPreferences,
+  sameLocator,
   sectionIndexForLocator,
   selectionDraftForAction,
   selectionSupported,
+  serializeLocator,
   toFileUrl,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -109,11 +143,29 @@ type OpenedFile = {
   initialLocation?: Locator
 }
 
+type NoteTarget = {
+  /** The passage a new note attaches to; `null` when editing a desktop row. */
+  locator: Locator | null
+  excerpt: string | null
+  /** The row being edited; absent when the note is new. */
+  editing: ReaderAnnotation | null
+}
+
 /** Where reader settings live on this device (the kv-store over SQLite). */
 const SETTINGS_KEY = 'library.reader-settings'
 
 /** The debounce every position write waits for, as on the web. */
 const PROGRESS_DEBOUNCE_MS = 900
+
+/**
+ * How long an open waits for the engine to settle before it accepts a move:
+ * long enough for the programmatic resume to land, short enough that the first
+ * page turn is not lost.
+ */
+const PROGRESS_ARM_DELAY_MS = 1_200
+
+/** The web composer's ceiling (`Textarea maxLength`), and the server's is 4000. */
+const NOTE_MAX_LENGTH = 2_000
 
 /** A capitalised annotation colour, for labels. */
 function colorLabel(color: AnnotationColor): string {
@@ -132,63 +184,17 @@ function annotationTitle(annotation: ReaderAnnotation): string {
 
 /* ------------------------------------------------------------ small views -- */
 
-function ChromeButton({
-  label,
-  onPress,
-  disabled = false,
-  accessibilityLabel,
-}: {
-  label: string
-  onPress: () => void
-  disabled?: boolean
-  accessibilityLabel?: string
-}): JSX.Element {
-  const { colors, type, radius, space } = useTheme()
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        {
-          minHeight: space['5xl'],
-          minWidth: space['5xl'],
-          paddingHorizontal: space.sm,
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderRadius: radius.md,
-        },
-        disabled && { opacity: 0.4 },
-        pressed && !disabled && { opacity: 0.7 },
-      ]}
-    >
-      <Text
-        numberOfLines={1}
-        style={{
-          color: colors.ink,
-          fontFamily: fonts.body,
-          fontSize: type.meta.fontSize,
-          lineHeight: type.meta.lineHeight,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  )
-}
-
 /** A sheet: a dimmed scrim the owner can tap away, and a paper panel. */
 function Sheet({
   visible,
   title,
+  description,
   onClose,
   children,
 }: {
   visible: boolean
   title: string
+  description?: string
   onClose: () => void
   children: ReactNode
 }): JSX.Element {
@@ -196,82 +202,108 @@ function Sheet({
   const insets = useSafeAreaInsets()
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <View style={{ flex: 1, justifyContent: 'flex-end' }}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Close ${title}`}
-          onPress={onClose}
-          style={{
-            position: 'absolute',
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            backgroundColor: colors.scrim,
-            opacity: 0.5,
-          }}
-        />
-        <View
-          style={{
-            maxHeight: '92%',
-            backgroundColor: colors.paper,
-            borderTopLeftRadius: radius.xl,
-            borderTopRightRadius: radius.xl,
-            paddingHorizontal: space.lg,
-            paddingTop: space.md,
-            paddingBottom: insets.bottom + space.lg,
-            gap: space.md,
-          }}
-        >
-          <View
-            accessible={false}
-            importantForAccessibility="no-hide-descendants"
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={{ flex: 1 }}
+      >
+        <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Close ${title}`}
+            onPress={onClose}
             style={{
-              alignSelf: 'center',
-              width: space['4xl'],
-              height: space.xs,
-              borderRadius: radius.full,
-              backgroundColor: colors.line,
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              backgroundColor: colors.scrim,
+              opacity: 0.45,
             }}
           />
           <View
             style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              maxHeight: '92%',
+              backgroundColor: colors.paper,
+              borderTopLeftRadius: radius.xl,
+              borderTopRightRadius: radius.xl,
+              borderWidth: borderWidth.thin,
+              borderBottomWidth: 0,
+              borderColor: colors.line,
+              paddingHorizontal: space.lg,
+              paddingTop: space.sm,
+              paddingBottom: insets.bottom + space.md,
               gap: space.sm,
             }}
           >
-            <Text
-              accessibilityRole="header"
-              numberOfLines={1}
+            <View
+              accessible={false}
+              importantForAccessibility="no-hide-descendants"
               style={{
-                flexShrink: 1,
-                color: colors.ink,
-                fontFamily: fonts.display,
-                fontSize: type.title.fontSize,
-                lineHeight: type.title.lineHeight,
+                alignSelf: 'center',
+                width: space['4xl'],
+                height: space.xs,
+                borderRadius: radius.full,
+                backgroundColor: colors.line,
+              }}
+            />
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: space.sm,
               }}
             >
-              {title}
-            </Text>
-            <ChromeButton label="Close" onPress={onClose} />
+              <View style={{ flex: 1, gap: space.xs }}>
+                <Text
+                  accessibilityRole="header"
+                  numberOfLines={2}
+                  style={{
+                    color: colors.ink,
+                    fontFamily: fonts.display,
+                    fontSize: type.title.fontSize,
+                    lineHeight: type.title.lineHeight,
+                    letterSpacing: tracking.snug * type.title.fontSize,
+                  }}
+                >
+                  {title}
+                </Text>
+                {description ? (
+                  <Text
+                    numberOfLines={2}
+                    style={{
+                      color: colors['ink-muted'],
+                      fontFamily: fonts.body,
+                      fontSize: type.meta.fontSize,
+                      lineHeight: type.meta.lineHeight,
+                    }}
+                  >
+                    {description}
+                  </Text>
+                ) : null}
+              </View>
+              <IconButton
+                label={`Close ${title}`}
+                icon={({ color, size }) => <X size={size} color={color} />}
+                onPress={onClose}
+              />
+            </View>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              style={{ flexShrink: 1 }}
+              contentContainerStyle={{ gap: space.md, paddingBottom: space.md }}
+            >
+              {children}
+            </ScrollView>
           </View>
-          {children}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   )
 }
 
-/* --------------------------------------------------------------- settings -- */
-
+/** A labelled stepper: the glyph buttons are icons, the value is the readout. */
 function StepperRow({
   label,
   valueLabel,
@@ -287,47 +319,7 @@ function StepperRow({
   decreaseDisabled: boolean
   increaseDisabled: boolean
 }): JSX.Element {
-  const { colors, type, radius, space } = useTheme()
-
-  const stepButton = (
-    glyph: string,
-    name: string,
-    onPress: () => void,
-    disabled: boolean,
-  ): JSX.Element => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${name} ${label.toLowerCase()}`}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        {
-          minHeight: space['5xl'],
-          minWidth: space['5xl'],
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderRadius: radius.md,
-          borderWidth: borderWidth.thin,
-          borderColor: colors.line,
-          backgroundColor: colors.shell,
-        },
-        disabled && { opacity: 0.4 },
-        pressed && !disabled && { opacity: 0.7 },
-      ]}
-    >
-      <Text
-        style={{
-          color: colors.ink,
-          fontFamily: fonts.body,
-          fontSize: type.title.fontSize,
-          lineHeight: type.title.lineHeight,
-        }}
-      >
-        {glyph}
-      </Text>
-    </Pressable>
-  )
+  const { colors, type, space } = useTheme()
 
   return (
     <View
@@ -349,8 +341,14 @@ function StepperRow({
       >
         {label}
       </Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-        {stepButton('−', 'Decrease', onDecrease, decreaseDisabled)}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.xs }}>
+        <IconButton
+          label={`Decrease ${label.toLowerCase()}`}
+          disabled={decreaseDisabled}
+          icon={({ color, size }) => <Minus size={size} color={color} />}
+          onPress={onDecrease}
+          style={{ backgroundColor: colors.shell }}
+        />
         <Text
           accessibilityLiveRegion="polite"
           style={{
@@ -364,12 +362,19 @@ function StepperRow({
         >
           {valueLabel}
         </Text>
-        {stepButton('+', 'Increase', onIncrease, increaseDisabled)}
+        <IconButton
+          label={`Increase ${label.toLowerCase()}`}
+          disabled={increaseDisabled}
+          icon={({ color, size }) => <Plus size={size} color={color} />}
+          onPress={onIncrease}
+          style={{ backgroundColor: colors.shell }}
+        />
       </View>
     </View>
   )
 }
 
+/** A row of choices the reader picks between; selected is fill + state. */
 function ChoiceRow<Choice extends string>({
   label,
   choices,
@@ -426,8 +431,8 @@ function ChoiceRow<Choice extends string>({
                 style={{
                   color: selected ? colors['on-accent'] : colors.ink,
                   fontFamily: fonts.body,
-                  fontSize: type.body.fontSize,
-                  lineHeight: type.body.lineHeight,
+                  fontSize: type.meta.fontSize,
+                  lineHeight: type.meta.lineHeight,
                 }}
               >
                 {choice.label}
@@ -439,6 +444,17 @@ function ChoiceRow<Choice extends string>({
     </View>
   )
 }
+
+/** The three reading themes, each with the icon the sheet uses. */
+const THEME_CHOICES: {
+  value: ReadingTheme
+  label: string
+  icon: typeof Sun
+}[] = [
+  { value: 'light', label: 'Paper', icon: Sun },
+  { value: 'sepia', label: 'Sepia', icon: BookOpen },
+  { value: 'dark', label: 'Night', icon: Moon },
+]
 
 /* ----------------------------------------------------------------- screen -- */
 
@@ -467,12 +483,8 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const [panel, setPanel] = useState<Panel>(null)
   const [selectedAnnotation, setSelectedAnnotation] =
     useState<ReaderAnnotation | null>(null)
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [actionFailure, setActionFailure] = useState<string | null>(null)
-  const [noteDraft, setNoteDraft] = useState<{
-    locator: Locator
-    excerpt: string | null
-  } | null>(null)
+  const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null)
   const [noteText, setNoteText] = useState('')
   const [noteSaving, setNoteSaving] = useState(false)
 
@@ -491,8 +503,20 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const annotationsRef = useRef<ReaderAnnotation[]>([])
   const pendingProgressRef = useRef<SaveProgressRequest | null>(null)
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const fallbackFractionRef = useRef<number | undefined>(undefined)
-  const fallbackAppliedRef = useRef(false)
+  const progressCaptureRef = useRef(0)
+
+  /* The open's settling: no write is accepted until the resume has landed. */
+  const publicationReadyRef = useRef(false)
+  const progressArmedRef = useRef(false)
+  const firstLocationRef = useRef(false)
+  const jumpTargetRef = useRef<Locator | null>(null)
+  const lastWrittenKeyRef = useRef<string | null>(null)
+  const resumeFractionRef = useRef<number | undefined>(undefined)
+  const resumedLocatorRef = useRef<Locator | null>(null)
+  const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /* the keys the opening emits (and the publication's first position), so a
+   * late "opening" event cannot look like a move after a resume */
+  const openingKeysRef = useRef<Set<string>>(new Set())
 
   const annotations = offline.annotations(book.id)
   annotationsRef.current = annotations
@@ -518,6 +542,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [annotationsSignature],
   )
+
   const preferences = useMemo(
     () => readerPreferences(settings, book.format),
     [settings, book.format],
@@ -531,6 +556,10 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     currentLocator === null
       ? (offline.position(book.id)?.fraction ?? 0)
       : fractionForLocator(currentLocator, positions.length)
+  const bookmark =
+    currentLocator === null
+      ? undefined
+      : bookmarkAtLocator(annotations, currentLocator)
 
   /* ---------------------------------------------------------- settings -- */
 
@@ -560,12 +589,38 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     })
   }, [])
 
-  /* -------------------------------------------------------------- opening -- */
+  /* ---------------------------------------------------------- the open -- */
+
+  const clearArmTimer = useCallback(() => {
+    if (armTimerRef.current !== null) {
+      clearTimeout(armTimerRef.current)
+      armTimerRef.current = null
+    }
+  }, [])
+
+  /** Accept moves once the engine has had time to land the programmatic resume. */
+  const armProgressAfterOpen = useCallback(() => {
+    if (armTimerRef.current !== null) return
+    armTimerRef.current = setTimeout(() => {
+      armTimerRef.current = null
+      progressArmedRef.current = true
+      jumpTargetRef.current = null
+    }, PROGRESS_ARM_DELAY_MS)
+  }, [])
 
   useEffect(() => {
     let active = true
-    fallbackAppliedRef.current = false
-    fallbackFractionRef.current = undefined
+    clearArmTimer()
+    publicationReadyRef.current = false
+    progressArmedRef.current = false
+    firstLocationRef.current = false
+    jumpTargetRef.current = null
+    lastWrittenKeyRef.current = null
+    resumeFractionRef.current = undefined
+    resumedLocatorRef.current = null
+    progressCaptureRef.current = 0
+    openingKeysRef.current.clear()
+
     setOpenedFile(null)
     setOpenFailure(null)
     setOpenError(null)
@@ -582,20 +637,40 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       try {
         /* the in-memory position map is only as fresh as the last load */
         await offlineRef.current.refresh()
-        const uri = await offlineRef.current.openFile(bookRef.current)
+
+        /* The library is the other half of this phone's memory. A failed read
+         * is not "no saved position": the local row still stands, and the
+         * capture guard on the server keeps a later write honest. */
+        let server: ReadingProgress | null = null
+        if (api !== null) {
+          try {
+            server = await api.getProgress(bookRef.current.id)
+          } catch {
+            server = null
+          }
+        }
+        const saved = await offlineRef.current.reconcileProgress(
+          bookRef.current.id,
+          server,
+        )
         if (!active) return
 
-        const saved = offlineRef.current.position(bookRef.current.id)
         let initialLocation: Locator | undefined
         if (saved !== null && saved.dialect === 'locator') {
           initialLocation = parseLocator(saved.cfi) ?? undefined
-          if (initialLocation === undefined && saved.fraction > 0) {
-            fallbackFractionRef.current = saved.fraction
+          if (initialLocation !== undefined) {
+            resumedLocatorRef.current = initialLocation
+            lastWrittenKeyRef.current = locatorKey(initialLocation)
+          } else if (saved.fraction > 0) {
+            resumeFractionRef.current = saved.fraction
           }
         } else if (saved !== null && saved.fraction > 0) {
           /* a desktop CFI this engine cannot read: land nearest its fraction */
-          fallbackFractionRef.current = saved.fraction
+          resumeFractionRef.current = saved.fraction
         }
+
+        const uri = await offlineRef.current.openFile(bookRef.current)
+        if (!active) return
 
         setOpenedFile({
           url: toFileUrl(uri),
@@ -611,19 +686,23 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
 
     return () => {
       active = false
+      clearArmTimer()
     }
-  }, [book.id, book.format, retryKey])
+  }, [book.id, book.format, retryKey, api, clearArmTimer])
 
   /* The server's annotation list, refreshed into the offline copy when the
    * network is there; the stored copy is what an offline open paints. */
   useEffect(() => {
     if (api === null) return
     let active = true
+    const requestedAt = Date.now()
     api
       .listAnnotations(book.id)
       .then((rows) => {
-        if (active) return offlineRef.current.rememberAnnotations(book.id, rows)
-        return undefined
+        if (!active) {
+          return undefined
+        }
+        return offlineRef.current.rememberAnnotations(book.id, rows, requestedAt)
       })
       .catch(() => {
         /* offline: the copy this phone already holds stays the list */
@@ -643,11 +722,9 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     const pending = pendingProgressRef.current
     if (pending === null) return
     pendingProgressRef.current = null
-    offlineRef
-      .current.saveProgress(bookRef.current.id, pending)
-      .catch(() => {
-        if (pendingProgressRef.current === null) pendingProgressRef.current = pending
-      })
+    offlineRef.current.saveProgress(bookRef.current.id, pending).catch(() => {
+      if (pendingProgressRef.current === null) pendingProgressRef.current = pending
+    })
   }, [])
 
   const handleLocationChange = useCallback(
@@ -655,24 +732,78 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       currentLocatorRef.current = locator
       setCurrentLocator(locator)
 
+      const key = locatorKey(locator)
+
+      /* Before the publication reports ready, everything is the engine laying
+       * itself out. Remember where it opened: nothing there is a position the
+       * owner captured. */
+      if (!publicationReadyRef.current) {
+        openingKeysRef.current.add(key)
+        return
+      }
+
+      /* An opening event can arrive *after* the resume (the navigator reports
+       * its start, then the programmatic jump, then a late repeat). Saving one
+       * would date the start as the owner's newest position, and a fresh
+       * capture wins over the other device's row. */
+      if (openingKeysRef.current.has(key)) {
+        if (lastWrittenKeyRef.current === null) lastWrittenKeyRef.current = key
+        return
+      }
+
+      if (!progressArmedRef.current) {
+        if (jumpTargetRef.current !== null) {
+          if (sameLocator(locator, jumpTargetRef.current)) {
+            jumpTargetRef.current = null
+            progressArmedRef.current = true
+            lastWrittenKeyRef.current = key
+            clearArmTimer()
+          }
+          return
+        }
+        if (
+          resumedLocatorRef.current !== null &&
+          sameLocator(locator, resumedLocatorRef.current)
+        ) {
+          progressArmedRef.current = true
+          lastWrittenKeyRef.current = key
+          return
+        }
+        if (openingKeysRef.current.size === 0 && !firstLocationRef.current) {
+          /* no position and no opening event: ignore the first one too */
+          firstLocationRef.current = true
+          lastWrittenKeyRef.current = key
+          return
+        }
+        progressArmedRef.current = true
+        clearArmTimer()
+      }
+
+      /* A reflow or a settings change repaints the same place: it is not a
+       * capture, and sending it would bump the timestamp for nothing. */
+      if (key === lastWrittenKeyRef.current) return
+      lastWrittenKeyRef.current = key
+
+      const capture = Math.max(Date.now(), progressCaptureRef.current + 1)
+      progressCaptureRef.current = capture
       pendingProgressRef.current = {
-        cfi: JSON.stringify(locator),
+        cfi: serializeLocator(locator),
         dialect: 'locator',
         fraction: fractionForLocator(locator, positionsRef.current.length),
         section: sectionIndexForLocator(positionsRef.current, locator),
-        updatedAt: Date.now(),
+        updatedAt: capture,
       }
 
       if (progressTimerRef.current !== null) clearTimeout(progressTimerRef.current)
       progressTimerRef.current = setTimeout(flushProgress, PROGRESS_DEBOUNCE_MS)
     },
-    [flushProgress],
+    [clearArmTimer, flushProgress],
   )
 
   /* A captured position is flushed on unmount and when the app backgrounds. */
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'background') flushProgress()
+      if (state !== 'active') flushProgress()
     })
     return () => {
       subscription.remove()
@@ -680,25 +811,40 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     }
   }, [flushProgress])
 
+  useEffect(() => () => clearArmTimer(), [clearArmTimer])
+
   /* -------------------------------------------------------------- engine -- */
 
-  const handlePublicationReady = useCallback((event: PublicationReadyEvent) => {
-    positionsRef.current = event.positions
-    setPositions(event.positions)
-    setTocLinks(event.tableOfContents)
-    setCapabilities(event.capabilities)
-    setPublicationReady(true)
-    setOpenError(null)
+  const handlePublicationReady = useCallback(
+    (event: PublicationReadyEvent) => {
+      positionsRef.current = event.positions
+      setPositions(event.positions)
+      setTocLinks(event.tableOfContents)
+      setCapabilities(event.capabilities)
+      setPublicationReady(true)
+      publicationReadyRef.current = true
+      if (event.positions.length > 0) {
+        openingKeysRef.current.add(locatorKey(event.positions[0]))
+      }
+      setOpenError(null)
 
-    if (!fallbackAppliedRef.current && fallbackFractionRef.current !== undefined) {
-      fallbackAppliedRef.current = true
-      const target = nearestPositionToFraction(
-        event.positions,
-        fallbackFractionRef.current,
-      )
-      if (target !== undefined) viewRef.current?.goTo(target)
-    }
-  }, [])
+      if (resumeFractionRef.current !== undefined) {
+        const target = nearestPositionToFraction(
+          event.positions,
+          resumeFractionRef.current,
+        )
+        resumeFractionRef.current = undefined
+        if (target !== undefined) {
+          jumpTargetRef.current = target
+          lastWrittenKeyRef.current = locatorKey(target)
+          viewRef.current?.goTo(target)
+        }
+      }
+
+      armProgressAfterOpen()
+    },
+    [armProgressAfterOpen],
+  )
 
   const handlePublicationError = useCallback((event: PublicationErrorEvent) => {
     const message =
@@ -721,7 +867,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     /* A note needs words the owner types: hold the selection, open the
        composer, and create it only on Save. A highlight is the tap. */
     if (draft.kind === 'note') {
-      setNoteDraft({ locator: event.locator, excerpt: excerpt ?? null })
+      setNoteTarget({ locator: event.locator, excerpt: excerpt ?? null, editing: null })
       setNoteText('')
       return
     }
@@ -730,7 +876,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       .current.createAnnotation(bookRef.current.id, {
         kind: draft.kind,
         color: draft.color,
-        cfi: JSON.stringify(event.locator),
+        cfi: serializeLocator(event.locator),
         dialect: 'locator',
         ...(excerpt ? { excerpt } : {}),
         createdAt: Date.now(),
@@ -741,35 +887,51 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   }, [])
 
   const closeNoteComposer = useCallback(() => {
-    setNoteDraft(null)
+    setNoteTarget(null)
     setNoteText('')
     setNoteSaving(false)
+    Keyboard.dismiss()
   }, [])
 
   const saveNote = useCallback(async () => {
-    const draft = noteDraft
+    const target = noteTarget
     const text = noteText.trim()
-    if (draft === null || text.length === 0) return
+    /* an empty draft is not a note; an empty edit clears one */
+    if (target === null || (target.editing === null && text.length === 0)) return
 
     setNoteSaving(true)
     try {
-      await offlineRef.current.createAnnotation(bookRef.current.id, {
-        kind: 'note',
-        color: 'sand',
-        cfi: JSON.stringify(draft.locator),
-        dialect: 'locator',
-        ...(draft.excerpt ? { excerpt: draft.excerpt } : {}),
-        note: text,
-        createdAt: Date.now(),
-      })
-      setNoteDraft(null)
+      if (target.editing !== null) {
+        await offlineRef.current.updateAnnotation(
+          bookRef.current.id,
+          target.editing.id,
+          { note: text },
+        )
+        setSelectedAnnotation((current) =>
+          current !== null && current.id === target.editing?.id
+            ? { ...current, note: text }
+            : current,
+        )
+      } else if (target.locator !== null) {
+        await offlineRef.current.createAnnotation(bookRef.current.id, {
+          kind: 'note',
+          color: 'sand',
+          cfi: serializeLocator(target.locator),
+          dialect: 'locator',
+          ...(target.excerpt ? { excerpt: target.excerpt } : {}),
+          note: text,
+          createdAt: Date.now(),
+        })
+      }
+      setNoteTarget(null)
       setNoteText('')
+      Keyboard.dismiss()
     } catch {
-      setActionFailure('The note could not be saved on this phone.')
+      setActionFailure('The note could not be saved. Try again.')
     } finally {
       setNoteSaving(false)
     }
-  }, [noteDraft, noteText])
+  }, [noteTarget, noteText])
 
   const handleDecorationActivated = useCallback(
     (event: DecorationActivatedEvent) => {
@@ -777,7 +939,6 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         (row) => row.id === event.decoration.id,
       )
       if (annotation === undefined) return
-      setConfirmingDelete(false)
       setActionFailure(null)
       setSelectedAnnotation(annotation)
     },
@@ -788,26 +949,25 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
 
   const goToLocator = useCallback((locator: Locator) => {
     setPanel(null)
+    setSelectedAnnotation(null)
     viewRef.current?.goTo(locator)
   }, [])
+
+  const goToAnnotation = useCallback((annotation: ReaderAnnotation) => {
+    const locator = locatorForAnnotation(annotation)
+    if (locator !== null) goToLocator(locator)
+  }, [goToLocator])
 
   const createBookmark = useCallback(() => {
     const locator = currentLocatorRef.current
     if (locator === null) return
     /* one bookmark per place, as on the web reader */
-    const cfi = JSON.stringify(locator)
-    if (
-      annotationsRef.current.some(
-        (row) => row.kind === 'bookmark' && row.cfi === cfi,
-      )
-    ) {
-      return
-    }
+    if (bookmarkAtLocator(annotationsRef.current, locator) !== undefined) return
     offlineRef
       .current.createAnnotation(bookRef.current.id, {
         kind: 'bookmark',
         color: 'opal',
-        cfi: JSON.stringify(locator),
+        cfi: serializeLocator(locator),
         dialect: 'locator',
         createdAt: Date.now(),
       })
@@ -816,19 +976,50 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       })
   }, [])
 
-  const deleteSelectedAnnotation = useCallback(() => {
-    const annotation = selectedAnnotation
-    if (annotation === null) return
+  const toggleBookmark = useCallback(() => {
+    const locator = currentLocatorRef.current
+    if (locator === null) return
+    const existing = bookmarkAtLocator(annotationsRef.current, locator)
+    if (existing === undefined) {
+      createBookmark()
+      return
+    }
     offlineRef
-      .current.deleteAnnotation(bookRef.current.id, annotation.id, Date.now())
-      .then(() => {
-        setSelectedAnnotation(null)
-        setConfirmingDelete(false)
-      })
+      .current.deleteAnnotation(bookRef.current.id, existing.id, Date.now())
       .catch(() => {
-        setActionFailure('The annotation could not be removed on this phone.')
+        setActionFailure('The bookmark could not be removed on this phone.')
       })
-  }, [selectedAnnotation])
+  }, [createBookmark])
+
+  const openNoteEditor = useCallback((annotation: ReaderAnnotation) => {
+    setPanel(null)
+    setSelectedAnnotation(null)
+    /* A desktop CFI has no locator this engine could create *at*, but the note
+     * text lives on the server row either way: editing it is a PATCH, not a
+     * position write, so it stays available. */
+    setNoteTarget({
+      locator: locatorForAnnotation(annotation),
+      excerpt: annotation.excerpt,
+      editing: annotation,
+    })
+    setNoteText(annotation.note ?? '')
+  }, [])
+
+  const deleteAnnotation = useCallback(
+    (annotation: ReaderAnnotation) => {
+      offlineRef
+        .current.deleteAnnotation(bookRef.current.id, annotation.id, Date.now())
+        .then(() => {
+          setSelectedAnnotation((current) =>
+            current !== null && current.id === annotation.id ? null : current,
+          )
+        })
+        .catch(() => {
+          setActionFailure('The annotation could not be removed on this phone.')
+        })
+    },
+    [],
+  )
 
   const retry = useCallback(() => {
     setRetryKey((current) => current + 1)
@@ -850,42 +1041,61 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           flexDirection: 'row',
           alignItems: 'center',
           gap: space.xs,
-          minHeight: space['5xl'],
-          paddingHorizontal: space.sm,
+          minHeight: space['6xl'],
+          paddingHorizontal: space.xs,
         }}
       >
-        <ChromeButton
-          label="Back"
-          accessibilityLabel="Back to the book"
+        <IconButton
+          label="Back to the book"
+          icon={({ color, size }) => <ArrowLeft size={size} color={color} />}
           onPress={() => navigation.goBack()}
         />
-        <Text
-          numberOfLines={1}
-          accessibilityRole="header"
-          style={{
-            flex: 1,
-            color: colors.ink,
-            fontFamily: fonts.display,
-            fontSize: type.title.fontSize,
-            lineHeight: type.title.lineHeight,
-            letterSpacing: tracking.snug * type.title.fontSize,
-          }}
-        >
-          {book.title}
-        </Text>
-        <ChromeButton
-          label="Contents"
-          accessibilityLabel="Table of contents"
+        <View style={{ flex: 1, minWidth: 0, paddingHorizontal: space.xs }}>
+          <Text
+            numberOfLines={1}
+            accessibilityRole="header"
+            style={{
+              color: colors.ink,
+              fontFamily: fonts.display,
+              fontSize: type.body.fontSize,
+              lineHeight: type.body.lineHeight,
+              letterSpacing: tracking.snug * type.body.fontSize,
+            }}
+          >
+            {book.title}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={{
+              color: colors['ink-muted'],
+              fontFamily: fonts.body,
+              fontSize: type.eyebrow.fontSize,
+              lineHeight: type.eyebrow.lineHeight,
+              letterSpacing: tracking.eyebrow * type.eyebrow.fontSize,
+              textTransform: 'uppercase',
+            }}
+          >
+            {book.authors.length > 0 ? book.authors.join(', ') : 'Unknown author'}
+          </Text>
+        </View>
+        <IconButton
+          label="Table of contents"
+          icon={({ color, size }) => <ListTree size={size} color={color} />}
           onPress={() => setPanel('toc')}
         />
-        <ChromeButton
-          label="Notes"
-          accessibilityLabel="Annotations"
-          onPress={() => setPanel('annotations')}
+        <IconButton
+          label="Annotations"
+          selected={panel === 'annotations'}
+          icon={({ color, size }) => <Highlighter size={size} color={color} />}
+          onPress={() => {
+            setPanel('annotations')
+            void offline.flush()
+          }}
         />
-        <ChromeButton
-          label="Settings"
-          accessibilityLabel="Reading settings"
+        <IconButton
+          label="Reading settings"
+          selected={panel === 'settings'}
+          icon={({ color, size }) => <Type size={size} color={color} />}
           onPress={() => setPanel('settings')}
         />
       </View>
@@ -899,41 +1109,107 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         borderTopWidth: borderWidth.thin,
         borderTopColor: colors.line,
         paddingHorizontal: space.lg,
-        paddingTop: space.xs,
-        paddingBottom: insets.bottom + space.xs,
+        paddingTop: space.sm,
+        paddingBottom: insets.bottom + space.sm,
+        gap: space.sm,
       }}
     >
+      <ProgressBar value={fraction} label={`${formatPercent(fraction)} read`} />
       <View
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: space.md,
-          minHeight: space['5xl'],
+          justifyContent: 'space-between',
+          gap: space.sm,
+          paddingHorizontal: space.xs,
+          borderRadius: radius.full,
+          borderWidth: borderWidth.thin,
+          borderColor: colors.line,
+          backgroundColor: colors.paper,
         }}
       >
-        <View style={{ flex: 1, gap: space.xs }}>
-          <ProgressBar
-            value={fraction}
-            label={`${formatPercent(fraction)} read`}
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <IconButton
+            label="Previous page"
+            disabled={!publicationReady || fraction <= 0.0005}
+            icon={({ color, size }) => (
+              <ChevronLeft size={size} color={color} />
+            )}
+            onPress={() => viewRef.current?.goBackward()}
           />
           <Text
             accessibilityLiveRegion="polite"
+            numberOfLines={1}
             style={{
+              minWidth: space['4xl'],
+              textAlign: 'center',
               color: colors['ink-soft'],
               fontFamily: fonts.body,
               fontSize: type.caption.fontSize,
               lineHeight: type.caption.lineHeight,
             }}
           >
-            {formatPercent(fraction)}
+            {isPdf
+              ? positionLabel(currentLocator, positions.length)
+              : formatPercent(fraction)}
           </Text>
+          <IconButton
+            label="Next page"
+            disabled={!publicationReady || fraction >= 0.9995}
+            icon={({ color, size }) => (
+              <ChevronRight size={size} color={color} />
+            )}
+            onPress={() => viewRef.current?.goForward()}
+          />
         </View>
-        <ChromeButton
-          label="Bookmark"
-          accessibilityLabel="Bookmark this page"
-          disabled={currentLocator === null}
-          onPress={createBookmark}
-        />
+
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {isPdf ? (
+            <IconButton
+              label={settings.pdfFit === 'width' ? 'Fit the page' : 'Fit the page width'}
+              icon={({ color, size }) => <Scaling size={size} color={color} />}
+              onPress={() =>
+                updateSettings({ pdfFit: settings.pdfFit === 'width' ? 'contain' : 'width' })
+              }
+              />
+          ) : (
+            <>
+              <IconButton
+                label="Smaller text"
+                disabled={settings.fontSize <= FONT_SIZE_MIN}
+                icon={({ color }) => (
+                  <Text style={{ color, fontFamily: fonts.body, fontSize: type.meta.fontSize }}>
+                    A−
+                  </Text>
+                )}
+                onPress={() => updateSettings({ fontSize: settings.fontSize - 1 })}
+                  />
+              <IconButton
+                label="Larger text"
+                disabled={settings.fontSize >= FONT_SIZE_MAX}
+                icon={({ color }) => (
+                  <Text style={{ color, fontFamily: fonts.body, fontSize: type.body.fontSize }}>
+                    A+
+                  </Text>
+                )}
+                onPress={() => updateSettings({ fontSize: settings.fontSize + 1 })}
+                  />
+            </>
+          )}
+          <IconButton
+            label={bookmark ? 'Remove bookmark' : 'Bookmark this page'}
+            selected={bookmark !== undefined}
+            disabled={currentLocator === null}
+            icon={({ color, size }) => (
+              <Bookmark
+                size={size}
+                color={color}
+                fill={bookmark ? color : 'none'}
+              />
+            )}
+            onPress={toggleBookmark}
+          />
+        </View>
       </View>
     </View>
   )
@@ -1011,6 +1287,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
             key={retryKey}
             ref={viewRef}
             file={openedFile}
+            style={{ flex: 1 }}
             preferences={preferences}
             decorations={decorations}
             selectionActions={selectionAllowed ? SELECTION_ACTIONS : undefined}
@@ -1053,6 +1330,13 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     )
   })()
 
+  const editedNote = noteTarget?.editing ?? null
+  const noteSubmitDisabled =
+    noteSaving ||
+    (editedNote === null
+      ? noteText.trim().length === 0
+      : noteText.trim() === (editedNote.note ?? '').trim())
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.page }}>
       {header}
@@ -1060,14 +1344,19 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       {showPdfNotice ? (
         <View
           style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: space.sm,
             backgroundColor: colors.wash,
             paddingHorizontal: space.lg,
             paddingVertical: space.sm,
           }}
         >
+          <Info size={space.xl} color={colors['ink-soft']} aria-hidden />
           <Text
             accessibilityRole="alert"
             style={{
+              flex: 1,
               color: colors['ink-soft'],
               fontFamily: fonts.body,
               fontSize: type.meta.fontSize,
@@ -1086,7 +1375,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
             alignItems: 'center',
             gap: space.sm,
             backgroundColor: colors.wash,
-            paddingHorizontal: space.lg,
+            paddingLeft: space.lg,
           }}
         >
           <Text
@@ -1101,7 +1390,11 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           >
             {readError}
           </Text>
-          <ChromeButton label="Dismiss" onPress={() => setReadError(null)} />
+          <IconButton
+            label="Dismiss the reading error"
+            icon={({ color, size }) => <X size={size} color={color} />}
+            onPress={() => setReadError(null)}
+          />
         </View>
       ) : null}
 
@@ -1112,7 +1405,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
             alignItems: 'center',
             gap: space.sm,
             backgroundColor: colors.wash,
-            paddingHorizontal: space.lg,
+            paddingLeft: space.lg,
           }}
         >
           <Text
@@ -1127,7 +1420,11 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           >
             {actionFailure}
           </Text>
-          <ChromeButton label="Dismiss" onPress={() => setActionFailure(null)} />
+          <IconButton
+            label="Dismiss the annotation error"
+            icon={({ color, size }) => <X size={size} color={color} />}
+            onPress={() => setActionFailure(null)}
+          />
         </View>
       ) : null}
 
@@ -1138,6 +1435,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       <Sheet
         visible={panel === 'toc'}
         title="Contents"
+        description={book.title}
         onClose={() => setPanel(null)}
       >
         {tocEntries.length === 0 ? (
@@ -1155,28 +1453,49 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
               : 'The contents are ready when the book opens.'}
           </Text>
         ) : (
-          <ScrollView>
-            {tocEntries.map((entry) => (
+          tocEntries.map((entry) => {
+            const active =
+              currentLocator !== null &&
+              entry.locator.href !== undefined &&
+              currentLocator.href !== undefined &&
+              entry.locator.href.split('#')[0] === currentLocator.href.split('#')[0]
+            return (
               <Pressable
                 key={entry.key}
                 accessibilityRole="button"
                 accessibilityLabel={entry.title}
+                accessibilityState={{ selected: active }}
                 onPress={() => goToLocator(entry.locator)}
                 style={({ pressed }) => [
                   {
                     minHeight: space['5xl'],
-                    justifyContent: 'center',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: space.sm,
                     paddingVertical: space.sm,
-                    paddingLeft: space.lg + entry.depth * space.lg,
+                    paddingLeft: space.sm + entry.depth * space.lg,
                     paddingRight: space.sm,
+                    borderRadius: radius.md,
+                    backgroundColor: active ? colors.wash : 'transparent',
                   },
                   pressed && { opacity: 0.7 },
                 ]}
               >
-                <Text
-                  numberOfLines={2}
+                <View
+                  accessible={false}
+                  importantForAccessibility="no-hide-descendants"
                   style={{
-                    color: colors.ink,
+                    width: space.sm,
+                    height: space.sm,
+                    borderRadius: radius.full,
+                    backgroundColor: active ? colors.accent : colors.line,
+                  }}
+                />
+                <Text
+                  numberOfLines={3}
+                  style={{
+                    flex: 1,
+                    color: active ? colors.accent : colors.ink,
                     fontFamily: fonts.body,
                     fontSize: type.body.fontSize,
                     lineHeight: type.body.lineHeight,
@@ -1185,8 +1504,8 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
                   {entry.title}
                 </Text>
               </Pressable>
-            ))}
-          </ScrollView>
+            )
+          })
         )}
       </Sheet>
 
@@ -1194,166 +1513,123 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       <Sheet
         visible={panel === 'annotations'}
         title="Annotations"
+        description={book.title}
         onClose={() => setPanel(null)}
       >
-        {annotations.length === 0 ? (
-          <EmptyState
-            compact
-            title="No annotations yet"
-            description={
-              isPdf
-                ? PDF_READ_ONLY_NOTICE
-                : 'Select a passage to add a highlight or a note.'
-            }
-          />
-        ) : (
-          <ScrollView>
-            {annotations.map((annotation) => {
-              const locator = locatorForAnnotation(annotation)
-              const desktop = !isLocatorAnnotation(annotation)
-              const label = `${annotationTitle(annotation)}, ${colorLabel(annotation.color)}, ${formatDate(annotation.createdAt)}`
-              return (
-                <Pressable
-                  key={annotation.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={label}
-                  accessibilityHint={
-                    desktop
-                      ? 'Created on the desktop reader'
-                      : 'Goes to this annotation'
-                  }
-                  accessibilityState={{ disabled: desktop }}
-                  disabled={desktop}
-                  onPress={() => {
-                    if (locator !== null) goToLocator(locator)
-                  }}
-                  style={({ pressed }) => [
-                    {
-                      minHeight: space['5xl'],
-                      flexDirection: 'row',
-                      alignItems: 'flex-start',
-                      gap: space.md,
-                      paddingVertical: space.md,
-                      paddingRight: space.sm,
-                    },
-                    pressed && !desktop && { opacity: 0.7 },
-                  ]}
-                >
-                  <View
-                    accessible={false}
-                    importantForAccessibility="no-hide-descendants"
-                    style={{
-                      width: space.lg,
-                      height: space.lg,
-                      marginTop: space.xs,
-                      borderRadius: radius.sm,
-                      borderWidth: borderWidth.thin,
-                      borderColor: colors.line,
-                      backgroundColor: hexForAnnotationColor(annotation.color),
-                    }}
-                  />
-                  <View style={{ flex: 1, gap: space.xs }}>
-                    <Text
-                      numberOfLines={3}
-                      style={{
-                        color: colors.ink,
-                        fontFamily: fonts.body,
-                        fontSize: type.body.fontSize,
-                        lineHeight: type.body.lineHeight,
-                      }}
-                    >
-                      {annotationTitle(annotation)}
-                    </Text>
-                    {annotation.note ? (
-                      <Text
-                        numberOfLines={2}
-                        style={{
-                          color: colors['ink-soft'],
-                          fontFamily: fonts.body,
-                          fontSize: type.meta.fontSize,
-                          lineHeight: type.meta.lineHeight,
-                        }}
-                      >
-                        {annotation.note}
-                      </Text>
-                    ) : null}
-                    <Text
-                      style={{
-                        color: colors['ink-muted'],
-                        fontFamily: fonts.body,
-                        fontSize: type.caption.fontSize,
-                        lineHeight: type.caption.lineHeight,
-                      }}
-                    >
-                      {`${colorLabel(annotation.color)} · ${formatDate(annotation.createdAt)}`}
-                      {offline.pending.has(annotation.id) ? ' · Not synced' : ''}
-                    </Text>
-                    {desktop ? (
-                      <Text
-                        style={{
-                          color: colors['ink-muted'],
-                          fontFamily: fonts.body,
-                          fontSize: type.caption.fontSize,
-                          lineHeight: type.caption.lineHeight,
-                        }}
-                      >
-                        Created on the desktop reader
-                      </Text>
-                    ) : null}
-                  </View>
-                </Pressable>
-              )
-            })}
-          </ScrollView>
-        )}
+        <AnnotationsPanel
+          annotations={annotations}
+          positions={positions}
+          format={book.format}
+          pending={offline.pending}
+          pendingCount={offline.pendingCount}
+          emptyDescription={
+            isPdf
+              ? PDF_READ_ONLY_NOTICE
+              : 'Select a passage to add a highlight or a note.'
+          }
+          onJump={goToAnnotation}
+          onEdit={openNoteEditor}
+          onDelete={deleteAnnotation}
+          onSync={() => {
+            void offline.flush()
+          }}
+        />
       </Sheet>
 
       {/* ---------------------------------------------------------- settings -- */}
       <Sheet
         visible={panel === 'settings'}
         title="Reading settings"
+        description={book.title}
         onClose={() => setPanel(null)}
       >
-        <View style={{ gap: space.lg, paddingVertical: space.sm }}>
+        <View style={{ gap: space.lg, paddingVertical: space.xs }}>
           {/* Typography is EPUB-only in Readium; a PDF shows fit instead. */}
           {!isPdf ? (
-            <StepperRow
-            label="Text size"
-            valueLabel={String(settings.fontSize)}
-            decreaseDisabled={settings.fontSize <= FONT_SIZE_MIN}
-            increaseDisabled={settings.fontSize >= FONT_SIZE_MAX}
-            onDecrease={() =>
-              updateSettings({ fontSize: settings.fontSize - 1 })
-            }
-            onIncrease={() =>
-              updateSettings({ fontSize: settings.fontSize + 1 })
-            }
-            />
+            <>
+              <StepperRow
+                label="Text size"
+                valueLabel={String(settings.fontSize)}
+                decreaseDisabled={settings.fontSize <= FONT_SIZE_MIN}
+                increaseDisabled={settings.fontSize >= FONT_SIZE_MAX}
+                onDecrease={() => updateSettings({ fontSize: settings.fontSize - 1 })}
+                onIncrease={() => updateSettings({ fontSize: settings.fontSize + 1 })}
+              />
+              <StepperRow
+                label="Line spacing"
+                valueLabel={settings.lineHeight.toFixed(1)}
+                decreaseDisabled={settings.lineHeight <= LINE_HEIGHT_MIN}
+                increaseDisabled={settings.lineHeight >= LINE_HEIGHT_MAX}
+                onDecrease={() =>
+                  updateSettings({ lineHeight: settings.lineHeight - 0.1 })
+                }
+                onIncrease={() =>
+                  updateSettings({ lineHeight: settings.lineHeight + 0.1 })
+                }
+              />
+            </>
           ) : null}
-          {!isPdf ? (
-            <StepperRow
-            label="Line spacing"
-            valueLabel={settings.lineHeight.toFixed(1)}
-            decreaseDisabled={settings.lineHeight <= LINE_HEIGHT_MIN}
-            increaseDisabled={settings.lineHeight >= LINE_HEIGHT_MAX}
-            onDecrease={() =>
-              updateSettings({ lineHeight: settings.lineHeight - 0.1 })
-            }
-            onIncrease={() =>
-              updateSettings({ lineHeight: settings.lineHeight + 0.1 })
-            }
-            />
-          ) : null}
-          <ChoiceRow
-            label="Theme"
-            value={settings.theme}
-            choices={[
-              { value: 'light', label: 'Light' },
-              { value: 'sepia', label: 'Sepia' },
-              { value: 'dark', label: 'Dark' },
-            ]}
-            onPick={(theme) => updateSettings({ theme })}
-          />
+
+          <View style={{ gap: space.sm }}>
+            <Text
+              style={{
+                color: colors['ink-soft'],
+                fontFamily: fonts.body,
+                fontSize: type.eyebrow.fontSize,
+                lineHeight: type.eyebrow.lineHeight,
+                letterSpacing: tracking.eyebrow * type.eyebrow.fontSize,
+                textTransform: 'uppercase',
+              }}
+            >
+              Theme
+            </Text>
+            <View style={{ flexDirection: 'row', gap: space.sm }}>
+              {THEME_CHOICES.map((choice) => {
+                const selected = choice.value === settings.theme
+                const ChoiceIcon = choice.icon
+                return (
+                  <Pressable
+                    key={choice.value}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Reading theme: ${choice.label}`}
+                    accessibilityState={{ selected }}
+                    onPress={() => updateSettings({ theme: choice.value })}
+                    style={({ pressed }) => [
+                      {
+                        flex: 1,
+                        minHeight: space['5xl'],
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: space.xs,
+                        borderRadius: radius.md,
+                        borderWidth: borderWidth.thin,
+                        borderColor: selected ? colors.accent : colors.line,
+                        backgroundColor: selected ? colors.wash : colors.shell,
+                      },
+                      pressed && { opacity: 0.8 },
+                    ]}
+                  >
+                    <ChoiceIcon
+                      size={space.xl}
+                      color={selected ? colors.accent : colors['ink-soft']}
+                      aria-hidden
+                    />
+                    <Text
+                      style={{
+                        color: selected ? colors.accent : colors.ink,
+                        fontFamily: fonts.body,
+                        fontSize: type.caption.fontSize,
+                        lineHeight: type.caption.lineHeight,
+                      }}
+                    >
+                      {choice.label}
+                    </Text>
+                  </Pressable>
+                )
+              })}
+            </View>
+          </View>
+
           {isPdf ? (
             <ChoiceRow
               label="Page fit"
@@ -1369,32 +1645,29 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       </Sheet>
 
       {/* ------------------------------------------------------- note composer -- */}
-      <Sheet visible={noteDraft !== null} title="Note" onClose={closeNoteComposer}>
-        <View style={{ gap: space.md, paddingVertical: space.sm }}>
-          {noteDraft?.excerpt ? (
-            <Text
-              numberOfLines={4}
-              style={{
-                color: colors['ink-muted'],
-                fontFamily: fonts.display,
-                fontSize: type.meta.fontSize,
-                lineHeight: type.meta.lineHeight,
-              }}
-            >
-              {noteDraft.excerpt}
-            </Text>
-          ) : null}
+      <Sheet
+        visible={noteTarget !== null}
+        title={noteTarget?.editing ? 'Edit note' : 'Add a note'}
+        description={
+          noteTarget?.excerpt
+            ? `“${noteTarget.excerpt.length > 120 ? `${noteTarget.excerpt.slice(0, 120)}…` : noteTarget.excerpt}”`
+            : undefined
+        }
+        onClose={closeNoteComposer}
+      >
+        <View style={{ gap: space.md, paddingVertical: space.xs }}>
           <TextInput
             value={noteText}
             onChangeText={setNoteText}
             multiline
             autoFocus
+            maxLength={NOTE_MAX_LENGTH}
             accessibilityLabel="Note"
             placeholder="Write a note"
             placeholderTextColor={colors['ink-muted']}
             style={{
-              minHeight: 96,
-              maxHeight: 220,
+              minHeight: space['7xl'],
+              maxHeight: space['7xl'] * 3,
               borderWidth: borderWidth.thin,
               borderColor: colors.line,
               borderRadius: radius.md,
@@ -1407,15 +1680,25 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
               textAlignVertical: 'top',
             }}
           />
+          <Text
+            style={{
+              color: colors['ink-muted'],
+              fontFamily: fonts.body,
+              fontSize: type.caption.fontSize,
+              lineHeight: type.caption.lineHeight,
+            }}
+          >
+            It is attached to the passage and lives on the server.
+          </Text>
           <View style={{ flexDirection: 'row', gap: space.sm }}>
             <View style={{ flex: 1 }}>
               <Button label="Cancel" variant="secondary" onPress={closeNoteComposer} />
             </View>
             <View style={{ flex: 1 }}>
               <Button
-                label="Save note"
+                label={noteTarget?.editing ? 'Save changes' : 'Save note'}
                 pending={noteSaving}
-                disabled={noteSaving || noteText.trim().length === 0}
+                disabled={noteSubmitDisabled}
                 onPress={() => {
                   void saveNote()
                 }}
@@ -1429,98 +1712,154 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       <Sheet
         visible={selectedAnnotation !== null}
         title="Annotation"
-        onClose={() => {
-          setSelectedAnnotation(null)
-          setConfirmingDelete(false)
-        }}
+        description={selectedAnnotation ? annotationTitle(selectedAnnotation) : undefined}
+        onClose={() => setSelectedAnnotation(null)}
       >
         {selectedAnnotation !== null ? (
-          <View style={{ gap: space.md, paddingVertical: space.sm }}>
-            <Text
-              style={{
-                color: colors.ink,
-                fontFamily: fonts.body,
-                fontSize: type.body.fontSize,
-                lineHeight: type.body.lineHeight,
-              }}
-            >
-              {annotationTitle(selectedAnnotation)}
-            </Text>
-            {selectedAnnotation.note ? (
-              <Text
-                style={{
-                  color: colors['ink-soft'],
-                  fontFamily: fonts.body,
-                  fontSize: type.body.fontSize,
-                  lineHeight: type.body.lineHeight,
-                }}
-              >
-                {selectedAnnotation.note}
-              </Text>
-            ) : null}
-            <Text
-              style={{
-                color: colors['ink-muted'],
-                fontFamily: fonts.body,
-                fontSize: type.meta.fontSize,
-                lineHeight: type.meta.lineHeight,
-              }}
-            >
-              {`${colorLabel(selectedAnnotation.color)} · ${formatDate(selectedAnnotation.createdAt)}`}
-            </Text>
-            {!isLocatorAnnotation(selectedAnnotation) ? (
-              <Text
-                style={{
-                  color: colors['ink-muted'],
-                  fontFamily: fonts.body,
-                  fontSize: type.meta.fontSize,
-                  lineHeight: type.meta.lineHeight,
-                }}
-              >
-                Created on the desktop reader
-              </Text>
-            ) : null}
-            {confirmingDelete ? (
-              <View style={{ gap: space.md }}>
-                <Text
-                  accessibilityRole="alert"
-                  style={{
-                    color: colors.ink,
-                    fontFamily: fonts.body,
-                    fontSize: type.body.fontSize,
-                    lineHeight: type.body.lineHeight,
-                  }}
-                >
-                  Delete this annotation? It will be removed on this phone and
-                  on the server when it next syncs.
-                </Text>
-                <View style={{ flexDirection: 'row', gap: space.sm }}>
-                  <View style={{ flex: 1 }}>
-                    <Button
-                      label="Cancel"
-                      variant="secondary"
-                      onPress={() => setConfirmingDelete(false)}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Button
-                      label="Confirm delete"
-                      variant="danger"
-                      onPress={deleteSelectedAnnotation}
-                    />
-                  </View>
-                </View>
-              </View>
-            ) : (
-              <Button
-                label="Delete annotation"
-                variant="danger"
-                onPress={() => setConfirmingDelete(true)}
-              />
-            )}
-          </View>
+          <AnnotationDetail
+            annotation={selectedAnnotation}
+            positions={positions}
+            format={book.format}
+            onEdit={() => openNoteEditor(selectedAnnotation)}
+            onDelete={() => deleteAnnotation(selectedAnnotation)}
+          />
         ) : null}
       </Sheet>
+    </View>
+  )
+}
+
+/* ----------------------------------------------------------- detail sheet -- */
+
+function AnnotationDetail({
+  annotation,
+  positions,
+  format,
+  onEdit,
+  onDelete,
+}: {
+  annotation: ReaderAnnotation
+  positions: Locator[]
+  format: BookDetail['format']
+  onEdit: () => void
+  onDelete: () => void
+}): JSX.Element {
+  const { colors, type, radius, space } = useTheme()
+  const locator = locatorForAnnotation(annotation)
+  const place =
+    locator === null
+      ? 'Created on the desktop reader'
+      : format === 'pdf'
+        ? `Page ${sectionIndexForLocator(positions, locator) + 1}`
+        : `Chapter ${sectionIndexForLocator(positions, locator) + 1}`
+  const Icon =
+    annotation.kind === 'bookmark'
+      ? Bookmark
+      : annotation.kind === 'note'
+        ? StickyNote
+        : Highlighter
+
+  return (
+    <View style={{ gap: space.md, paddingVertical: space.xs }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.xs }}>
+        <Icon size={space.lg} color={colors['ink-muted']} aria-hidden />
+        <Text
+          style={{
+            color: colors['ink-muted'],
+            fontFamily: fonts.body,
+            fontSize: type.eyebrow.fontSize,
+            lineHeight: type.eyebrow.lineHeight,
+            letterSpacing: tracking.widest * type.eyebrow.fontSize,
+            textTransform: 'uppercase',
+          }}
+        >
+          {annotation.kind}
+        </Text>
+        <Text
+          style={{
+            color: colors['ink-muted'],
+            fontFamily: fonts.body,
+            fontSize: type.eyebrow.fontSize,
+            lineHeight: type.eyebrow.lineHeight,
+          }}
+        >
+          {place}
+        </Text>
+        <Badge variant="accent">{colorLabel(annotation.color)}</Badge>
+      </View>
+
+      {annotation.excerpt ? (
+        <Text
+          style={{
+            color: colors.ink,
+            fontFamily: fonts.display,
+            fontSize: type.lead.fontSize,
+            lineHeight: type.lead.lineHeight,
+          }}
+        >
+          {`“${annotation.excerpt.trim()}”`}
+        </Text>
+      ) : null}
+
+      {annotation.note ? (
+        <Text
+          style={{
+            paddingHorizontal: space.md,
+            paddingVertical: space.md,
+            borderRadius: radius.md,
+            backgroundColor: colors.shell,
+            color: colors['ink-soft'],
+            fontFamily: fonts.body,
+            fontSize: type.body.fontSize,
+            lineHeight: type.body.lineHeight,
+          }}
+        >
+          {annotation.note}
+        </Text>
+      ) : null}
+
+      <Text
+        style={{
+          color: colors['ink-muted'],
+          fontFamily: fonts.body,
+          fontSize: type.caption.fontSize,
+          lineHeight: type.caption.lineHeight,
+        }}
+      >
+        {formatDate(annotation.createdAt)}
+      </Text>
+
+      <View style={{ flexDirection: 'row', gap: space.sm }}>
+        {annotation.kind !== 'bookmark' ? (
+          <View style={{ flex: 1 }}>
+            <Button
+              label="Edit note"
+              variant="secondary"
+              onPress={onEdit}
+            />
+          </View>
+        ) : null}
+        <View style={{ flex: 1 }}>
+          <Button
+            label="Delete"
+            variant="danger"
+            onPress={() => {
+              Alert.alert(
+                'Delete this annotation?',
+                'The highlight and its note will be removed from this book.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Delete annotation',
+                    style: 'destructive',
+                    onPress: onDelete,
+                  },
+                ],
+              )
+            }}
+          />
+        </View>
+      </View>
     </View>
   )
 }

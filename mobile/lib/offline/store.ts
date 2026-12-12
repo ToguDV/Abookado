@@ -432,6 +432,8 @@ export async function replaceAnnotations(
   db: SQLiteDatabase,
   bookId: number,
   annotations: ReaderAnnotation[],
+  /** When the list request started; a row created since then may not be in it. */
+  keepCreatedAfter?: number,
 ): Promise<void> {
   await db.withExclusiveTransactionAsync(async (txn) => {
     const createRows = await txn.getAllAsync<{ id: string }>(
@@ -445,13 +447,15 @@ export async function replaceAnnotations(
     )
     const deleteIds = new Set(deleteRows.map((row) => row.id))
 
-    const existing = await txn.getAllAsync<{ id: string }>(
-      'SELECT id FROM annotation WHERE book_id = ?',
+    const existing = await txn.getAllAsync<{ id: string; created_at: number }>(
+      'SELECT id, created_at FROM annotation WHERE book_id = ?',
       [bookId],
     )
     const incomingIds = new Set(annotations.map((annotation) => annotation.id))
     for (const row of existing) {
-      if (!incomingIds.has(row.id) && !createIds.has(row.id)) {
+      const createdDuringTheRead =
+        keepCreatedAfter !== undefined && row.created_at >= keepCreatedAfter
+      if (!incomingIds.has(row.id) && !createIds.has(row.id) && !createdDuringTheRead) {
         await txn.runAsync('DELETE FROM annotation WHERE book_id = ? AND id = ?', [
           bookId,
           row.id,

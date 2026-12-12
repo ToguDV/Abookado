@@ -27,7 +27,14 @@ export type ReadingProgress = {
   fraction: number
   /** Spine section (EPUB) or page index (PDF). */
   section: number
+  /** The server's clock when the row was written. */
   updatedAt: number
+  /**
+   * The client's capture time of the write that produced this row, when it
+   * carried one. It is what another device compares against its own position
+   * to decide which one is newer; absent on a legacy row.
+   */
+  capturedAt?: number
 }
 
 export type ProgressResponse = {
