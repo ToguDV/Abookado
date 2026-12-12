@@ -17,6 +17,7 @@ type ProgressRow = {
   dialect: PositionDialect
   fraction: number
   section: number
+  href: string | null
   updated_at: number
   captured_at: number | null
 }
@@ -47,6 +48,9 @@ function toProgress(row: ProgressRow): ReadingProgress {
     dialect: row.dialect,
     fraction: row.fraction,
     section: row.section,
+    /* only a row that names a chapter carries the field: an absent href is not
+     * an empty one, and a reader treats absence as "use the ordinal" (ADR-0087) */
+    ...(row.href !== null ? { href: row.href } : {}),
     updatedAt: row.updated_at,
     ...(row.captured_at !== null ? { capturedAt: row.captured_at } : {}),
   }
@@ -74,7 +78,7 @@ export function bookExists(db: Db, bookId: number): boolean {
 export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   const row = db
     .prepare(
-      'select book_id, cfi, dialect, fraction, section, updated_at, captured_at from progress where book_id = ?',
+      'select book_id, cfi, dialect, fraction, section, href, updated_at, captured_at from progress where book_id = ?',
     )
     .get(bookId) as ProgressRow | undefined
 
@@ -126,13 +130,14 @@ export function saveProgress(
 
   const result = db
     .prepare(
-      `insert into progress (book_id, cfi, dialect, fraction, section, updated_at, captured_at)
-       values (?, ?, ?, ?, ?, ?, ?)
+      `insert into progress (book_id, cfi, dialect, fraction, section, href, updated_at, captured_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(book_id) do update set
          cfi = excluded.cfi,
          dialect = excluded.dialect,
          fraction = excluded.fraction,
          section = excluded.section,
+         href = excluded.href,
          updated_at = excluded.updated_at,
          captured_at = excluded.captured_at
        where excluded.captured_at is null
@@ -140,8 +145,19 @@ export function saveProgress(
           or excluded.captured_at > progress.captured_at`,
     )
     /* an omitted dialect is a CFI: that is what every client before the
-     * column existed wrote, and what the column's default says too */
-    .run(bookId, input.cfi, input.dialect ?? 'cfi', input.fraction, input.section, now, capturedAt)
+     * column existed wrote, and what the column's default says too. An omitted
+     * href writes NULL — which is how an old client's winning write clears a
+     * stale one instead of leaving it naming a chapter the row left (ADR-0087) */
+    .run(
+      bookId,
+      input.cfi,
+      input.dialect ?? 'cfi',
+      input.fraction,
+      input.section,
+      input.href ?? null,
+      now,
+      capturedAt,
+    )
 
   /* the stored row, which is the input only when the write was applied */
   const progress = getProgress(db, bookId)

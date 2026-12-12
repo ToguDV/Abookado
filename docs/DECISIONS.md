@@ -5102,3 +5102,428 @@ identity was in the prefix all along.
 - What it does not deliver: a CFI highlight is still unpainted on the phone (`docs/ARCHITECTURE.md`
   gap 6), and the jump there lands on the passage only when Readium's search can find its excerpt —
   a highlight whose text the book no longer contains lands on its chapter instead.
+
+---
+
+## ADR-0084 — A saved position reopens in its chapter, and the fraction only places the page
+
+**Status** Accepted · 2026-12-12 · amends ADR-0066 and ADR-0072
+
+**Context.** A position crosses the two engines as `{ cfi, dialect, fraction, section }`, and the
+two engines do not compute `fraction` on the same scale. foliate weighs each spine section by its
+**uncompressed** zip entry size; Readium 3.3.0's `EpubPositionsService` gives a section
+`ceil(storedBytes / 1024)` positions from `ArchiveProperties`, which is the **stored (compressed)**
+length. The same number therefore names a different chapter. In the fixture that pins this — 30,
+10, 30 and 30 Readium positions against foliate's uncompressed shares of 10%, 45%, 10% and 35% —
+the desktop's 0.50 sits inside section 1 on foliate's scale (10%–55%) and inside section 2 on
+Readium's (40%–70%), and 0.67 is section 3 on foliate's (65%–100%) and section 2 on Readium's. On
+the owner's books the worst case measured 7.3 points, about two chapters, and it is the report this
+ADR answers: *"it sends me to 20% on the phone but it's not the same page, it sends me far away."*
+
+Two smaller defects sit in the same path. `nearestPositionToFraction` answered the first position
+when the scale said nothing: a list whose every entry carries `totalProgression: 0` (an older
+client's or a hand-built list — Readium computes `(position - 1) / total`) makes every candidate
+tie, and page one is "far away" by another route. And `fractionForLocator` wrote
+`(position - 1 + progression) / positionsLength`, mixing a position index with a progression
+relative to the resource, so the number the phone wrote was not the number
+`nearestPositionToFraction` consumes; the phone's own position 4 read back as 5.
+
+**Decision.**
+
+- **`section` chooses the chapter; the fraction never does.** `section` is the spine index in both
+  dialects and both engines agree on it (ADR-0077), so `resumeTargetFor(positions, saved, format)`
+  takes the candidates whose `href` (fragment aside) is
+  `readingOrderForPositions(positions)[saved.section]` and picks, among them, the position whose
+  `locations.totalProgression` is nearest `saved.fraction` — the fraction now only places the page
+  inside the right chapter. A PDF has one resource and one position per page, so its `section` is
+  the page index on the wire (`positionIndexForLocator`) and the target is
+  `positions[saved.section]`.
+- **Every unplaceable section falls back, and nothing throws.** Empty positions is no target; a
+  `section` that is not a finite non-negative integer, is past the reading order, matches no
+  candidate, or names a page the document does not have answers
+  `nearestPositionToFraction(positions, saved.fraction)`.
+- **A scale that says nothing answers by proportional index.** `nearestPositionToFraction` keeps
+  nearest-`totalProgression` (ties keeping the earlier entry) while the list carries at least two
+  distinct finite values, and otherwise answers
+  `positions[Math.round(clamped * (positions.length - 1))]` — never the first entry. One usable
+  value is no scale either: it can only place itself.
+- **`fractionForLocator` writes on the scale that reads it back.** `locations.totalProgression`
+  (finite, clamped 0–1) comes first, so a whole-book position round-trips through
+  `nearestPositionToFraction` exactly. The `(position - 1 + progression) / positionsLength` formula
+  stays for a locator that carries no `totalProgression` — a selection locator, whose `progression`
+  is relative to its resource — and a locator that carries `totalProgression` but no `position`
+  never reaches the formula at all: the first field answers it.
+- **The wiring stores the section beside the fraction.** `ReaderScreen` keeps a `resumeSectionRef`
+  beside `resumeFractionRef`, set for a row this engine cannot open as a locator (a desktop CFI, or
+  locator JSON that did not parse) and handed to `resumeTargetFor` in `handlePublicationReady`. A
+  locator row still opens from its own locator as `initialLocation`, unchanged, and the arming
+  rules that make an opening not a capture (ADR-0072) are untouched.
+- **A legacy row may carry a position index in `section`.** Rows the phone wrote before ADR-0077
+  hold the locator's index in the positions list, not its spine ordinal. They are not rewritten, and
+  `resumeTargetFor` only sees a section on this path when the row is a CFI (always a genuine spine
+  index) or a locator whose JSON did not survive; an index past the reading order falls back to the
+  fraction, and the next capture corrects the field.
+
+**Rejected.**
+
+- **Keep resuming by fraction and hope the engines agree.** The scales differ by construction —
+  compressed against uncompressed bytes — so they cannot agree, and the 7.3-point measurement is
+  what the hope costs the owner: a chapter or two away from the page they were reading.
+- **Jump to the chapter's first page.** The right chapter is not enough: two resumes minutes apart
+  inside one chapter would land on the same page, and the owner would report being sent back instead
+  of far away.
+- **Store both fractions on the wire, one per engine.** Two fields named `fraction` are two truths
+  to keep in sync, and a client still cannot compute the other engine's scale; the section already
+  answers the chapter, and one fraction places the page inside it.
+- **Trust `totalProgression` alone and ignore `section`.** A stored whole-book progression was
+  written on the *other* engine's scale too, so it names a chapter no better than the fraction does;
+  only the spine ordinal is shared.
+
+**Consequences.**
+
+- A saved position reopens in the chapter `section` names whenever the positions list reports that
+  spine item (see *What is not fixed*). The page inside it is the nearest
+  position on Readium's scale to the fraction, so that choice is at most one position away from the
+  value it was given and never a chapter away; a fraction the phone wrote reopens on the exact
+  position it came from, because `fractionForLocator` now writes the scale this reads. A fraction
+  written on foliate's scale can still be a little off inside the chapter — it is a different
+  measurement — but it no longer moves the reader across a chapter boundary. A fraction past that
+  chapter's own Readium range, which is what a foliate-scale fraction can be, lands on the
+  chapter's edge instead: the right chapter and the wrong page, never another chapter.
+- `mobile/test/reader.test.ts` pins the ten: section beats fraction in both directions, the page
+  inside the chapter, a PDF page and its fallback for a bad index, an unplaceable section falling
+  back to the fraction, no positions, the all-zero scale answering by index, `totalProgression`
+  preferred over the mixed formula, the round trip, a fraction past the chapter's own range
+  landing on its edge, and the selection locator's fallback.
+- **What is not fixed.** The web resuming a locator row by `goToFraction` is the other half of the
+  same defect and is the next branch. And a pre-ADR-0077 phone row whose `section` is a position
+  index keeps that number until it is written again.
+- **What is not fixed: the reading order is derived, not the spine.** `readingOrderForPositions`
+  names the distinct resources *the positions list reports* (ADR-0077), so an ordinal is shared only
+  while that list covers the spine one entry to one. A spine item the list does not report — an
+  entry whose stored length yields no position under the `ceil(storedBytes / 1024)` rule above, or
+  one the spine lists twice, which the derived order dedupes — shifts every later ordinal. A
+  `section` that lands on such a shift is placeable, so nothing falls back: `resumeTargetFor`
+  answers the resource that index now names, further on than the chapter the owner meant, and only
+  a publication whose positions and spine already agree says which chapter that was.
+
+---
+
+## ADR-0085 — An opening is not a capture, and the rule is a tolerance, not a key
+
+**Status** Accepted · 2026-12-15 · amends ADR-0072
+
+**Context.** ADR-0072 promises that opening a book writes nothing, and the phone kept that promise
+with three refs and a timer: a `publicationReady` gate, a set of opening keys, a `lastWrittenKey`
+seeded from the positions entry handed to `goTo`, and `armProgressAfterOpen`
+(`mobile/reader/ReaderScreen.tsx`), which set `progressArmedRef` 1.2 s after the publication
+reported ready. Three holes survived it, all in that rule.
+
+First, **the landing was recognised by key equality.** `goTo` was handed a `Locator` out of the
+publication's positions list, and the engine reports *its own* locator for where it landed:
+Readium picks that number with `ceil(progression * (n - 1))`
+(`EpubNavigatorFragment.notifyCurrentLocation`), so a jump to the last page of a resource comes
+back as the neighbouring position. The key then never matched, the timer armed the open, and the
+report was written as a fresh capture stamped `Date.now()` — which outranks the other device's row
+on the server's forward-only capture guard (`server/reader/repository.ts`), the exact loss
+ADR-0072 exists to prevent.
+
+Second, **arming wrote.** The deadline armed the open and the current event fell through to the
+write path, so a settle that arrived after 1.2 s was stored as the owner's capture. A timeout is a
+second clock nothing consulted: it could arm between two reports, and the report after it was
+indistinguishable from a page turn.
+
+Third, **no positions meant no resume target.** `resumeTargetFor` answers `undefined` for an empty
+positions list, so the publication opened at its start, and the second distinct key the engine
+emitted was written — the book's start, stamped now. "Is any of this a move?" was answered by
+exact key, so it could only answer for the keys it had already seen.
+
+**Decision.**
+
+- **One pure decision: `openingVerdict(state, mark, clock)` in `mobile/reader/readerLogic.ts`.**
+  The state is `{ ready, armed, openingKeys, resumeTarget, resumeOf, lastWrittenKey, startKey }`,
+  the mark is the reported locator's `{ key, href, position, totalProgression }`
+  (`markForLocator`), the clock is `{ now, deadline }`. The answer is
+  `{ reason, arm, remember, write }`, and **only `write` creates a capture**: `arm` accepts moves
+  from here on, `remember` records the key as the place accounted for. `ReaderScreen` applies the
+  three and nothing else, so no branch of its own can write where the rules said not to.
+- **The resume landing is a place, not a key.** `sameOpeningPlace` matches the target and the
+  report by equal key, or by the same resource and a `locations.position` within one, or by a
+  `locations.totalProgression` within one position's share (`1 / resumeOf`) — the whole-book scale
+  needs no resource, which is what catches a neighbour across a chapter edge. `resumeOf` is the
+  positions count the state carries for exactly this. A locator carrying neither number (a
+  selection-shaped mark) is compared by key and never throws.
+- **Nothing writes before the publication is ready, or while the open is still waiting.**
+  Before `ready` every report is the engine laying the book out; after it, a key the opening
+  emitted is the engine settling again; and while the clock is inside `[openedAt, deadline)` a
+  report that is not the landing is the engine's own. All three answer `opening`: no arm, no
+  write, and the caller adds the key to `openingKeys`, so a late repeat of it is caught as one.
+- **Arming never writes.** The report that ends the wait — the resume landed (`resumed`) or the
+  deadline gave up on it (`armed`) — arms the open, records the place, and writes nothing. The
+  owner's capture is the next place reported, which is why a settle after 1.2 s can no longer be
+  mistaken for a page turn.
+- **The book's start is never a capture before the first write.** With positions, the
+  publication's first position is the start key and an opening key; without them `startKey` is the
+  first key the engine reports. While nothing is accounted for (`lastWrittenKey === null`) a
+  report of that key answers `opening`, so the start is not dated as the owner's newest position.
+- **A repeat is not a move.** A report of the place already accounted for is `repeat`: a reflow, a
+  settings change or the engine re-reporting its settle never bumps the capture time.
+- **The deadline is read per report, not by a timer.** `PROGRESS_ARM_DELAY_MS` stays the window's
+  length and `openDeadlineRef` holds the moment; `armProgressAfterOpen`, its `setTimeout` and the
+  refs it wrote are gone. A clock with no callback cannot arm anything between two reports.
+
+**Rejected.**
+
+- **Arm on the first differing key.** It is the rule the old code had, and it writes the settle:
+  the engine reports the start, then the place it actually opened at, and *differing* is true of
+  both.
+- **Write on every relocate and let the server sort it out.** The server orders captures
+  forward-only, so a settle stamped `Date.now()` wins over the other device's row by being later,
+  not by being right. The guard is a tie-breaker; it cannot tell a move from a settle, and giving
+  it that job moves a reading-position decision into SQL.
+- **Keep the timer and let it flip a switch.** A timeout that sets `armed` is a state change with
+  no report behind it: the next report has to guess whether it is the settle or a turn, and the
+  guess is exactly the hole above. A deadline the decision reads is the same information without
+  the guess.
+- **Widen the key instead of comparing places.** A key of `resource + position` is the same
+  equality one level down; the report's position is the field that is already off by one, so the
+  tolerance has to be on the number, not on its spelling.
+- **Trust `totalProgression` alone.** It is a whole-book number and a report one position away can
+  cross a chapter edge, so it needs no resource — but it is absent from a selection locator, and
+  the position clause is what places that one.
+
+**Consequences.**
+
+- An open writes nothing, whatever the engine reports while it settles and however late its
+  landing arrives. Progress begins at the first place the owner moves to after that, and a resume
+  whose report names the neighbouring position arms the open instead of capturing the
+  neighbourhood.
+- What the phone writes stays comparable with the other device's row: a settle is never stamped
+  with a newer capture time, so the server's forward-only guard keeps ordering real moves.
+- `mobile/test/reader.test.ts` pins the six, under `/* ---- the open -- */`: a report one position
+  away from the resume target on the same resource and one across a chapter edge both answer
+  `resumed` without writing; an equal key does the same; the deadline's report — with `armed` set
+  by a timer that no longer exists and with the clock alone — answers `armed`, arms and writes
+  nothing; after arming a new place is a capture and the place accounted for is a repeat; with no
+  resume target, two distinct keys at open are not captures and the start key is still not one
+  long after the deadline; and a selection-shaped mark with no `position`/`totalProgression` does
+  not throw, whatever `resumeOf` says.
+- `mobile/test/reader.test.ts` and `npm run typecheck:mobile` are the mobile proof; nothing in
+  `server/`, `app/` or the offline queue changed, because the bug was in when a position is called
+  a capture, not in how one is stored.
+- **What is not fixed.** A report after the deadline that is neither a repeat nor an opening key
+  is a capture: an engine that settles for the first time *after* the open's window (a slow layout
+  on a cold file, a publication whose positions were still computing) still dates that settle. The
+  window is 1.2 s and the case is narrower than the three above — the settle has usually been
+  reported once already, which makes it a key the caller holds — but it is not closed.
+- **What is not fixed: a book with no saved position yet.** Its open has no resume target, so the
+  first place reported after the deadline is the one that arms the open, and only the move after
+  it is written. The row keeps the book's start for one report longer than the screen shows; the
+  alternative — remembering the start as accounted for — is the third hole again.
+
+---
+
+## ADR-0086 — A locator reopens on its chapter; another engine's fraction never places it
+
+**Status** Accepted · 2026-12-12 · completes the web's half of ADR-0084
+
+**Context.** ADR-0084 settled the phone: a saved position reopens in the chapter `section` names,
+and the fraction only places the page inside it. The web was left resuming the other dialect with
+`await mounted.goToFraction(savedProgress.fraction)`, and the two engines do not compute that
+number on one scale — foliate weighs a spine section by its **uncompressed** zip entry size,
+Readium 3.3.0's `EpubPositionsService` by a resource's **stored (compressed)** length. Measured on
+the owner's books the same fraction named a chapter one to two away, so the desktop re-opened a
+position the phone had captured somewhere else entirely. A foliate-scale fraction a web row stored
+before ADR-0084 is off in the other direction by the same amount.
+
+The locator the row already carries has the material that does cross, and the web was reading it
+for annotations. `app/lib/reader/locator.ts` holds `parseReadiumLocator` and
+`locatorSectionIndex(ids, href)`, which matches a Readium href — relative to the package — against
+foliate's section ids — relative to the zip root — exactly and then by path suffix. And the
+locator's `locations.progression` is, by Readium's own interface, a fraction **of that resource**,
+which is exactly the anchor foliate's paginator takes for a section.
+
+**Decision.**
+
+- **A new pure resolver: `locatorResumeTarget(locator, ids, section)` in
+  `app/lib/reader/locator.ts`**, answering `LocatorResume` — `{ index, anchor }`, the shape
+  `view.js`'s `resolveNavigation` returns and its `init` hands to `this.renderer.goTo(resolved)` —
+  or `null`. The file stays pure: no DOM, no engine import, so the screen can ask it before it has
+  an engine and the smoke suite can pin it without a browser.
+- **The chapter is the href's; the ordinal is the fallback.** `index` is
+  `locatorSectionIndex(ids, locator.href)`; when that answers `-1` the resolver takes `section` if
+  it is a finite integer inside `ids` — the spine ordinal both engines agree on (ADR-0077) — and
+  otherwise answers `null`, a row nothing in this book can place.
+- **The place inside the chapter is `locations.progression`, clamped to 0–1, and `0` when
+  absent.** Not `totalProgression`: a whole-book number was written on the other engine's scale
+  too, so it names the chapter no better than the fraction does (ADR-0084), and
+  `locatorTotalFraction`'s comment already says why it is not a jump target.
+- **The resume is `await mounted.renderer.goTo({ index, anchor })` in `ReaderScreen`**, after
+  `init`. It is not a new engine surface: `view.js`'s own `init`, `goTo` and `goToFraction` all end
+  in `this.renderer.goTo(resolved)`. `mounted.goTo` cannot carry this shape — it resolves a CFI, a
+  whole-book fraction or an href, and would try `book.resolveHref` on a `{ index, anchor }` object —
+  and `goToFraction` is the call whose number is on the wrong scale. `FoliateRenderer` gains the
+  `goTo` it always had, a page index and its place.
+- **`goToFraction(savedProgress.fraction)` survives as the fallback, and only as that**: behind the
+  resolver answering `null`, under its existing `fraction > 0` guard. It is all that is left for a
+  row whose locator JSON did not parse, or whose href and ordinal both miss.
+- **Nothing else moved.** The CFI branch, `progressArmed` and the arming rules that make an opening
+  not a capture (ADR-0072), the phone, the server, `shared/` and the database are untouched: what
+  changed is which engine call places a locator row.
+
+**Rejected.**
+
+- **Keep the fraction and clamp it into the chapter.** Clamping invents a scale nobody stored: the
+  number is a whole-book position on Readium's weighing, and rewriting it into foliate's range
+  answers with a page that looks considered and is wrong. The locator's own progression is the
+  place the phone meant, in the chapter the phone meant.
+- **Convert Readium's progression into a CFI and resolve that.** A CFI describes a position in
+  foliate's own document tree and there is no honest mapping from another engine's fraction to one;
+  building it would mean loading the section anyway, and then guessing at the page inside it. The
+  renderer's anchor is the same idea with the engine doing the work.
+- **Search the book for the locator's `text.highlight`.** That is what places an Android
+  *annotation* (ADR-0076), and it is right for a passage: one sentence has to be found where it
+  lives. A whole-book resume has no excerpt to find, and a book with no text on the page it opens
+  (a cover, a plate) has nothing to search.
+- **Trust `section` first and the href as the fallback.** The ordinal is the field that shifts: a
+  spine item Readium's positions do not report moves every later one (below), and a row written
+  before ADR-0077 holds a position index in the field. The href is a string this book can be asked
+  about; it is the stronger witness.
+
+**Consequences.**
+
+- A locator progress reopens in the chapter its href names and lands on the page its own
+  progression puts it on, on either engine's weighing: the fraction is no longer consulted at all
+  for a row the resolver can place. The book still opens at the library's row and still writes
+  nothing (ADR-0072) — the resume is one `renderer.goTo`, and the first capture is the first move
+  after it.
+- `e2e/app.spec.ts` pins it twice. The node-side row, `a locator's chapter comes from its href,
+  never from the fraction`, holds the resolver's five: an href naming chapter three beats a
+  `section` of 0; an href this book does not have falls back to `section`; an ordinal outside the
+  spine (past its end, negative, fractional, or in a book with no sections) is `null`; the anchor
+  is `progression` clamped at both ends and `0` when absent; `totalProgression` is never the
+  anchor. The browser row, `a locator resume opens the chapter its href names, not the one its
+  fraction does`, seeds the row the phone would write — `dialect: 'locator'`, `href` in the last
+  chapter of the fixture, `section: 0` and `fraction: 0.01` (both naming chapter one, as a
+  pre-ADR-0077 row does), `progression: 0.5` — opens the book, and asserts the engine's own
+  heading is `Chapter 3` and the readout has passed 60%. With the fraction jump in place it opened
+  on `Chapter 1`, which is what the red run showed.
+- **What is not fixed: the shifted ordinal needs the href on the wire.** `readingOrderForPositions`
+  derives the order from the positions list (ADR-0077), and a spine item that list does not report
+  — an entry whose stored length yields no position, or one the spine lists twice — moves every
+  later ordinal. The web now answers that with the locator's href, which is why this branch does
+  not need the ordinal to be exact; a row whose href this book does not have still trusts the
+  ordinal. Slice 3 puts the href on the wire for progress, so a row carries its own chapter to
+  every client.
+- **What is not fixed: a row with no locator JSON.** A `dialect: 'locator'` row whose `cfi` does
+  not parse as a locator, or whose href and ordinal both miss, still resumes by `goToFraction` —
+  the defect this ADR answers, kept as an honest last resort rather than widened into a chapter it
+  cannot prove.
+- **What is not fixed: the page inside the chapter is approximate.** The anchor is Readium's
+  progression through the resource; foliate lays the same resource out at its own text size, so the
+  page is the fraction's page and not necessarily the sentence's. It stays inside the chapter, which
+  is what this branch promises, and a passage is placed by its text instead (ADR-0076).
+
+---
+
+## ADR-0087 — A position carries the chapter it sits in, and an ordinal is not the chapter
+
+**Status** Accepted · 2026-12-12 · supersedes the limitation ADR-0084 records as *what is not
+fixed*
+
+**Context.** Both readers now resume by chapter (ADR-0084, ADR-0086), and on the phone that
+chapter is `section`: a spine ordinal. The ordinal is **derived**, not read off the spine —
+`readingOrderForPositions` (ADR-0077) names the distinct resources *the positions list reports*,
+because Readium exposes no separate spine list. A spine item the list skips — an entry whose
+stored length yields no position under `ceil(storedBytes / 1024)`, or one the spine lists twice,
+which the derived order dedupes — moves every later ordinal down by one. `resumeTargetFor` then
+answers a resource that *is* placeable, so nothing falls back: the saved `section` is confidently
+one chapter ahead and no client can tell. The probe is a spine of `a, b, c, d` where `c` reports no
+positions: the list is `a, b, d`, a stored `section: 2` names `d`, and the reader opens a chapter
+past the one the owner was reading.
+
+The material that does cross was already on the wire for a locator row and for annotations, but
+never for progress: the chapter's **resource**. The two clients write it in the form each engine
+has it — foliate a zip-root path from its section id (`OEBPS/text/chapter-3.xhtml`), Readium the
+absolute URL its locator reports (`file:///data/user/0/…/OEBPS/text/chapter-3.xhtml`) — and
+neither form is the other's string. `locatorSectionIndex` (ADR-0086) already matches those two
+forms for annotations, and that is the rule a resume needed.
+
+**Decision.**
+
+- **`href` joins the position on the wire.** `ReadingProgress` and `SaveProgressRequest` carry
+  `href?: string`, documented as the resource of the chapter the writer placed the row in, in the
+  form its own engine has it. Migration **17** adds `alter table progress add column href text` to
+  the server; the phone's SQLite schema reaches **4** with `href TEXT` on `position`, added through
+  the file's `hasColumn` pattern so a device that already has the database gains the column rather
+  than a second shape.
+- **Each writer names the chapter in the form it has.** The web writes
+  `mounted.book?.sections[section]?.id` — foliate's zip-root href — and omits it for a PDF, whose
+  sections are numbered pages and whose `section` is already the page. The phone writes
+  `hrefWithoutFragment(locator.href)` on every capture, so a PDF row carries its one resource
+  harmlessly.
+- **The row's href is the winning write's, NULL included.** The upsert assigns `href` exactly as it
+  assigns `cfi`, so a winning write that carries none clears it: a stored href on a row another
+  write has moved would name a chapter the position no longer points at. An older capture
+  (`applied: false`) writes nothing, so the stored href stands. The route bounds it at 2048
+  characters, cleans it like `cfi`, and omits it when blank.
+- **A reader matches the href as a resource, never as a string.** `resumeTargetFor` takes the
+  candidates whose href decodes to the same resource as the saved one: both percent-decoded, query
+  and fragment stripped, a leading `./` or `/` dropped, compared exactly and then by suffix at a
+  **path boundary** — `chapter2.xhtml` is the tail of `text/chapter2.xhtml`, never of
+  `text/notchapter2.xhtml`. The href beats `section`: it survives a list whose ordinals shifted.
+- **A resource the list does not report falls back to the fraction, not to the ordinal.** That is
+  the case the ordinal is wrong about; `nearestPositionToFraction(positions, fraction)` answers,
+  and the reader lands inside the book rather than one chapter past the chapter named. A row with
+  no href keeps the ordinal exactly as before. A PDF keeps it either way: its every position is one
+  resource, so an href places nothing there.
+- **Nothing else moved.** The capture ordering, the forward-only guard, the tombstone rules, the
+  arming rules that make an opening not a capture (ADR-0072, ADR-0085) and the offline queue's
+  semantics are untouched. The queue stores the whole request as JSON, so it carried the new field
+  without a change; the phone's position row keeps it, so a library row this device adopts does not
+  lose its chapter.
+
+**Rejected.**
+
+- **Store the spine index and a spine list beside it.** A list of resources on every row is the
+  book's spine by another name: it duplicates what the file already says, it is a second thing to
+  keep in step when a book is replaced, and a reader still has to match the strings the two
+  engines write. One href names one chapter on its own.
+- **Normalise the two forms on the server.** The server never opens a book: its whole contract with
+  a position is that the string is opaque and the row is a row. Resolving `OEBPS/text/ch3.xhtml`
+  against Readium's absolute URL would mean parsing a publication's manifest inside a route —
+  exactly the coupling ADR-0021 and ADR-0066 kept out.
+- **Trust `section` and let the ordinal be right.** It cannot be: the derived order is built from
+  what the positions list reports, and Readium does not report a spine item it gives no positions.
+  A number that is confidently wrong is worse than a resource that is honestly absent.
+- **Send a hash of the chapter's text, or its title.** A title is not an identity (two chapters may
+  share one, and a translation never matches), and text hashing reads the whole resource for a
+  question the path already answers.
+- **Rewrite the phone's old rows.** Rows written before this branch have no href and keep working
+  through `section` and the fraction; they gain the field the next time the owner moves in that
+  book.
+
+**Consequences.**
+
+- A position written by either client names its chapter in a form the other can match, so a resume
+  no longer depends on the positions list covering the spine one entry to one. The shift ADR-0084
+  could only record is closed for a row that carries an href, and a row that does not keeps the
+  known, bounded fallback.
+- The ordinal stays, as the fallback for a legacy row and for a PDF, and keeps its ADR-0077 caveat
+  with it: nothing here makes a derived number equal to a spine index.
+- `server/reader.progress.test.ts` pins four: an href round-trips through `GET`; a write that omits
+  it leaves no href on the row; a refused older capture keeps the stored one; a winning write that
+  omits it clears it — plus the 2048-character bound. `mobile/test/reader.test.ts` pins four under
+  `/* ---- resuming -- */`: a web-written zip-root href matching a position whose own href is the
+  device's absolute path (percent-decoded, fragment and query stripped, and never across a `/`
+  boundary), the `a, b, c, d` spine whose `c` reports no positions answering by the fraction and
+  never `d`'s first position, the same row without an href still answering by the ordinal, and a
+  PDF keeping its page whatever href it carries.
+- **What is not fixed: the ordinal is still derived.** A row with no href — every row written
+  before migration 17, and every write from a client that has not been updated — still resumes by a
+  number the positions list can shift. It is corrected the next time that book is read by a client
+  that writes the field.
+- **What is not fixed: no positions is still no target.** The href names the chapter, and the
+  phone still has to name a *position* in it for `goTo`; a publication whose positions have not
+  computed, or computed to none, opens at its start whatever href the row carries. That is
+  ADR-0084's first fallback, unchanged here.

@@ -9,15 +9,16 @@
  * replaces a position another device read later with the page one.
  *
  * A locator reopens exactly there. A desktop CFI cannot be read by this engine,
- * so the publication opens at its start and `onPublicationReady` jumps to the
- * position nearest the saved fraction.
+ * so `onPublicationReady` jumps into the chapter the row's `section` names; the
+ * fraction only places the page inside it (ADR-0072, ADR-0084).
  *
  * Positions are written back as locators (`dialect: 'locator'`, JSON in the
  * `cfi` column), debounced 900 ms and flushed on unmount and when the app
  * backgrounds, through the offline queue — the same capture-time ordering the
- * web reader uses (ADR-0040). Opening a book does not write: the first
- * location event is the engine settling, and a programmatic resume is not a
- * position the owner captured.
+ * web reader uses (ADR-0040). Opening a book does not write: `openingVerdict`
+ * tells a settle from a move, the resume is recognised by the place the engine
+ * landed on rather than by a key, and the book's start is never a capture
+ * (ADR-0085).
  *
  * Highlights and notes are the selection menu's: five actions, coloured from
  * the brand palette, painted as one `annotations` decoration group. A row the
@@ -115,13 +116,14 @@ import {
   locatorForAnnotation,
   locatorForCfi,
   locatorKey,
-  nearestPositionToFraction,
+  markForLocator,
+  openingVerdict,
   parseLocator,
   parseReaderSettings,
   PDF_READ_ONLY_NOTICE,
   positionLabel,
   readerPreferences,
-  sameLocator,
+  resumeTargetFor,
   searchQueryForExcerpt,
   sectionForLocator,
   selectionDraftForAction,
@@ -163,9 +165,10 @@ const SETTINGS_KEY = 'library.reader-settings'
 const PROGRESS_DEBOUNCE_MS = 900
 
 /**
- * How long an open waits for the engine to settle before it accepts a move:
- * long enough for the programmatic resume to land, short enough that the first
- * page turn is not lost.
+ * How long an open waits for the engine to land its resume before a reported
+ * place settles it: long enough for the programmatic jump, short enough that a
+ * page turn is not swallowed all evening. It is a window the rules read per
+ * report, not a timer that flips a switch (ADR-0085).
  */
 const PROGRESS_ARM_DELAY_MS = 1_200
 
@@ -513,15 +516,23 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const progressCaptureRef = useRef(0)
 
-  /* The open's settling: no write is accepted until the resume has landed. */
+  /* The open's settling: `openingVerdict` holds these rules, so a landing, a
+   * settle and a move are told apart (ADR-0072, ADR-0085). */
   const publicationReadyRef = useRef(false)
   const progressArmedRef = useRef(false)
-  const firstLocationRef = useRef(false)
-  const jumpTargetRef = useRef<Locator | null>(null)
+  const resumeTargetRef = useRef<Locator | null>(null)
   const lastWrittenKeyRef = useRef<string | null>(null)
   const resumeFractionRef = useRef<number | undefined>(undefined)
-  const resumedLocatorRef = useRef<Locator | null>(null)
-  const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /* the chapter the saved fraction places its page inside (ADR-0084) */
+  const resumeSectionRef = useRef<number | undefined>(undefined)
+  /* the chapter's resource, in the form the writer had it: the web's zip-root
+   * path against this engine's absolute one, which is why it is matched as a
+   * resource and beats the derived ordinal (ADR-0087) */
+  const resumeHrefRef = useRef<string | undefined>(undefined)
+  /* when the open stops waiting for the engine to land its resume */
+  const openDeadlineRef = useRef(0)
+  /* the book's start: the publication's first position, or the first key */
+  const startKeyRef = useRef<string | null>(null)
   /* the keys the opening emits (and the publication's first position), so a
    * late "opening" event cannot look like a move after a resume */
   const openingKeysRef = useRef<Set<string>>(new Set())
@@ -599,33 +610,17 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
 
   /* ---------------------------------------------------------- the open -- */
 
-  const clearArmTimer = useCallback(() => {
-    if (armTimerRef.current !== null) {
-      clearTimeout(armTimerRef.current)
-      armTimerRef.current = null
-    }
-  }, [])
-
-  /** Accept moves once the engine has had time to land the programmatic resume. */
-  const armProgressAfterOpen = useCallback(() => {
-    if (armTimerRef.current !== null) return
-    armTimerRef.current = setTimeout(() => {
-      armTimerRef.current = null
-      progressArmedRef.current = true
-      jumpTargetRef.current = null
-    }, PROGRESS_ARM_DELAY_MS)
-  }, [])
-
   useEffect(() => {
     let active = true
-    clearArmTimer()
     publicationReadyRef.current = false
     progressArmedRef.current = false
-    firstLocationRef.current = false
-    jumpTargetRef.current = null
+    resumeTargetRef.current = null
     lastWrittenKeyRef.current = null
+    startKeyRef.current = null
+    openDeadlineRef.current = 0
     resumeFractionRef.current = undefined
-    resumedLocatorRef.current = null
+    resumeSectionRef.current = undefined
+    resumeHrefRef.current = undefined
     progressCaptureRef.current = 0
     openingKeysRef.current.clear()
 
@@ -666,15 +661,26 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         let initialLocation: Locator | undefined
         if (saved !== null && saved.dialect === 'locator') {
           initialLocation = parseLocator(saved.cfi) ?? undefined
-          if (initialLocation !== undefined) {
-            resumedLocatorRef.current = initialLocation
-            lastWrittenKeyRef.current = locatorKey(initialLocation)
-          } else if (saved.fraction > 0) {
-            resumeFractionRef.current = saved.fraction
-          }
-        } else if (saved !== null && saved.fraction > 0) {
-          /* a desktop CFI this engine cannot read: land nearest its fraction */
+          /* the place the engine must land on, never a key already accounted
+             for: the report of the landing is the engine's own locator, and it
+             can name the neighbouring position (ADR-0085) */
+          if (initialLocation !== undefined) resumeTargetRef.current = initialLocation
+        }
+
+        if (
+          saved !== null &&
+          initialLocation === undefined &&
+          (saved.section > 0 || saved.fraction > 0)
+        ) {
+          /* A row this engine cannot open as a locator — the desktop's CFI, or
+           * a locator whose JSON did not survive — reopens in the chapter its
+           * href names, and in the one its `section` names when the row carries
+           * none, with the fraction only placing it inside that chapter: a
+           * whole-book fraction is not the same quantity in the two engines,
+           * and the derived ordinal is not the spine (ADR-0084, ADR-0087). */
+          resumeSectionRef.current = saved.section
           resumeFractionRef.current = saved.fraction
+          resumeHrefRef.current = saved.href
         }
 
         const uri = await offlineRef.current.openFile(bookRef.current)
@@ -694,9 +700,8 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
 
     return () => {
       active = false
-      clearArmTimer()
     }
-  }, [book.id, book.format, retryKey, api, clearArmTimer])
+  }, [book.id, book.format, retryKey, api])
 
   /* The server's annotation list, refreshed into the offline copy when the
    * network is there; the stored copy is what an offline open paints. */
@@ -740,57 +745,36 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       currentLocatorRef.current = locator
       setCurrentLocator(locator)
 
-      const key = locatorKey(locator)
+      const mark = markForLocator(locator)
+      /* a publication with no positions offers no start key, so the first key
+         the engine reports stands in for it: the book's start is never a
+         capture (ADR-0085) */
+      if (startKeyRef.current === null) startKeyRef.current = mark.key
 
-      /* Before the publication reports ready, everything is the engine laying
-       * itself out. Remember where it opened: nothing there is a position the
-       * owner captured. */
-      if (!publicationReadyRef.current) {
-        openingKeysRef.current.add(key)
-        return
-      }
+      const verdict = openingVerdict(
+        {
+          ready: publicationReadyRef.current,
+          armed: progressArmedRef.current,
+          openingKeys: openingKeysRef.current,
+          resumeTarget: resumeTargetRef.current,
+          resumeOf: positionsRef.current.length,
+          lastWrittenKey: lastWrittenKeyRef.current,
+          startKey: startKeyRef.current,
+        },
+        mark,
+        { now: Date.now(), deadline: openDeadlineRef.current },
+      )
 
-      /* An opening event can arrive *after* the resume (the navigator reports
-       * its start, then the programmatic jump, then a late repeat). Saving one
-       * would date the start as the owner's newest position, and a fresh
-       * capture wins over the other device's row. */
-      if (openingKeysRef.current.has(key)) {
-        if (lastWrittenKeyRef.current === null) lastWrittenKeyRef.current = key
-        return
-      }
-
-      if (!progressArmedRef.current) {
-        if (jumpTargetRef.current !== null) {
-          if (sameLocator(locator, jumpTargetRef.current)) {
-            jumpTargetRef.current = null
-            progressArmedRef.current = true
-            lastWrittenKeyRef.current = key
-            clearArmTimer()
-          }
-          return
-        }
-        if (
-          resumedLocatorRef.current !== null &&
-          sameLocator(locator, resumedLocatorRef.current)
-        ) {
-          progressArmedRef.current = true
-          lastWrittenKeyRef.current = key
-          return
-        }
-        if (openingKeysRef.current.size === 0 && !firstLocationRef.current) {
-          /* no position and no opening event: ignore the first one too */
-          firstLocationRef.current = true
-          lastWrittenKeyRef.current = key
-          return
-        }
-        progressArmedRef.current = true
-        clearArmTimer()
-      }
-
-      /* A reflow or a settings change repaints the same place: it is not a
-       * capture, and sending it would bump the timestamp for nothing. */
-      if (key === lastWrittenKeyRef.current) return
-      lastWrittenKeyRef.current = key
+      if (verdict.arm) progressArmedRef.current = true
+      /* the landing is consumed, so a move back to it later is a capture; the
+         target survives everything else, so a landing after the deadline is
+         still never a capture (ADR-0085) */
+      if (verdict.reason === 'resumed' || verdict.write) resumeTargetRef.current = null
+      /* the engine's own keys are remembered as opening keys, so a late repeat
+         after the resume cannot look like a move */
+      if (verdict.reason === 'opening') openingKeysRef.current.add(mark.key)
+      if (verdict.remember) lastWrittenKeyRef.current = mark.key
+      if (!verdict.write) return
 
       const capture = Math.max(Date.now(), progressCaptureRef.current + 1)
       progressCaptureRef.current = capture
@@ -803,13 +787,17 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           locator,
           bookRef.current.format,
         ),
+        /* the chapter's resource, in this engine's own form: the ordinal above
+         * is derived from the positions list and shifts when that list skips a
+         * spine item, while the resource cannot (ADR-0087) */
+        href: hrefWithoutFragment(locator.href),
         updatedAt: capture,
       }
 
       if (progressTimerRef.current !== null) clearTimeout(progressTimerRef.current)
       progressTimerRef.current = setTimeout(flushProgress, PROGRESS_DEBOUNCE_MS)
     },
-    [clearArmTimer, flushProgress],
+    [flushProgress],
   )
 
   /* A captured position is flushed on unmount and when the app backgrounds. */
@@ -823,8 +811,6 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     }
   }, [flushProgress])
 
-  useEffect(() => () => clearArmTimer(), [clearArmTimer])
-
   /* -------------------------------------------------------------- engine -- */
 
   const handlePublicationReady = useCallback(
@@ -835,27 +821,39 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       setCapabilities(event.capabilities)
       setPublicationReady(true)
       publicationReadyRef.current = true
-      if (event.positions.length > 0) {
-        openingKeysRef.current.add(locatorKey(event.positions[0]))
+      /* the publication's first position is the book's start, and an opening
+         key: neither is a capture (ADR-0085) */
+      const first = event.positions[0]
+      if (first !== undefined) {
+        const start = locatorKey(first)
+        startKeyRef.current = start
+        openingKeysRef.current.add(start)
       }
       setOpenError(null)
 
       if (resumeFractionRef.current !== undefined) {
-        const target = nearestPositionToFraction(
+        const target = resumeTargetFor(
           event.positions,
-          resumeFractionRef.current,
+          {
+            section: resumeSectionRef.current ?? Number.NaN,
+            fraction: resumeFractionRef.current,
+            href: resumeHrefRef.current,
+          },
+          bookRef.current.format,
         )
+        resumeSectionRef.current = undefined
         resumeFractionRef.current = undefined
+        resumeHrefRef.current = undefined
         if (target !== undefined) {
-          jumpTargetRef.current = target
-          lastWrittenKeyRef.current = locatorKey(target)
+          resumeTargetRef.current = target
           viewRef.current?.goTo(target)
         }
       }
 
-      armProgressAfterOpen()
+      /* the open has this long to land its resume before a report settles it */
+      openDeadlineRef.current = Date.now() + PROGRESS_ARM_DELAY_MS
     },
-    [armProgressAfterOpen],
+    [],
   )
 
   const handlePublicationError = useCallback((event: PublicationErrorEvent) => {

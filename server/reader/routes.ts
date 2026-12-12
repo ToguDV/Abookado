@@ -81,6 +81,10 @@ const progressBody = {
     dialect: { type: 'string', enum: ['cfi', 'locator'] },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
+    /* the resource of the chapter the position sits in (ADR-0087), in the
+     * form the writer's engine has it: foliate's zip-root path, Readium's
+     * absolute URL. Opaque here — the server never parses a book */
+    href: { type: 'string', minLength: 1, maxLength: 2048 },
     /* the client's capture time in ms; 2100 is the ceiling, the repository
      * clamps anything ahead of the server clock */
     updatedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
@@ -164,6 +168,9 @@ export function registerReaderRoutes(
         dialect: request.body.dialect,
         fraction: request.body.fraction,
         section: request.body.section,
+        /* a blank href is no href: it names no chapter, and the column's NULL
+         * is what a row without one holds (ADR-0087) */
+        href: cleanText(request.body.href, 2048) ?? undefined,
         updatedAt: request.body.updatedAt,
       })
       if (!saved) return reply.code(404).send({ error: 'not_found' })

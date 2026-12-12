@@ -352,3 +352,105 @@ test('progress carries its dialect: a locator round-trips, an omitted one is cfi
 
   await app.close()
 })
+
+test('a position carries its chapter resource, and only a winning write replaces it', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Chapter Resource Book')
+
+  /* the writer names the chapter it placed the row in, in the form its own
+   * engine has it — foliate a zip-root path, Readium an absolute URL. The
+   * server keeps the string and never parses a book (ADR-0087). */
+  const saved = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.5,
+    section: 2,
+    href: 'OEBPS/text/chapter-3.xhtml',
+    updatedAt: 1_000,
+  })
+  assert.equal(saved.applied, true)
+  assert.equal(saved.progress?.href, 'OEBPS/text/chapter-3.xhtml')
+
+  /* the row carries it, not only the answer to the write that set it */
+  const loaded = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+  })
+  assert.equal(
+    (loaded.json() as ProgressResponse).progress?.href,
+    'OEBPS/text/chapter-3.xhtml',
+  )
+
+  /* a late capture is refused, and the stored row keeps its href: a write that
+   * did not set the position does not get to name the chapter it sits in */
+  const refused = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/2!/4/2)',
+    fraction: 0.1,
+    section: 0,
+    href: 'OEBPS/text/chapter-1.xhtml',
+    updatedAt: 999,
+  })
+  assert.equal(refused.applied, false)
+  assert.equal(refused.progress?.href, 'OEBPS/text/chapter-3.xhtml')
+
+  /* a winning write that carries no href clears it: a stale href would name a
+   * chapter the row no longer points at, and an old client's write only says
+   * where it is, never which resource that is */
+  const cleared = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/8!/4/2)',
+    fraction: 0.7,
+    section: 4,
+    updatedAt: 2_000,
+  })
+  assert.equal(cleared.applied, true)
+  assert.equal(cleared.progress?.href, undefined)
+  assert.equal(cleared.progress?.cfi, 'epubcfi(/6/8!/4/2)')
+
+  /* and a row that never carried one keeps its absence on the wire */
+  const absent = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.2,
+    section: 1,
+    updatedAt: 3_000,
+  })
+  assert.equal(absent.applied, true)
+  assert.equal(absent.progress?.href, undefined)
+
+  await app.close()
+})
+
+test('a chapter resource past the column cap is a client error', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Long Resource Book')
+
+  for (const href of ['a'.repeat(2049), `${'a/'.repeat(1025)}`]) {
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/books/${book.id}/progress`,
+      headers: { cookie },
+      payload: { cfi, fraction: 0.1, section: 0, href },
+    })
+    assert.equal(response.statusCode, 400, `${href.length} characters`)
+  }
+
+  /* the cap itself is legal: a long zip path is still a real path */
+  const atCap = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.1,
+    section: 0,
+    href: 'a'.repeat(2048),
+  })
+  assert.equal(atCap.progress?.href, 'a'.repeat(2048))
+
+  /* an empty href is no href: the schema refuses it rather than storing a
+   * chapter nothing can name */
+  const empty = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+    payload: { cfi, fraction: 0.1, section: 0, href: '' },
+  })
+  assert.equal(empty.statusCode, 400)
+
+  await app.close()
+})

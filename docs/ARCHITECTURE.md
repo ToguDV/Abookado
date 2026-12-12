@@ -144,8 +144,12 @@ surface, not the publisher's details.
   (deriving a CFI in memory); Android places a CFI row by the spine item its `/6/N` step names and
   jumps to the passage by searching for its excerpt inside that chapter, without painting it.
   What converges across the engines is `fraction`/`section`, capture time and the excerpt: the web
-  resumes a locator progress by `goToFraction`, and the phone opens a CFI progress at the nearest
-  position to its fraction (ADR-0066, ADR-0072).
+  reopens a locator progress in the chapter its href names, placed by the locator's own
+  `progression` (ADR-0086), and the phone opens a CFI progress in the chapter `section` names, the
+  fraction only placing the page inside it — the engines weigh a book on different scales
+  (ADR-0066, ADR-0072, ADR-0084). A row also carries `href`, the resource of its chapter in the
+  writer's own form, which both readers match as a resource so the derived `section` is not the
+  only witness (ADR-0087).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -211,8 +215,8 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one; `?coverVersion=` is the precondition, `409 cover_conflict` when it moved (ADR-0044, ADR-0080) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
-| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at`; answers the stored row and `applied` |
+| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) and the chapter's resource as `href` when the row names one (ADR-0087) |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`, `href` (the chapter's resource, cleared by a winning write that omits it); forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
@@ -313,7 +317,10 @@ true of it; offline reading is Android's section, not this one's.
   arrows and a download link; `Escape` closes the reader unless a drawer or popover owns it.
 - **Memory** — on open the reader fetches the saved position and annotations, resolves a CFI
   against this book (a locator is never resolved as one), and drops a CFI that no longer resolves;
-  a locator progress resumes by `fraction` after `init`. Relocations are written back after
+  a locator progress reopens in the chapter its href names and on the place its own `progression`
+  puts it, through the engine's `renderer.goTo` — the whole-book fraction is another engine's
+  weighing and is only the fallback for a row the locator cannot place (ADR-0086). Relocations are
+  written back after
   900 ms and flushed on close/pagehide. Text selections create highlights or notes on both formats:
   a flowable EPUB inside reflowed text, a PDF inside the page's text layer (ADR-0034). A scanned
   page has no text to select, so it gets page bookmarks and nothing else. A create goes straight
@@ -359,9 +366,11 @@ JitPack for Readium (ADR-0065).
   cards (kind icon, place, colour, *Not synced*, excerpt, note, edit/delete), TOC, and settings
   (size 16–28 mapped to Readium's multiplier, line height, light/sepia/dark) persisted in
   `expo-sqlite/kv-store`. On open it reads the library's position and adopts the newer capture,
-  so the desktop's later row is not lost; opening writes nothing. Progress debounces 900 ms and
-  flushes on background and unmount. A PDF opens through pdfium **read-only** — Android's PDF
-  navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
+  so the desktop's later row is not lost; opening writes nothing — `openingVerdict` tells a settle
+  from a move and recognises the resume by the place the engine landed on, not by a key
+  (ADR-0085). Progress debounces 900 ms and flushes on background and unmount. A PDF opens
+  through pdfium **read-only** — Android's PDF navigator exposes no selection — under the
+  standing notice *PDFs are read-only on Android.
   Highlights and notes live in the desktop app*; bookmarks work in both formats. AZW3 is not
   read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). A CFI row
   written by the web is placed by the chapter its spine item names, its note is editable, and it
@@ -468,7 +477,8 @@ book_author   book_id, person_id, position
 tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id
 progress      book_id (pk), cfi, dialect ('cfi'|'locator', default 'cfi'), fraction,
-              section, updated_at, captured_at
+              section, href (the chapter's resource, in the writer's own form; NULL when
+                the writer carried none), updated_at, captured_at
 annot         id (uuid: the client mints it, the server mints one for an older shell),
               book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
               excerpt, note, color,

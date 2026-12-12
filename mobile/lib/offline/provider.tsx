@@ -717,6 +717,9 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
             ...(normalized.dialect ? { dialect: normalized.dialect } : {}),
             fraction: normalized.fraction,
             section: normalized.section,
+            /* the chapter's resource, carried from the capture so the stored
+             * row keeps the chapter it names (ADR-0087) */
+            ...(normalized.href ? { href: normalized.href } : {}),
             updatedAt: capture,
           },
           capture,

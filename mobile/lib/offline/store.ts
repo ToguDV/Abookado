@@ -301,6 +301,7 @@ type PositionRow = {
   dialect: string | null
   fraction: number
   section: number
+  href: string | null
   capture: number
 }
 
@@ -311,6 +312,9 @@ function toProgress(row: PositionRow): ReadingProgress {
     ...(row.dialect ? { dialect: row.dialect as PositionDialect } : {}),
     fraction: row.fraction,
     section: row.section,
+    /* the chapter's resource, when the row that was stored carried one: an
+     * absent href is not an empty one (ADR-0087) */
+    ...(row.href ? { href: row.href } : {}),
     updatedAt: row.capture,
   }
 }
@@ -326,17 +330,20 @@ export async function putPosition(
   capture: number,
 ): Promise<void> {
   await db.runAsync(
-    `INSERT INTO position (book_id, cfi, dialect, fraction, section, capture)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO position (book_id, cfi, dialect, fraction, section, href, capture)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(book_id) DO UPDATE SET
        cfi = excluded.cfi, dialect = excluded.dialect, fraction = excluded.fraction,
-       section = excluded.section, capture = excluded.capture`,
+       section = excluded.section, href = excluded.href, capture = excluded.capture`,
     [
       progress.bookId,
       progress.cfi,
       progress.dialect ?? null,
       progress.fraction,
       progress.section,
+      /* the winning write's href is the row's, NULL included: a stale resource
+       * would name a chapter this position no longer points at */
+      progress.href ?? null,
       capture,
     ],
   )
@@ -347,7 +354,7 @@ export async function getPosition(
   bookId: number,
 ): Promise<ReadingProgress | null> {
   const row = await db.getFirstAsync<PositionRow>(
-    'SELECT book_id, cfi, dialect, fraction, section, capture FROM position WHERE book_id = ?',
+    'SELECT book_id, cfi, dialect, fraction, section, href, capture FROM position WHERE book_id = ?',
     [bookId],
   )
   return row ? toProgress(row) : null
@@ -357,7 +364,7 @@ export async function listPositions(
   db: SQLiteDatabase,
 ): Promise<ReadonlyMap<number, ReadingProgress>> {
   const rows = await db.getAllAsync<PositionRow>(
-    'SELECT book_id, cfi, dialect, fraction, section, capture FROM position',
+    'SELECT book_id, cfi, dialect, fraction, section, href, capture FROM position',
   )
   return new Map(rows.map((row) => [row.book_id, toProgress(row)]))
 }

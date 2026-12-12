@@ -272,6 +272,42 @@ export function hrefWithoutFragment(href: string): string {
 }
 
 /**
+ * A chapter resource in the one form two clients can compare: percent-decoded,
+ * its query and fragment gone, and its leading `./` or `/` dropped. The string
+ * itself does not cross — the web writes foliate's zip-root path and Readium an
+ * absolute URL — so only the resource does (ADR-0087).
+ */
+function chapterResource(href: string): string {
+  const clean = href.split('#')[0]?.split('?')[0] ?? ''
+  try {
+    return decodeURI(clean).replace(/^\.?\//, '')
+  } catch {
+    /* a stray `%` is not a reason to throw: the undecoded string still names
+       its resource */
+    return clean.replace(/^\.?\//, '')
+  }
+}
+
+/**
+ * Whether a position's resource is the chapter a saved href names. An exact
+ * match of the normalised forms comes first; otherwise the shorter is looked
+ * for at a path boundary of the longer, because one client writes the path
+ * under the zip root and the other the path under the file it opened. A bare
+ * `endsWith` would match `notchapter2.xhtml` for `chapter2.xhtml` and open the
+ * neighbouring chapter (ADR-0087).
+ */
+function sameChapterResource(positionHref: string, savedHref: string): boolean {
+  const position = chapterResource(positionHref)
+  const saved = chapterResource(savedHref)
+  if (position.length === 0 || saved.length === 0) return false
+  if (position === saved) return true
+
+  const [long, short] = position.length > saved.length ? [position, saved] : [saved, position]
+  if (!long.endsWith(short)) return false
+  return long.charAt(long.length - short.length - 1) === '/'
+}
+
+/**
  * The identity of a place inside a book, stable across the extra text Readium
  * puts on a locator it reports later (a title, a snippet, the exact fragment).
  * Two locators with the same key are the same position for progress and for a
@@ -370,7 +406,10 @@ export function sectionForLocator(
 /**
  * The position nearest a whole-book fraction, for reopening where a CFI
  * position left off: closest `totalProgression` when positions carry one,
- * else the proportional index.
+ * else the proportional index. A scale where every entry carries the same
+ * value (an all-zero list — `totalProgression` is `(position - 1) / total`)
+ * says nothing about position, so it answers by index rather than pinning the
+ * owner to its first entry (ADR-0084).
  */
 export function nearestPositionToFraction(
   positions: Locator[],
@@ -381,16 +420,21 @@ export function nearestPositionToFraction(
 
   let best: Locator | undefined
   let bestDistance = Number.POSITIVE_INFINITY
+  let firstValue: number | undefined
+  let flat = true
   for (const position of positions) {
     const progression = position.locations?.totalProgression
-    if (typeof progression !== 'number') continue
+    if (typeof progression !== 'number' || !Number.isFinite(progression)) continue
+    if (firstValue === undefined) firstValue = progression
+    else if (progression !== firstValue) flat = false
     const distance = Math.abs(progression - clamped)
     if (distance < bestDistance) {
       best = position
       bestDistance = distance
     }
   }
-  if (best !== undefined) return best
+  /* one usable value is no scale either: it cannot place anything but itself */
+  if (best !== undefined && !flat) return best
 
   const index = Math.min(
     positions.length - 1,
@@ -401,10 +445,18 @@ export function nearestPositionToFraction(
 
 /** How far through the book a locator is, 0–1. */
 export function fractionForLocator(locator: Locator, positionsLength: number): number {
-  /* `totalProgression` is computed from the publication's positions, and on
-     a short book every position can report 0 until the next chapter. The
-     position plus its progression inside it is the finer measure: a turn
-     inside chapter one moves the bar instead of leaving it at zero. */
+  /* The publication's own whole-book scale first: this is the number
+     `nearestPositionToFraction` consumes, so what this reader writes is what
+     it can read back, whatever shape the chapters have. The resource-relative
+     `progression` is not that scale, and blending it with the position index
+     is what made the written fraction unrecoverable (ADR-0084). */
+  const total = locator.locations?.totalProgression
+  if (typeof total === 'number' && Number.isFinite(total)) {
+    return Math.min(1, Math.max(0, total))
+  }
+
+  /* a selection locator carries a place and a progression inside its own
+     resource, not the publication's scale: the position index is all there is */
   const position = locator.locations?.position
   if (typeof position === 'number' && position > 0 && positionsLength > 0) {
     const progression = locator.locations?.progression
@@ -414,12 +466,210 @@ export function fractionForLocator(locator: Locator, positionsLength: number): n
         : 0
     return Math.min(1, Math.max(0, (position - 1 + within) / positionsLength))
   }
-
-  const total = locator.locations?.totalProgression
-  if (typeof total === 'number' && Number.isFinite(total)) {
-    return Math.min(1, Math.max(0, total))
-  }
   return 0
+}
+
+/**
+ * Where a saved position reopens: the chapter its href or `section` names, then
+ * the position inside that chapter nearest `fraction`.
+ *
+ * The href is the chapter proper: it names a resource, and it survives a
+ * positions list that does not report every spine item — the case where the
+ * derived ordinal is confidently one chapter ahead (ADR-0084, ADR-0077). A row
+ * with no href falls back to `section`, the spine ordinal both engines write;
+ * a PDF keeps that ordinal either way, because its `section` is the page index
+ * and its every page is the one resource.
+ *
+ * A whole-book fraction is not the same number in both engines — foliate
+ * weighs a section by its uncompressed bytes and Readium by its stored bytes —
+ * so the fraction must never choose the chapter; only the position inside it.
+ * No positions is no target, and a chapter the publication cannot place falls
+ * back to the fraction rather than throwing (ADR-0084, ADR-0087).
+ */
+export function resumeTargetFor(
+  positions: Locator[],
+  saved: { section: number; fraction: number; href?: string },
+  format: BookFormat,
+): Locator | undefined {
+  if (positions.length === 0) return undefined
+  const index = saved.section
+
+  if (format === 'pdf') {
+    if (Number.isInteger(index) && index >= 0) {
+      /* one resource, one position per page: the section is the page, and a
+         href names that one resource on every page, so it places nothing */
+      const page = positions[index]
+      if (page !== undefined) return page
+    }
+    return nearestPositionToFraction(positions, saved.fraction)
+  }
+
+  const wanted = saved.href
+  if (wanted !== undefined && wanted.length > 0) {
+    const chapter = positions.filter((position) => sameChapterResource(position.href, wanted))
+    /* a resource this list does not report is not placeable by an ordinal: the
+       number is the one the shift corrupts, so the fraction answers instead */
+    return nearestPositionToFraction(chapter.length > 0 ? chapter : positions, saved.fraction)
+  }
+
+  if (Number.isInteger(index) && index >= 0) {
+    const resource = readingOrderForPositions(positions)[index]
+    if (resource !== undefined) {
+      const chapter = positions.filter(
+        (position) => hrefWithoutFragment(position.href) === resource,
+      )
+      const target = nearestPositionToFraction(chapter, saved.fraction)
+      if (target !== undefined) return target
+    }
+  }
+
+  /* no placeable section: the fraction is all that is left */
+  return nearestPositionToFraction(positions, saved.fraction)
+}
+
+/* -------------------------------------------------------------- the open -- */
+
+/**
+ * The part of a reported locator the opening rules read. Readium refines the
+ * locator as the page settles (a title, a snippet, the exact fragment), so the
+ * whole object is not the identity of a place — these fields are.
+ */
+export type LocatorMark = {
+  key: string
+  href: string
+  position?: number
+  totalProgression?: number
+}
+
+/** The mark a reported locator carries, for `openingVerdict`. */
+export function markForLocator(locator: Locator): LocatorMark {
+  const mark: LocatorMark = { key: locatorKey(locator), href: locator.href }
+  const position = locator.locations?.position
+  if (typeof position === 'number' && Number.isFinite(position)) mark.position = position
+  const total = locator.locations?.totalProgression
+  if (typeof total === 'number' && Number.isFinite(total)) mark.totalProgression = total
+  return mark
+}
+
+/**
+ * Where an open stands, as `ReaderScreen` holds it in its refs. An opening is
+ * not a capture: the engine lays the book out, travels to a saved position,
+ * and repaints a place it already reported, and none of that is a move the
+ * owner made (ADR-0072, ADR-0085).
+ */
+export type OpeningState = {
+  /** the publication reported ready */
+  ready: boolean
+  /** the open is over: a report can be the owner's capture from here on */
+  armed: boolean
+  /** the keys the engine emitted while opening, plus the publication's first */
+  openingKeys: ReadonlySet<string>
+  /** where the resume was sent, when there is one */
+  resumeTarget: Locator | null
+  /** how many positions the publication has: the landing tolerance */
+  resumeOf: number
+  /** the place last accounted for, written or not */
+  lastWrittenKey: string | null
+  /** the book's start: the publication's first position, or the first key */
+  startKey: string | null
+}
+
+/** When an open stops waiting for the engine to land its resume. */
+export type OpeningClock = {
+  now: number
+  deadline: number
+}
+
+/**
+ * What one reported place answers. Only `write` is a capture: `arm` accepts
+ * moves from here on and `remember` records the place as accounted for, so the
+ * same report arriving again is a repaint rather than a move (ADR-0085).
+ */
+export type OpeningVerdict = {
+  readonly reason: 'opening' | 'resumed' | 'armed' | 'repeat' | 'capture'
+  readonly arm: boolean
+  readonly remember: boolean
+  readonly write: boolean
+}
+
+const OPENING: OpeningVerdict = { reason: 'opening', arm: false, remember: false, write: false }
+const RESUMED: OpeningVerdict = { reason: 'resumed', arm: true, remember: true, write: false }
+const ARMED: OpeningVerdict = { reason: 'armed', arm: true, remember: true, write: false }
+const REPEAT: OpeningVerdict = { reason: 'repeat', arm: false, remember: false, write: false }
+const CAPTURE: OpeningVerdict = { reason: 'capture', arm: false, remember: true, write: true }
+
+/**
+ * Whether a reported place is where the resume was sent. This engine reports
+ * its own locator for its landing and picks the position with
+ * `ceil(progression * (n - 1))` (`EpubNavigatorFragment.notifyCurrentLocation`),
+ * so the report can be the neighbouring position of the target: the landing is
+ * a place, and a key is not a place (ADR-0085).
+ */
+function sameOpeningPlace(target: Locator, mark: LocatorMark, positions: number): boolean {
+  const wanted = markForLocator(target)
+  if (wanted.key === mark.key) return true
+
+  if (hrefWithoutFragment(wanted.href) === hrefWithoutFragment(mark.href)) {
+    const targetPosition = wanted.position
+    const reported = mark.position
+    if (targetPosition !== undefined && reported !== undefined) {
+      if (Math.abs(targetPosition - reported) <= 1) return true
+    }
+  }
+
+  /* the whole-book scale names no resource — one position's share is
+     `1 / positions`, and a difference inside it is the same page */
+  const targetTotal = wanted.totalProgression
+  const reportedTotal = mark.totalProgression
+  if (targetTotal !== undefined && reportedTotal !== undefined && positions > 1) {
+    if (Math.abs(targetTotal - reportedTotal) <= 1 / positions + 1e-9) return true
+  }
+
+  return false
+}
+
+/**
+ * Is a place the engine reported the owner's move? No capture is accepted
+ * before the publication is ready, and a resume landing or the deadline that
+ * gives up on it arms the open without writing anything (ADR-0085).
+ */
+export function openingVerdict(
+  state: OpeningState,
+  mark: LocatorMark,
+  clock: OpeningClock,
+): OpeningVerdict {
+  /* before ready, every report is the engine laying the book out */
+  if (!state.ready) return OPENING
+
+  /* a key the opening emitted is the engine settling again, not a move */
+  if (state.openingKeys.has(mark.key)) return OPENING
+
+  /* the resume landing, by place: the report of it is the engine's own locator
+     and can be one position away from the target (ADR-0085) */
+  if (
+    state.resumeTarget !== null &&
+    sameOpeningPlace(state.resumeTarget, mark, state.resumeOf)
+  ) {
+    return RESUMED
+  }
+
+  /* until the open settles — its window passes, or the resume lands — nothing
+     the engine reports is the owner's move */
+  if (!state.armed && clock.now < clock.deadline) return OPENING
+
+  /* the book's start is never a capture before the first write: with no
+     positions the publication offers no start key, so the first key the engine
+     reports stands in for it */
+  if (state.lastWrittenKey === null && mark.key === state.startKey) return OPENING
+
+  /* a reflow repaints the place already accounted for: it is not a capture,
+     and sending it would bump the timestamp for nothing */
+  if (mark.key === state.lastWrittenKey) return REPEAT
+
+  /* the open is over. The report that ends it — nothing accounted for yet, so
+     the deadline gave up on the resume — arms and writes nothing; the move
+     after it is the owner's capture. */
+  return state.lastWrittenKey === null ? ARMED : CAPTURE
 }
 
 /** `position/length` when the publication has positions, else the percent read. */

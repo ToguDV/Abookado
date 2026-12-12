@@ -384,6 +384,16 @@ export const MIGRATIONS = [
   `
   alter table annot add column captured_at integer;
   `,
+  /* 17 — a position carries the resource of the chapter it sits in (ADR-0087).
+   * `section` is a spine ordinal, and the phone derives it from the positions
+   * list, so a spine item that list does not report shifts every later one; the
+   * href names the chapter without a number. The string is the writer's form —
+   * foliate's zip-root path on the web, an absolute URL on the phone — and is
+   * opaque to the server. NULL means the writer carried none, which is every
+   * row written before the column and any winning write that omits it. */
+  `
+  alter table progress add column href text;
+  `,
 ]
 
 export function openDatabase(path: string): Db {
