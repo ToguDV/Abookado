@@ -132,6 +132,19 @@ function genresCarried(books: BookSummary[]): Genre[] {
   return GENRES.filter((name) => books.some((book) => book.genres.includes(name)))
 }
 
+/**
+ * Whether a query is the whole shelf rather than a slice of it: only then is
+ * the last page's answer authoritative for the catalogue copy (ADR-0079).
+ */
+function isWholeLibrary(query: BookListQuery): boolean {
+  return (
+    query.q === undefined &&
+    query.format === undefined &&
+    query.genre === undefined &&
+    (query.sort ?? 'added') === 'added'
+  )
+}
+
 /** The masthead: the sheet's eyebrow, display title and signed-in line. */
 function Masthead({
   username,
@@ -411,6 +424,11 @@ export function LibraryScreen(): JSX.Element {
   /* Only the newest request may write the shelf. */
   const requestRef = useRef(0)
 
+  /* The ids a whole-library walk has answered, page by page. A search or a
+   * chip answers a subset, so its walk is `null` and can never prune; only a
+   * walk that reached its last page is authoritative (ADR-0079). */
+  const walkRef = useRef<number[] | null>(null)
+
   const listQuery = useMemo<BookListQuery>(
     () => ({
       ...(search === '' ? {} : { q: search }),
@@ -423,6 +441,7 @@ export function LibraryScreen(): JSX.Element {
 
   useEffect(() => {
     const id = ++requestRef.current
+    walkRef.current = isWholeLibrary(listQuery) ? [] : null
     setLoading(true)
     setLoadingMore(false)
     setError(null)
@@ -438,7 +457,14 @@ export function LibraryScreen(): JSX.Element {
         setFacets(page.genres)
         setOfflineShelf(false)
         setError(null)
-        void offlineRef.current.rememberCatalogue(page.books).catch(() => {})
+        const walk = walkRef.current
+        if (walk !== null) walk.push(...page.books.map((book) => book.id))
+        void offlineRef.current
+          .rememberCatalogue(
+            page.books,
+            walk !== null && page.nextCursor === null ? [...walk] : undefined,
+          )
+          .catch(() => {})
       })
       .catch((failure: unknown) => {
         if (id !== requestRef.current) return
@@ -515,7 +541,14 @@ export function LibraryScreen(): JSX.Element {
       setCursor(page.nextCursor)
       setTotal(page.total)
       setFacets(page.genres)
-      void offlineRef.current.rememberCatalogue(page.books).catch(() => {})
+      const walk = walkRef.current
+      if (walk !== null) walk.push(...page.books.map((book) => book.id))
+      void offlineRef.current
+        .rememberCatalogue(
+          page.books,
+          walk !== null && page.nextCursor === null ? [...walk] : undefined,
+        )
+        .catch(() => {})
     } catch (failure) {
       if (id === requestRef.current) setMoreError(libraryErrorMessage(failure))
     } finally {

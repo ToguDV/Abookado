@@ -32,13 +32,13 @@ import type {
 } from '../../../shared/reader.ts'
 import { ApiError } from '../api.ts'
 import {
-  CATALOGUE_LIMIT,
   mergeAnnotationList,
   newerQueuedCreate,
   type QueuedCreate,
   type QueuedDelete,
   type QueuedProgress,
 } from './queue.ts'
+import { pruneCatalogue } from './prune.ts'
 import { DATABASE_NAME, migrate } from './schema.ts'
 
 /* -------------------------------------------------------------- database -- */
@@ -63,6 +63,33 @@ export function openStore(): Promise<SQLiteDatabase> {
 type Executor = Pick<SQLiteDatabase, 'runAsync' | 'getAllAsync' | 'getFirstAsync'>
 
 const NO_IDS: ReadonlySet<string> = new Set<string>()
+
+/* --------------------------------------------------------------- origin -- */
+
+/** The key the store's server address is kept under, in `meta`. */
+export const ORIGIN_KEY = 'origin'
+
+/** The address whose book ids and queues these rows carry, or `null`. */
+export async function getStoreOrigin(db: SQLiteDatabase): Promise<string | null> {
+  const row = await db.getFirstAsync<{ value: string }>(
+    'SELECT value FROM meta WHERE key = ?',
+    [ORIGIN_KEY],
+  )
+  return row?.value ?? null
+}
+
+/**
+ * Records the server this store belongs to. The address is the session's, so
+ * a store that never wrote one (a fresh install, or an older database) is
+ * claimed by the first address the phone stores (ADR-0079).
+ */
+export async function putStoreOrigin(db: SQLiteDatabase, origin: string): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    [ORIGIN_KEY, origin],
+  )
+}
 
 function parseJson<T>(text: string): T | null {
   try {
@@ -229,14 +256,18 @@ export async function deleteSavedBook(db: SQLiteDatabase, bookId: number): Promi
 type CatalogueRow = { book_id: number; json: string; added_at: number }
 
 /**
- * Merges by id and prunes to the newest `CATALOGUE_LIMIT` rows, in one
- * transaction, so the copy on this phone is never the union half-written.
+ * Merges by id and prunes, in one transaction, so the copy on this phone is
+ * never the union half-written. The prune keeps the newest `CATALOGUE_LIMIT`
+ * rows, never a book this phone is keeping the bytes of, and — when `walkIds`
+ * is given — nothing a complete walk of the library did not name (ADR-0079).
  */
 export async function upsertCatalogueBooks(
   db: SQLiteDatabase,
   books: BookSummary[],
+  /** The ids a walk of the whole library answered; its last page passes this. */
+  walkIds?: ReadonlySet<number>,
 ): Promise<void> {
-  if (books.length === 0) return
+  if (books.length === 0 && walkIds === undefined) return
   await db.withExclusiveTransactionAsync(async (txn) => {
     for (const book of books) {
       await txn.runAsync(
@@ -246,13 +277,7 @@ export async function upsertCatalogueBooks(
         [book.id, JSON.stringify(book), book.addedAt],
       )
     }
-    /* the limit is a code constant, interpolated rather than bound: a bound
-       LIMIT is the one parameter some SQLite builds treat as text */
-    await txn.runAsync(
-      `DELETE FROM catalogue WHERE book_id NOT IN (
-         SELECT book_id FROM catalogue ORDER BY added_at DESC, book_id DESC LIMIT ${CATALOGUE_LIMIT}
-       )`,
-    )
+    await pruneCatalogue(txn, walkIds)
   })
 }
 
@@ -713,7 +738,8 @@ export async function countQueues(db: SQLiteDatabase): Promise<QueueCounts> {
   }
 }
 
-/** Every snapshot and every queued write: a different server starts empty. */
+/** Every snapshot and every queued write, and the origin itself: a different
+ * server starts empty, and the next address claims the store (ADR-0079). */
 export async function clearStore(db: SQLiteDatabase): Promise<void> {
   for (const table of [
     'queue_create',
@@ -723,6 +749,7 @@ export async function clearStore(db: SQLiteDatabase): Promise<void> {
     'position',
     'catalogue',
     'saved_book',
+    'meta',
   ] as const) {
     await db.runAsync(`DELETE FROM ${table}`)
   }

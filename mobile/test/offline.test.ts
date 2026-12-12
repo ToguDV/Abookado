@@ -6,6 +6,8 @@ import { ApiError, type ApiClient } from '../lib/api.ts'
 import {
   applyAnnotationPatch,
   captureOfProgress,
+  catalogueDeleteBatches,
+  cataloguePruneIds,
   createPatchFromQueue,
   createRequestFromAnnotation,
   drainBeforeReset,
@@ -13,13 +15,17 @@ import {
   flushAnnotationQueue,
   flushProgressQueue,
   isSameStoreGeneration,
+  leaveServer,
   mergeAnnotationList,
   mergeCatalogueBooks,
   mergeQueuedProgress,
   newerQueuedCreate,
   optimisticAnnotation,
+  originVerdict,
+  PRUNE_DELETE_BATCH,
   progressCapture,
   queuedCreatePatch,
+  reconcileStore,
   refusalsOf,
   refusedCount,
   rememberSyncedIds,
@@ -33,6 +39,7 @@ import {
   type QueueSender,
   type TrackedWrite,
 } from '../lib/offline/queue.ts'
+import { pruneCatalogue, type PruneExecutor } from '../lib/offline/prune.ts'
 import { flushAllQueues, type QueueStore } from '../lib/offline/sync.ts'
 import type { BookSummary } from '../../shared/books.ts'
 import type { ReaderAnnotation, ReadingProgress } from '../../shared/reader.ts'
@@ -517,6 +524,323 @@ test('the catalogue copy merges by id, newest first, and is capped', () => {
     capped.map((entry) => entry.id),
     [4, 3, 2],
   )
+})
+
+test('a book saved on the phone is never pruned out of the catalogue', () => {
+  const rows = [
+    { id: 1, addedAt: 10 },
+    { id: 2, addedAt: 20 },
+    { id: 3, addedAt: 30 },
+    { id: 4, addedAt: 40 },
+  ]
+
+  /* the copy keeps the newest two; the oldest is deleted — unless its bytes
+   * are on this phone, which is why ADR-0039 writes a saved book into the copy
+   * at all. Without the exemption the row went and the file could not open. */
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set([1]), limit: 2 }),
+    [2],
+  )
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set(), limit: 2 }),
+    [1, 2],
+  )
+  /* a saved book is kept even when it is the oldest row by a wide margin: the
+   * prune only takes the rows this phone is not keeping bytes for */
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set([1, 2]), limit: 1 }),
+    [3],
+  )
+})
+
+test('a complete walk deletes what the library no longer has; a partial one deletes nothing', () => {
+  const rows = [
+    { id: 1, addedAt: 10 },
+    { id: 2, addedAt: 20 },
+    { id: 3, addedAt: 30 },
+  ]
+
+  /* every page was walked: a row the walk did not name belongs to a book the
+   * owner deleted on the desktop, so the offline shelf stops offering it */
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set(), walkIds: new Set([1, 3]) }),
+    [2],
+  )
+  /* an incomplete walk (a search, a chip, a page that is not the last) passes
+   * no ids, and then the copy keeps every row inside the limit */
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set() }),
+    [],
+  )
+  /* a walk that no longer names a saved book still does not take it away: the
+   * bytes on this phone are the owner's, not the library's to delete */
+  assert.deepEqual(
+    cataloguePruneIds({ rows, savedIds: new Set([2]), walkIds: new Set([1, 3]) }),
+    [],
+  )
+})
+
+test('the store origin decides replay from reset', () => {
+  /* a fresh install, or a database from before the origin was recorded: the
+   * first stored address claims it and its queue may be replayed */
+  assert.equal(originVerdict(null, 'http://192.168.1.10:8787'), 'claim')
+  /* the rows were written for this address: replay them */
+  assert.equal(
+    originVerdict('http://192.168.1.10:8787', 'http://192.168.1.10:8787'),
+    'same',
+  )
+  /* another library: its book ids mean other books, so nothing here is sent */
+  assert.equal(
+    originVerdict('http://192.168.1.10:8787', 'https://library.example'),
+    'foreign',
+  )
+  /* no stored address to compare against yet */
+  assert.equal(originVerdict('http://192.168.1.10:8787', null), 'unknown')
+  assert.equal(originVerdict(null, null), 'unknown')
+})
+
+test('leaving a server flushes what it owes, and refuses when the queue cannot go', async () => {
+  /* something is queued and the library answers: the pass empties the queue,
+   * and only then is the store cleared */
+  let pending = 2
+  const order: string[] = []
+  const outcome = await leaveServer({
+    pending: async () => pending,
+    flush: async () => {
+      order.push('flush')
+      pending = 0
+      return { pending }
+    },
+    reset: async () => {
+      order.push('clear')
+    },
+  })
+  assert.equal(outcome, 'reset')
+  assert.deepEqual(order, ['flush', 'clear'])
+
+  /* nothing queued: the store is cleared without a request */
+  const idle: string[] = []
+  assert.equal(
+    await leaveServer({
+      pending: async () => 0,
+      flush: async () => {
+        idle.push('flush')
+        return { pending: 0 }
+      },
+      reset: async () => {
+        idle.push('clear')
+      },
+    }),
+    'reset',
+  )
+  assert.deepEqual(idle, ['clear'])
+
+  /* the library could not be reached (the flush answers nothing), or it took
+   * some entries and refused the rest: either way the change is refused and
+   * the queue keeps the only copy of what is still waiting */
+  for (const flush of [
+    async () => null,
+    async () => ({ pending: 2 }),
+  ]) {
+    const refused: string[] = []
+    assert.equal(
+      await leaveServer({
+        pending: async () => 2,
+        flush: async () => {
+          refused.push('flush')
+          return flush()
+        },
+        reset: async () => {
+          refused.push('clear')
+        },
+      }),
+      'refused',
+    )
+    assert.deepEqual(refused, ['flush'])
+  }
+})
+
+test('the owner can discard the queue when the library it belongs to is gone', async () => {
+  const taken: string[] = []
+  const outcome = await leaveServer(
+    {
+      pending: async () => {
+        taken.push('pending')
+        return 3
+      },
+      flush: async () => {
+        taken.push('flush')
+        return null
+      },
+      reset: async () => {
+        taken.push('clear')
+      },
+    },
+    { discardPending: true },
+  )
+
+  /* the library is gone: no pass can ever send those rows, so the owner's
+   * explicit choice goes straight to the clear — a refusal here would leave
+   * the phone addressed to a server that does not exist */
+  assert.equal(outcome, 'reset')
+  assert.deepEqual(taken, ['clear'])
+
+  /* and it stays the destructive path: the default never clears a queue */
+  const kept: string[] = []
+  assert.equal(
+    await leaveServer({
+      pending: async () => 1,
+      flush: async () => null,
+      reset: async () => {
+        kept.push('clear')
+      },
+    }),
+    'refused',
+  )
+  assert.deepEqual(kept, [])
+})
+
+test('a claim that failed is not remembered, so the next pass claims the store', async () => {
+  const address = 'http://192.168.1.10:8787'
+  let origin: string | null = null
+  let puts = 0
+  let clears = 0
+  let reloads = 0
+  let readFails = true
+
+  const steps = {
+    readOrigin: async () => {
+      if (readFails) throw new Error('store is locked')
+      return origin
+    },
+    clear: async () => {
+      clears += 1
+      origin = null
+    },
+    putOrigin: async (claimed: string) => {
+      puts += 1
+      origin = claimed
+    },
+    reload: async () => {
+      reloads += 1
+    },
+  }
+
+  /* the boot pass could not read the store: it says so instead of claiming to
+   * have settled the address, which is what let one transient failure silence
+   * every flush for the life of the process */
+  assert.equal(await reconcileStore(address, steps), 'failed')
+  assert.equal(origin, null)
+  assert.deepEqual([puts, clears, reloads], [0, 0, 0])
+
+  /* the next attempt finds an unclaimed store and claims it */
+  readFails = false
+  assert.equal(await reconcileStore(address, steps), 'claimed')
+  assert.equal(origin, address)
+  assert.deepEqual([puts, clears, reloads], [1, 0, 1])
+
+  /* and once claimed against this address, a pass is a no-op: nothing to
+   * claim means nothing is written and nothing is reloaded */
+  assert.equal(await reconcileStore(address, steps), 'same')
+  assert.deepEqual([puts, clears, reloads], [1, 0, 1])
+})
+
+test('a store of another library is emptied before it is claimed', async () => {
+  const kept: string[] = []
+  let origin: string | null = 'http://192.168.1.10:8787'
+  const outcome = await reconcileStore('https://library.example', {
+    readOrigin: async () => origin,
+    clear: async () => {
+      kept.push('clear')
+      origin = null
+    },
+    putOrigin: async (claimed: string) => {
+      kept.push(`put ${claimed}`)
+      origin = claimed
+    },
+    reload: async () => {
+      kept.push('reload')
+    },
+  })
+
+  /* the other library's rows are emptied first: its queued writes carry book
+   * ids that would land on other books here */
+  assert.equal(outcome, 'cleared')
+  assert.deepEqual(kept, ['clear', 'put https://library.example', 'reload'])
+})
+
+test('the prune deletes in batches no statement can outgrow', () => {
+  /* SQLite before 3.32 — Android 12 and below, and minSdk here is 24 — binds
+   * at most 999 variables, so a 1000-row prune built as one statement failed
+   * inside the walk's transaction and remembered nothing at all */
+  assert.ok(PRUNE_DELETE_BATCH < 999)
+
+  assert.deepEqual(catalogueDeleteBatches([]), [])
+
+  const ids = Array.from({ length: 1200 }, (_, index) => index + 1)
+  const batches = catalogueDeleteBatches(ids)
+  assert.equal(batches.length, 3)
+  for (const batch of batches) {
+    assert.ok(batch.length > 0)
+    assert.ok(batch.length <= PRUNE_DELETE_BATCH)
+  }
+  /* every doomed id is deleted exactly once */
+  assert.deepEqual(batches.flat(), ids)
+
+  /* a prune at the limit itself is one statement today, and stays legal */
+  const full = catalogueDeleteBatches(Array.from({ length: 1000 }, (_, index) => index))
+  assert.ok(full.every((batch) => batch.length <= 999))
+})
+
+test('a full prune issues bounded statements and never deletes a saved book', async () => {
+  /* the copy holds 1200 books and the walk named only the newest: 1000 rows
+   * go in one pass, which is exactly the statement that bound a parameter per
+   * id and failed on Android 12 and below */
+  const rows = Array.from({ length: 1200 }, (_, index) => ({
+    book_id: index + 1,
+    added_at: index + 1,
+  }))
+  const saved = [{ book_id: 1 }]
+  const bound: number[][] = []
+  const deleted: number[] = []
+
+  const prune: PruneExecutor = {
+    getAllAsync: async <Row>(sql: string): Promise<Row[]> =>
+      (sql.includes('saved_book') ? saved : rows) as unknown as Row[],
+    runAsync: async (sql, params) => {
+      /* SQLite < 3.32 answers `too many SQL variables` past 999 */
+      assert.ok(params.length <= 999, `${String(params.length)} bound variables`)
+      assert.match(sql, /^DELETE FROM catalogue WHERE book_id IN \(\?(, \?)+\)$/)
+      bound.push(params)
+      deleted.push(...params)
+    },
+  }
+
+  await pruneCatalogue(prune, new Set([1200]))
+
+  /* 1199 rows are gone (1200 minus the one the walk named) and the saved book
+   * is not among them, however old it is */
+  assert.equal(deleted.length, 1198)
+  assert.ok(!deleted.includes(1))
+  assert.ok(!deleted.includes(1200))
+  assert.equal(new Set(deleted).size, deleted.length)
+  assert.equal(bound.length, 3)
+  assert.ok(bound.every((batch) => batch.length <= PRUNE_DELETE_BATCH))
+
+  /* nothing doomed, nothing deleted */
+  const quiet: PruneExecutor = {
+    getAllAsync: async <Row>(sql: string): Promise<Row[]> =>
+      (sql.includes('saved_book')
+        ? [{ book_id: 1 }]
+        : [
+            { book_id: 1, added_at: 1 },
+            { book_id: 2, added_at: 2 },
+          ]) as unknown as Row[],
+    runAsync: async () => {
+      assert.fail('a prune with nothing doomed must not run a statement')
+    },
+  }
+  await pruneCatalogue(quiet, new Set([1, 2]))
 })
 
 test('a create edited while its request was in flight answers with the whole revision', () => {

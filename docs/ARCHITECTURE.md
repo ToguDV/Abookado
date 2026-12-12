@@ -346,9 +346,13 @@ JitPack for Readium (ADR-0065).
 - **Connection** — Setup takes the server address, Login signs in once with username/password,
   and the app stores the minted device token in the platform secure store (never the password).
   Every call carries `Authorization: Bearer`; a `401` signs the phone out. **Sign out** revokes
-  the token when reachable, forgets it, and keeps the local store. **Change server** forgets the
-  token *and* resets the store (`reset()`): catalogue, positions, annotations, queues and book
-  files all belong to the server that served them.
+  the token when reachable, forgets it, and keeps the local store. **Change server** flushes the
+  queued writes first and refuses the change when they cannot be sent, offering *discard N
+  changes and continue* as the one destructive way past that refusal — for a library that no
+  longer exists, in Settings and in Setup alike (the second is the one that matters when the old
+  address is what stopped the phone) — then forgets the token and resets the store (`reset()`):
+  catalogue, positions, annotations, queues and book files all belong to the server that served
+  them (ADR-0079).
 - **Reader** — EPUB in Readium's navigator, native selection with Moss/Sage/Sand/Opal/Note, highlights as
   Readium decorations, an editable note composer, a filterable annotations panel with the sheet's
   cards (kind icon, place, colour, *Not synced*, excerpt, note, edit/delete), TOC, and settings
@@ -361,24 +365,30 @@ JitPack for Readium (ADR-0065).
   read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). Desktop CFI
   annotations are listed, labelled *Created on the desktop reader*, their note is editable, and
   they are never painted (`mobile/reader/readerLogic.ts`).
-- **Offline (Android only)** — SQLite (`library.db`: catalogue capped at the newest 1000,
+- **Offline (Android only)** — SQLite (`library.db`: a `meta.origin` row naming the server the
+  rows belong to, a catalogue capped at the newest 1000 and never a book saved on the phone,
   positions, annotations, three queues) plus files: a saved book's bytes in `documentDirectory`,
-  an unsaved open's in `cacheDirectory` (evictable, deleted without ceremony). Removing a saved
-  book deletes its file and row only; its position and annotations stay. An annotation change is
-  one exclusive transaction with its queue entry written first, so a kill between the two is a
-  replay, never a silent loss (ADR-0073). Queues flush progress first, then annotation creates,
-  then deletes: one progress entry per book (newest capture wins), a `409` create superseded by a
-  tombstone dropped, a `404` delete counted as done, a `401` stopping the whole flush, other
-  `4xx` dropped as permanent refusals, network/`5xx` keeping their place. A create the library
-  accepted becomes a `live` queue entry the moment a newer copy is still waiting, so the edit
-  replays as a `PATCH` (a second `POST` would answer with the stored copy and change nothing).
-  A refused create keeps its row and text marked unsent, and the pass is reported (*Sync now*
-  says how many were refused and what happened to each — kept here, coming back on the next
-  refresh, or discarded — how many another device removed, and how many are still waiting once
-  the pass drained the queues). Triggers: app foreground, session landing, mount, the network
-  coming back, and every 30 s while a write is queued — the platform's
+  an unsaved open's in `cacheDirectory` (evictable, deleted without ceremony). The origin decides
+  replay from reset: a flush only posts to the server the rows were written for, and a store
+  claimed by another address is left behind rather than replayed into it (ADR-0079). Removing a
+  saved book deletes its file and row only; its position and annotations stay. An annotation
+  change is one exclusive transaction with its queue entry written first, so a kill between the
+  two is a replay, never a silent loss (ADR-0073). Queues flush progress first, then annotation
+  creates, then deletes: one progress entry per book (newest capture wins), a `409` create
+  superseded by a tombstone dropped, a `404` delete counted as done, a `401` stopping the whole
+  flush, other `4xx` dropped as permanent refusals, network/`5xx` keeping their place. A create
+  the library accepted becomes a `live` queue entry the moment a newer copy is still waiting, so
+  the edit replays as a `PATCH` (a second `POST` would answer with the stored copy and change
+  nothing). A refused create keeps its row and text marked unsent, and the pass is reported
+  (*Sync now* says how many were refused and what happened to each — kept here, coming back on
+  the next refresh, or discarded — how many another device removed, and how many are still
+  waiting once the pass drained the queues). Triggers: app foreground, session landing, mount, the
+  network coming back, and every 30 s while a write is queued — the platform's
   internet flag is not evidence about the library, so a pass is attempted whenever there is a
-  session (`mobile/lib/offline/`, ADR-0073).
+  session (`mobile/lib/offline/`, ADR-0073). A catalogue row is deleted when the copy passes its
+  bound or when a walk of the whole library (an unfiltered shelf paged to its last page) no
+  longer names it, in batches of at most 500 ids per statement so a full prune stays inside
+  SQLite's bound-variable ceiling on older devices; a saved book is never deleted (ADR-0079).
 - **Visual system** — `scripts/make-mobile-tokens.mjs` generates `mobile/theme/tokens.ts` from
   `src/lib/palette.json`, the `:root`/`.dark` blocks of `src/index.css` and `tailwind.config.js`;
   `scripts/check-tokens.mjs` scans `mobile/` too (hex, `[NNpx]`, `text-[`, `shadow-[`, numeric
@@ -636,7 +646,9 @@ this list by number.
    `count`/`sum` — ~0.2 ms at 3,000 books — and the first page's keyset is O(page) by
    construction. The phone's catalogue copy (SQLite, merged by book id) keeps the newest 1000
    books this device has seen, so a cold offline boot on Android shows a smaller shelf than the
-   library; paging past the bound drops a book from the copy. The web has no such copy any more.
+   library; paging past the bound drops a book from the copy, unless its bytes are saved on the
+   phone — and a walk that reaches the last page deletes the rows of books the library no longer
+   has (ADR-0079). The web has no such copy any more.
 
 5. PDF annotations on Android. The phone opens PDFs read-only: Android's PDF navigator exposes
    no selection, so there are no highlights or notes there, only bookmarks and the standing

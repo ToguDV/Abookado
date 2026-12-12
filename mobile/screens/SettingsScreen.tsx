@@ -216,28 +216,63 @@ export function SettingsScreen(): JSX.Element {
   }
 
   function confirmForgetServer() {
+    const queued = offline.pendingCount
     Alert.alert(
       'Change server?',
-      'This phone forgets the address, its token, and every book saved for offline from this server.',
+      queued > 0
+        ? `${formatCount(queued, 'change is', 'changes are')} still waiting to sync. This phone tries to send ${queued === 1 ? 'it' : 'them'} first, and will not change servers if it cannot — the queue is the only copy of ${queued === 1 ? 'that change' : 'those changes'}.`
+        : 'This phone forgets the address, its token, and every book saved for offline from this server.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Change server',
           style: 'destructive',
           onPress: () => {
-            /* Downloads and queued writes belong to the server being left: a
-               new address is a different library, never a merge of two. */
-            void (async () => {
-              try {
-                await offline.reset()
-              } finally {
-                await forgetServer()
-              }
-            })()
+            void changeServer()
           },
         },
       ],
     )
+  }
+
+  async function changeServer(discardPending = false) {
+    /* Downloads and queued writes belong to the server being left: they are
+       flushed first, and a pass that cannot send them refuses the change
+       rather than deleting the only copy of a write (ADR-0079). */
+    let report: Awaited<ReturnType<typeof offline.reset>>
+    try {
+      report = await offline.reset({ discardPending })
+    } catch {
+      Alert.alert(
+        'The phone could not leave this server',
+        'The offline store could not be cleared, so the address was kept. Nothing has been removed; try again.',
+      )
+      return
+    }
+
+    if (report.outcome === 'refused') {
+      /* The refusal is the safe answer while the library exists, but it is not
+         a lock-out: the owner is the only one who knows the library is gone,
+         so the same alert offers to lose the queue by name and by count. */
+      const queued = report.pending
+      Alert.alert(
+        'Queued changes could not be sent',
+        `${formatCount(queued, 'change is', 'changes are')} still waiting for this library. Connect to it and use Sync now to send ${queued === 1 ? 'it' : 'them'}, or discard ${queued === 1 ? 'it' : 'them'} and change servers anyway — what is still queued exists only on this phone.`,
+        [
+          { text: 'Keep them', style: 'cancel' },
+          {
+            text: `Discard ${formatCount(queued, 'change', 'changes')} and continue`,
+            style: 'destructive',
+            onPress: () => {
+              void changeServer(true)
+            },
+          },
+        ],
+      )
+      return
+    }
+
+    await forgetServer()
   }
 
   async function syncNow() {

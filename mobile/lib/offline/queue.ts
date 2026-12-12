@@ -121,7 +121,9 @@ export function mergeQueuedProgress(
  * How many books the catalogue copy on this device keeps: past this, the
  * newest ones this device has seen stay. The web snapshot was bounded by
  * `localStorage`; here the bound is a reading decision, not a storage one,
- * so an offline shelf cannot grow without limit.
+ * so an offline shelf cannot grow without limit. A book whose bytes this
+ * phone keeps is not counted against it — the copy exists so a saved book
+ * opens offline (ADR-0039, ADR-0079).
  */
 export const CATALOGUE_LIMIT = 1000
 
@@ -137,6 +139,78 @@ export function mergeCatalogueBooks(
   return [...byId.values()]
     .sort((left, right) => right.addedAt - left.addedAt || right.id - left.id)
     .slice(0, limit)
+}
+
+/** One catalogue row, as the prune rule reads it. */
+export type CatalogueRow = { id: number; addedAt: number }
+
+export type CataloguePruneInput = {
+  /** Every catalogue row on this phone. */
+  rows: ReadonlyArray<CatalogueRow>
+  /** Book ids whose bytes this phone is keeping. */
+  savedIds: ReadonlySet<number>
+  limit?: number
+  /**
+   * The ids a walk of the **whole** library answered. Only a walk that reached
+   * its last page is authoritative; a search or a chip answers a subset and
+   * passes nothing here.
+   */
+  walkIds?: ReadonlySet<number>
+}
+
+/**
+ * The catalogue rows to delete. A book saved on this phone is never one of
+ * them: ADR-0039 writes it into the copy so the Offline shelf can find it,
+ * and a prune that ignored that promise left the bytes on the phone with no
+ * row to open them from. Past `CATALOGUE_LIMIT` only the newest survive, and
+ * a complete walk is authoritative — a row it did not name is a book the
+ * library no longer has (ADR-0079).
+ */
+export function cataloguePruneIds(input: CataloguePruneInput): number[] {
+  const limit = input.limit ?? CATALOGUE_LIMIT
+  const newest = [...input.rows]
+    .sort((left, right) => right.addedAt - left.addedAt || right.id - left.id)
+    .slice(0, limit)
+  const kept = new Set(newest.map((row) => row.id))
+  const doomed = new Set<number>()
+
+  for (const row of input.rows) {
+    if (input.savedIds.has(row.id)) continue
+    if (!kept.has(row.id)) {
+      doomed.add(row.id)
+      continue
+    }
+    /* a complete walk saw every id the library still has: one it did not name
+     * is gone, wherever it sits in the newest-1000 order */
+    if (input.walkIds !== undefined && !input.walkIds.has(row.id)) {
+      doomed.add(row.id)
+    }
+  }
+
+  return [...doomed].sort((left, right) => left - right)
+}
+
+/**
+ * How many ids one `DELETE … WHERE book_id IN (…)` binds. SQLite's ceiling on
+ * the number of bound variables is a build property, not a constant: 999 before
+ * 3.32, which is what Android 12 and below ship, and `minSdk` here is 24. A
+ * 1000-row prune bound one parameter per id and failed there — inside the
+ * transaction that was also storing the page, so the walk silently remembered
+ * nothing at all. The delete therefore goes in bounded batches (ADR-0079).
+ */
+export const PRUNE_DELETE_BATCH = 500
+
+/**
+ * The delete split into batches no statement is allowed to exceed. Every id
+ * lands in exactly one batch, and no batch is empty, so a statement is never
+ * built with a dangling `IN ()`.
+ */
+export function catalogueDeleteBatches(ids: ReadonlyArray<number>): number[][] {
+  const batches: number[][] = []
+  for (let start = 0; start < ids.length; start += PRUNE_DELETE_BATCH) {
+    batches.push(ids.slice(start, start + PRUNE_DELETE_BATCH))
+  }
+  return batches
 }
 
 /* ------------------------------------------------------------ annotations -- */
@@ -442,6 +516,131 @@ export function refusalsOf(
 /** How many queued writes the library refused for good in one pass. */
 export function refusedCount(refusals: Refusals): number {
   return refusals.kept + refusals.removals + refusals.positions
+}
+
+/* ------------------------------------------------------------ the origin -- */
+
+/**
+ * What the address the phone stores means for the rows already in the store.
+ *
+ * - `claim` — the store has never recorded a server: a fresh install, or one
+ *   from before the origin was written. The stored address becomes its
+ *   origin, and whatever is queued may be replayed against it.
+ * - `same` — the rows were written for this address, so the queue is its.
+ * - `foreign` — they belong to another library, where a book id meant another
+ *   book. They are never replayed here; the store is left behind instead
+ *   (ADR-0079).
+ * - `unknown` — there is no stored address to compare against yet.
+ */
+export type OriginVerdict = 'claim' | 'same' | 'foreign' | 'unknown'
+
+export function originVerdict(
+  stored: string | null,
+  address: string | null,
+): OriginVerdict {
+  if (address === null) return 'unknown'
+  if (stored === null) return 'claim'
+  return stored === address ? 'same' : 'foreign'
+}
+
+/** What leaving a server did: the store is empty, or the change was refused. */
+export type ResetOutcome = 'reset' | 'refused'
+
+export type LeaveServerSteps = {
+  /** How many queued writes the store holds right now. */
+  pending(): Promise<number>
+  /** The flush, answering what it left queued; `null` when it could not run. */
+  flush(): Promise<{ pending: number } | null>
+  /** Empties the store. Only ever called once nothing is waiting. */
+  reset(): Promise<void>
+}
+
+export type LeaveServerOptions = {
+  /**
+   * The owner has confirmed that the queued writes are lost: they belong to a
+   * library that is gone (a destroyed box, an address nothing can answer
+   * again), so the flush can never drain them and the refusal would lock the
+   * phone to a server that no longer exists. The destructive path only, taken
+   * from a confirmation that names the count (ADR-0079).
+   */
+  discardPending?: boolean
+}
+
+/**
+ * Leaving a server is not the moment to lose a write (ADR-0079). A queued
+ * write belongs to the server being left, so it is flushed first, and the
+ * store is emptied only when the pass left nothing behind. A change that
+ * cannot send them is **refused**: the queue keeps the only copy until the
+ * owner reconnects and tries again, and the screen says how many are waiting.
+ *
+ * The one way past the refusal is the owner's explicit `discardPending` — the
+ * library is gone, so nothing else could ever send those rows, and a setting
+ * that cannot be changed is worse than a write that cannot be sent.
+ */
+export async function leaveServer(
+  steps: LeaveServerSteps,
+  options: LeaveServerOptions = {},
+): Promise<ResetOutcome> {
+  if (options.discardPending !== true) {
+    const queued = await steps.pending()
+    if (queued > 0) {
+      const result = await steps.flush()
+      if (result === null) return 'refused'
+      if ((await steps.pending()) > 0) return 'refused'
+    }
+  }
+  await steps.reset()
+  return 'reset'
+}
+
+/* -------------------------------------------------------- reconciliation -- */
+
+/** What one reconciliation pass settled, and whether it finished at all. */
+export type ReconcileOutcome = 'same' | 'claimed' | 'cleared' | 'failed'
+
+export type ReconcileSteps = {
+  /** The origin the store records, read fresh: the store is the truth. */
+  readOrigin(): Promise<string | null>
+  /** Empties the rows and the bytes of another library. */
+  clear(): Promise<void>
+  /** Records the address the store now belongs to. */
+  putOrigin(origin: string): Promise<void>
+  /** Re-reads the store into the screen once it has been settled. */
+  reload(): Promise<void>
+}
+
+/**
+ * Makes the store's recorded origin agree with the address the phone stores:
+ * `same` when they already agree, `claimed` when an unclaimed store (a fresh
+ * install, or a database from before this ADR) was claimed, `cleared` when the
+ * rows belonged to another library and were emptied before the claim, and
+ * `failed` when the store could not be read or written.
+ *
+ * **Only a pass that finished may be remembered as done.** The caller marks
+ * the address reconciled on anything but `failed`, so a locked or busy store at
+ * boot is retried by the next flush instead of silencing every queue for the
+ * life of the process (ADR-0079). `same` writes nothing and reloads nothing:
+ * there is nothing to claim.
+ */
+export async function reconcileStore(
+  address: string,
+  steps: ReconcileSteps,
+): Promise<ReconcileOutcome> {
+  try {
+    const stored = await steps.readOrigin()
+    const verdict = originVerdict(stored, address)
+    if (verdict === 'same') return 'same'
+    /* `address` is a string here, so the only verdicts left are claim and
+     * foreign; anything else means the comparison itself did not happen */
+    if (verdict === 'unknown') return 'failed'
+
+    if (verdict === 'foreign') await steps.clear()
+    await steps.putOrigin(address)
+    await steps.reload()
+    return verdict === 'foreign' ? 'cleared' : 'claimed'
+  } catch {
+    return 'failed'
+  }
 }
 
 /* ----------------------------------------------------------- store epochs -- */
