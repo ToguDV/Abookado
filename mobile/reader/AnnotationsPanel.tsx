@@ -29,7 +29,6 @@ import { fonts } from '../theme/fonts'
 import {
   annotationPlaceLabel,
   hexForAnnotationColor,
-  isLocatorAnnotation,
 } from './readerLogic'
 
 type KindFilter = 'all' | 'bookmark' | 'highlight' | 'note'
@@ -66,9 +65,10 @@ export type AnnotationsPanelProps = {
  * quoted in the display face and the note in its own bubble. Filters carry
  * their own counts, the way `AnnotationsPanel` does on the web.
  *
- * A CFI row (made on the desktop reader) is listed but not jumpable: this
- * engine cannot resolve another engine's position (ADR-0066), and a dead
- * "Go to" is worse than a card that says where it came from.
+ * Every card goes to its place and every card names a chapter or a page: where
+ * a note was made is not the owner's problem, so nothing here says it
+ * (ADR-0083). A row written by the web reader is placed by the chapter its CFI
+ * names, and the jump searches for its excerpt inside that chapter.
  */
 export function AnnotationsPanel({
   annotations,
@@ -195,7 +195,6 @@ export function AnnotationsPanel({
             const kind = KIND[annotation.kind]
             const KindIcon = kind.icon
             const place = annotationPlaceLabel(annotation, positions, format)
-            const jumpable = isLocatorAnnotation(annotation)
             const waiting = pending.has(annotation.id)
 
             return (
@@ -312,48 +311,34 @@ export function AnnotationsPanel({
                     gap: space.sm,
                   }}
                 >
-                  {jumpable ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Go to ${kind.label.toLowerCase()}`}
-                      onPress={() => onJump(annotation)}
-                      style={({ pressed }) => [
-                        {
-                          minHeight: space['5xl'],
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: space.xs,
-                          paddingHorizontal: space.sm,
-                          borderRadius: radius.full,
-                        },
-                        pressed && { opacity: 0.7 },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          color: colors['ink-soft'],
-                          fontFamily: fonts.body,
-                          fontSize: type.meta.fontSize,
-                          lineHeight: type.meta.lineHeight,
-                        }}
-                      >
-                        Go to page
-                      </Text>
-                      <ArrowRight size={space.md} color={colors['ink-soft']} aria-hidden />
-                    </Pressable>
-                  ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Go to ${kind.label.toLowerCase()}`}
+                    onPress={() => onJump(annotation)}
+                    style={({ pressed }) => [
+                      {
+                        minHeight: space['5xl'],
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: space.xs,
+                        paddingHorizontal: space.sm,
+                        borderRadius: radius.full,
+                      },
+                      pressed && { opacity: 0.7 },
+                    ]}
+                  >
                     <Text
                       style={{
-                        flexShrink: 1,
-                        color: colors['ink-muted'],
+                        color: colors['ink-soft'],
                         fontFamily: fonts.body,
-                        fontSize: type.eyebrow.fontSize,
-                        lineHeight: type.eyebrow.lineHeight,
+                        fontSize: type.meta.fontSize,
+                        lineHeight: type.meta.lineHeight,
                       }}
                     >
-                      Created on the desktop reader
+                      Go to page
                     </Text>
-                  )}
+                    <ArrowRight size={space.md} color={colors['ink-soft']} aria-hidden />
+                  </Pressable>
 
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                     {annotation.kind !== 'bookmark' ? (

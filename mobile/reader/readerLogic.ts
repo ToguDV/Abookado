@@ -2,9 +2,12 @@
  * The native reader's pure decisions: no React, no SQLite, no storage, so
  * every rule below can be exercised in plain Node.
  *
- * The dialect here is the locator, never the desktop CFI: a saved position
- * or annotation whose `dialect` is not `'locator'` belongs to the web
- * reader and is carried through only to be labelled, never interpreted.
+ * The dialect here is the locator: this reader's own positions, its own
+ * annotations, the rows it writes. A position or annotation whose `dialect`
+ * is not `'locator'` was written by the web reader, and only one thing in a
+ * CFI means anything here — the spine item it names, which is the chapter
+ * both engines call `section` (ADR-0066, ADR-0083). The rest of the string is
+ * character offsets inside another engine's layout and is never interpreted.
  *
  * Two measured facts about react-native-readium 5.3.0 (Readium 3.3.0)
  * shape this file:
@@ -80,6 +83,31 @@ export function selectionDraftForAction(
 
 /** The server caps an excerpt at 4000 characters (`server/reader/routes.ts`). */
 export const EXCERPT_MAX_LENGTH = 4000
+
+/** How much of a passage is a search phrase rather than a paragraph. */
+const SEARCH_QUERY_MAX_LENGTH = 80
+
+/**
+ * The phrase to search for on the way to a row made by the other engine: the
+ * opening of its excerpt, cut at a word boundary. Readium searches text, so a
+ * sentence lands on the passage itself; a single word matches every page it
+ * appears on and is refused, which leaves the chapter the CFI names as the
+ * answer instead of a guess.
+ */
+export function searchQueryForExcerpt(
+  excerpt: string | null | undefined,
+): string | null {
+  const words = (excerpt ?? '').trim().split(/\s+/).filter((word) => word.length > 0)
+  const first = words[0] ?? ''
+  if (words.length < 2 || first.length > SEARCH_QUERY_MAX_LENGTH) return null
+
+  let query = first
+  for (const word of words.slice(1)) {
+    if (query.length + 1 + word.length > SEARCH_QUERY_MAX_LENGTH) break
+    query = `${query} ${word}`
+  }
+  return query.length >= 8 ? query : null
+}
 
 /** An excerpt trimmed to the route's cap, or `undefined` when there is none. */
 export function excerptForSelection(selectedText: string): string | undefined {
@@ -160,9 +188,75 @@ export function serializeLocator(locator: Locator): string {
   })
 }
 
-/** True when the row was written by a locator reader (this one), not the desktop. */
-export function isLocatorAnnotation(annotation: ReaderAnnotation): boolean {
-  return locatorForAnnotation(annotation) !== null
+/** A CFI step without its assertions: `4[chap01ref;b=1]` -> `4`. */
+function cfiStep(step: string): string {
+  const bracket = step.indexOf('[')
+  return bracket === -1 ? step : step.slice(0, bracket)
+}
+
+/**
+ * The spine index a CFI names, or `null` when the string is not one.
+ *
+ * A CFI opens at the package document and steps to the spine's own `itemref`
+ * list — `/6/N`, the N-th itemref, which is `2 * (index + 1)` — and then
+ * leaves the package for the resource at `!`. That single number is the
+ * chapter both engines write into `section` (ADR-0066, ADR-0077), so a row
+ * made by the other engine can name its chapter here without this reader
+ * understanding anything else about the position (ADR-0083).
+ */
+export function cfiSpineIndex(cfi: string): number | null {
+  if (!cfi.startsWith('epubcfi(') || !cfi.endsWith(')')) return null
+  const body = cfi.slice('epubcfi('.length, -1)
+  /* the package part, before the `!` that leaves it for the resource */
+  const inPackage = body.split('!')[0] ?? ''
+  const steps = inPackage.split('/').filter((step) => step.length > 0)
+  if (steps.length < 2) return null
+  if (cfiStep(steps[0] ?? '') !== '6') return null
+
+  const ordinal = Number.parseInt(cfiStep(steps[1] ?? ''), 10)
+  if (!Number.isSafeInteger(ordinal) || ordinal < 2 || ordinal % 2 !== 0) return null
+  return ordinal / 2 - 1
+}
+
+/**
+ * The locator a CFI names, as near as this engine can get: the chapter it sits
+ * in, at that chapter's first position. The CFI's offsets describe another
+ * engine's layout and mean nothing here; its excerpt does, and the reader
+ * searches for that phrase on its way to the passage (`searchQueryForExcerpt`).
+ */
+export function locatorForCfi(
+  cfi: string,
+  positions: Locator[],
+  format: BookFormat,
+): Locator | null {
+  const index = cfiSpineIndex(cfi)
+  if (index === null) return null
+
+  /* a PDF's positions are its pages, one per spine item, so the index is the
+     page — the same thing `section` means in that format */
+  if (format === 'pdf') return positions[index] ?? null
+
+  const href = readingOrderForPositions(positions)[index]
+  if (href === undefined) return null
+  const first = positions.find(
+    (position) => hrefWithoutFragment(position.href) === href,
+  )
+  return first ?? { href, type: fallbackLocatorType(format) }
+}
+
+/**
+ * Where an annotation is, in this reader's vocabulary: its own locator when it
+ * has one, else the chapter the other engine's CFI names, else `null` — a row
+ * this copy of the book cannot place at all. There is no third case to
+ * report: a card says where the note is, never which device made it
+ * (ADR-0083).
+ */
+export function annotationLocator(
+  annotation: ReaderAnnotation,
+  positions: Locator[],
+  format: BookFormat,
+): Locator | null {
+  return locatorForAnnotation(annotation) ?? locatorForCfi(annotation.cfi, positions, format)
 }
 
 /** A local path as a `file://` URL, which is what `ReadiumView` is handed. */
@@ -340,17 +434,17 @@ export function positionLabel(locator: Locator | null, positionsLength: number):
 
 /**
  * Where an annotation sits, in the same words the web reader uses: a PDF gives
- * a page, an EPUB a chapter. A CFI row was made by foliate on another device;
- * this engine cannot resolve it, so it is labelled as a desktop row instead of
- * pretending to be chapter one.
+ * a page, an EPUB a chapter. A CFI row is placed by the chapter its spine item
+ * names, so every card answers the same way whatever device wrote it
+ * (ADR-0083); only a row this copy of the book cannot place says `—`.
  */
 export function annotationPlaceLabel(
   annotation: ReaderAnnotation,
   positions: Locator[],
   format: BookFormat,
 ): string {
-  const locator = locatorForAnnotation(annotation)
-  if (locator === null) return 'Desktop'
+  const locator = annotationLocator(annotation, positions, format)
+  if (locator === null) return '—'
   const section = sectionForLocator(positions, locator, format)
   return format === 'pdf' ? `p. ${section + 1}` : `Ch. ${section + 1}`
 }
@@ -371,9 +465,9 @@ export function bookmarkAtLocator(
 
 /**
  * The decorations to paint: one `annotations` group holding this dialect's
- * highlights and notes. Bookmarks are listed, never painted, and desktop
- * (CFI) rows are skipped whatever their kind — Readium could not place
- * them and the reader must not pretend otherwise.
+ * highlights and notes. Bookmarks are listed, never painted, and a row made by
+ * the other engine is skipped whatever its kind — its position is a CFI, and
+ * Readium could not place it without searching for its excerpt (ADR-0083).
  */
 export function buildDecorations(annotations: ReaderAnnotation[]): DecorationGroup[] {
   const decorations = annotations.flatMap((annotation) => {

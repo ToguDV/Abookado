@@ -4,14 +4,18 @@ import test from 'node:test'
 import type { Locator } from 'react-native-readium'
 import type { ReaderAnnotation } from '../../shared/reader.ts'
 import {
+  annotationLocator,
   annotationPlaceLabel,
   bookmarkAtLocator,
   buildDecorations,
+  cfiSpineIndex,
+  locatorForCfi,
   locatorKey,
   parseLocator,
   positionIndexForLocator,
   positionLabel,
   sameLocator,
+  searchQueryForExcerpt,
   sectionForLocator,
   sectionIndexForLocator,
   serializeLocator,
@@ -124,7 +128,72 @@ test('an annotation place names a chapter for an EPUB and a page for a PDF', () 
   assert.equal(annotationPlaceLabel(page, pages, 'pdf'), 'p. 3')
 
   const desktop = annotation('desktop', { dialect: 'cfi', cfi: 'epubcfi(/6/4!/4/2)' })
-  assert.equal(annotationPlaceLabel(desktop, positions, 'epub'), 'Desktop')
+  assert.equal(annotationPlaceLabel(desktop, positions, 'epub'), 'Ch. 2')
+})
+
+test('a CFI names its chapter by the spine item it steps to', () => {
+  assert.equal(cfiSpineIndex('epubcfi(/6/4!/4/2,/1:0,/1:24)'), 1)
+  assert.equal(cfiSpineIndex('epubcfi(/6/2[chap01ref]!/4/2/2)'), 0)
+  /* the assertions are ids and parameters, never the ordinal */
+  assert.equal(cfiSpineIndex('epubcfi(/6/8[chap04;b=2]!/4)'), 3)
+  /* a fixed-layout page is the base CFI: the spine item alone */
+  assert.equal(cfiSpineIndex('epubcfi(/6/14)'), 6)
+
+  /* everything below is a position this reader cannot place: an offset inside
+     a document, an itemref ordinal that is not one (`/6/N` is even), a step
+     that is not the spine's list, another dialect entirely */
+  assert.equal(cfiSpineIndex('epubcfi(/4/2/2:0)'), null)
+  assert.equal(cfiSpineIndex('epubcfi(/6/3!/4)'), null)
+  assert.equal(cfiSpineIndex('epubcfi(/6/0!/4)'), null)
+  assert.equal(cfiSpineIndex('{"href":"ch1.xhtml"}'), null)
+  assert.equal(cfiSpineIndex('epubcfi(/6/4!/4'), null)
+  assert.equal(cfiSpineIndex(''), null)
+})
+
+test('a desktop CFI is placed at its chapter, in either format', () => {
+  const positions = [
+    locator('ch1.xhtml', 1),
+    locator('ch1.xhtml', 2),
+    locator('ch2.xhtml', 3),
+  ]
+  const desktop = annotation('desktop', {
+    dialect: 'cfi',
+    cfi: 'epubcfi(/6/4!/4/2/2,/1:0,/1:24)',
+  })
+
+  const chapter = annotationLocator(desktop, positions, 'epub')
+  assert.equal(chapter?.href, 'ch2.xhtml')
+  assert.equal(sectionForLocator(positions, chapter!, 'epub'), 1)
+  /* a row this book cannot place says so, rather than being chapter one */
+  assert.equal(locatorForCfi('epubcfi(/6/40!/4)', positions, 'epub'), null)
+  assert.equal(locatorForCfi('not a cfi', positions, 'epub'), null)
+  assert.equal(annotationLocator(desktop, [], 'epub'), null)
+  assert.equal(
+    annotationPlaceLabel(annotation('far', { dialect: 'cfi', cfi: 'epubcfi(/6/40!/4)' }), positions, 'epub'),
+    '—',
+  )
+
+  /* a PDF's positions are its pages, one per spine item: the index is the page */
+  const pages = [locator('book.pdf', 1), locator('book.pdf', 2), locator('book.pdf', 3)]
+  const page = annotation('page', { dialect: 'cfi', cfi: 'epubcfi(/6/6)' })
+  assert.equal(locatorForCfi(page.cfi, pages, 'pdf')?.locations?.position, 3)
+  assert.equal(annotationPlaceLabel(page, pages, 'pdf'), 'p. 3')
+})
+
+test('the phrase to search for is the opening of the excerpt, never one word', () => {
+  assert.equal(searchQueryForExcerpt(null), null)
+  assert.equal(searchQueryForExcerpt('   '), null)
+  /* one word matches every page it appears on: the chapter is the better answer */
+  assert.equal(searchQueryForExcerpt('passage'), null)
+  assert.equal(searchQueryForExcerpt('a b'), null)
+
+  assert.equal(searchQueryForExcerpt('slow machine'), 'slow machine')
+  assert.equal(
+    searchQueryForExcerpt(
+      'A library is a slow machine: it remembers where you stopped and waits there, patiently.',
+    ),
+    'A library is a slow machine: it remembers where you stopped and waits there,',
+  )
 })
 
 test('decorations paint this dialect only: no bookmarks, no desktop CFIs', () => {

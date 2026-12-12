@@ -263,9 +263,10 @@ edits/deletes them (ADR-0034); the list arrives in pages of 200 and the client w
 book with a thousand notes is bounded answers rather than one (ADR-0047). A CFI is never reused
 across books (ADR-0010, ADR-0022). The Android reader writes positions in a second dialect —
 Readium locators, in the `dialect` column. A locator progress is resumed by its `fraction`, never
-resolved as a CFI; a locator annotation is listed as *From Android* and painted by finding its
-selected text in the section and deriving a CFI in memory, with the whole-book fraction as the
-fallback (ADR-0066, ADR-0072).
+resolved as a CFI; a locator annotation is placed by the chapter its resource names and painted by
+finding its selected text in that section and deriving a CFI in memory, with the whole-book
+fraction as the fallback (ADR-0066, ADR-0072, ADR-0083). No card in the drawer says which device
+made a note: the place, the excerpt, the note and *Go to page* read the same for both.
 
 ### The Android app
 
@@ -300,11 +301,12 @@ desktop app* (ADR-0066).
 
 Positions cross between engines in two dialects: the web writes CFIs, the phone writes Readium
 locators as JSON in the same `cfi` column with `dialect: 'locator'`. A stored row is one dialect;
-the other reader never interprets its string. The web lists locator annotations as *From Android*
-and paints the ones whose selected text it can find, deriving a CFI in memory; the phone lists
-desktop CFI annotations labelled *Created on the desktop reader* without painting them. Both
-resume a position by `fraction`/`section` and capture time, which is how the two converge
-(ADR-0066, ADR-0072).
+the other reader reads as much of it as it can, and no card says which device wrote the note
+(ADR-0083). The web places a locator row by its chapter and paints the ones whose selected text it
+can find, deriving a CFI in memory; the phone places a CFI row by the spine item its `/6/N` step
+names and jumps to the passage by searching for its excerpt inside that chapter. Both resume a
+position by `fraction`/`section` and capture time, which is how the two converge (ADR-0066,
+ADR-0072).
 
 Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
 directory; an open that was never saved lands in the cache directory instead. Catalogue,

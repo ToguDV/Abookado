@@ -20,11 +20,12 @@
  * position the owner captured.
  *
  * Highlights and notes are the selection menu's: five actions, coloured from
- * the brand palette, painted as one `annotations` decoration group. Desktop
- * (CFI) annotations are never painted; the panel lists them and says where
- * they were made. A PDF's navigator is not selectable on Android
- * (`capabilities.selection` is false for it), so a PDF gets no selection menu
- * and a persistent sentence saying why.
+ * the brand palette, painted as one `annotations` decoration group. A row the
+ * web reader wrote carries a CFI, which is another engine's coordinates: it is
+ * listed with its chapter, and jumping to it searches for its excerpt inside
+ * that chapter before falling back to its start (ADR-0083). A PDF's navigator
+ * is not selectable on Android (`capabilities.selection` is false for it), so a
+ * PDF gets no selection menu and a persistent sentence saying why.
  */
 import {
   useCallback,
@@ -101,6 +102,7 @@ import { fonts } from '../theme/fonts'
 import { borderWidth, tracking, useTheme } from '../theme'
 import { AnnotationsPanel } from './AnnotationsPanel'
 import {
+  annotationLocator,
   bookmarkAtLocator,
   buildDecorations,
   clampReaderSettings,
@@ -109,7 +111,9 @@ import {
   fallbackLocatorType,
   flattenToc,
   fractionForLocator,
+  hrefWithoutFragment,
   locatorForAnnotation,
+  locatorForCfi,
   locatorKey,
   nearestPositionToFraction,
   parseLocator,
@@ -118,6 +122,7 @@ import {
   positionLabel,
   readerPreferences,
   sameLocator,
+  searchQueryForExcerpt,
   sectionForLocator,
   selectionDraftForAction,
   selectionSupported,
@@ -981,10 +986,82 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     viewRef.current?.goTo(locator)
   }, [])
 
-  const goToAnnotation = useCallback((annotation: ReaderAnnotation) => {
-    const locator = locatorForAnnotation(annotation)
-    if (locator !== null) goToLocator(locator)
-  }, [goToLocator])
+  /**
+   * Takes the owner to an annotation, whatever engine wrote it (ADR-0083).
+   *
+   * A locator is the place itself. A CFI is another engine's coordinates: all
+   * this reader knows of it is the chapter its spine item names, so it goes
+   * there — and, when the row quotes a passage, searches for that phrase inside
+   * that chapter first, which lands on the passage rather than the chapter's
+   * first page. A search that finds nothing, or a bookmark with no text to look
+   * for, still lands on the chapter's start.
+   */
+  const goToAnnotation = useCallback(
+    (annotation: ReaderAnnotation) => {
+      const saved = locatorForAnnotation(annotation)
+      if (saved !== null) {
+        goToLocator(saved)
+        return
+      }
+
+      const view = viewRef.current
+      const chapter = locatorForCfi(
+        annotation.cfi,
+        positionsRef.current,
+        bookRef.current.format,
+      )
+      const quote = searchQueryForExcerpt(annotation.excerpt)
+      setPanel(null)
+      setSelectedAnnotation(null)
+
+      const nowhere = (): void => {
+        setActionFailure('This note points at a place this copy of the book does not have.')
+      }
+
+      if (view === null) return
+      const land = (target: Locator | null): void => {
+        if (target === null) {
+          nowhere()
+          return
+        }
+        if (viewRef.current !== view) return
+        try {
+          view.goTo(target)
+        } catch {
+          /* the view was torn down under the tap */
+        }
+      }
+
+      if (quote === null) {
+        land(chapter)
+        return
+      }
+
+      void (async () => {
+        let hit: Locator | undefined
+        try {
+          const page = await view.search(quote)
+          const wanted = chapter === null ? null : hrefWithoutFragment(chapter.href)
+          hit = page.isSupported
+            ? page.results.find(
+                (result) =>
+                  wanted === null || hrefWithoutFragment(result.locator.href) === wanted,
+              )?.locator
+            : undefined
+        } catch {
+          hit = undefined
+        } finally {
+          try {
+            view.cancelSearch()
+          } catch {
+            /* the iterator was already released, or the view is gone */
+          }
+        }
+        land(hit ?? chapter)
+      })()
+    },
+    [goToLocator],
+  )
 
   const createBookmark = useCallback(() => {
     const locator = currentLocatorRef.current
@@ -1788,12 +1865,12 @@ function AnnotationDetail({
   onDelete: () => void
 }): JSX.Element {
   const { colors, type, radius, space } = useTheme()
-  const locator = locatorForAnnotation(annotation)
+  const locator = annotationLocator(annotation, positions, format)
   const section =
-    locator === null ? 0 : sectionForLocator(positions, locator, format)
+    locator === null ? null : sectionForLocator(positions, locator, format)
   const place =
-    locator === null
-      ? 'Created on the desktop reader'
+    section === null
+      ? 'Not in this copy'
       : format === 'pdf'
         ? `Page ${section + 1}`
         : `Chapter ${section + 1}`
