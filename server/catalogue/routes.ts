@@ -158,6 +158,18 @@ export function registerBookRoutes(
 ) {
   const guard = requireSession(db, config, now)
 
+  /**
+   * The row is already committed by the time a file goes away, so a failed
+   * unlink cannot undo the request — but it must not pass for a clean one either:
+   * the bytes are a blob no row names, and `npm run gc` is what reclaims it
+   * (ADR-0075).
+   */
+  async function discardFiles(relatives: Array<string | null>): Promise<void> {
+    for (const failure of await removeFiles(storage, relatives)) {
+      app.log.warn({ path: failure.path, code: failure.code }, 'stored file left behind')
+    }
+  }
+
   app.get<{ Querystring: BookListQuery }>(
     '/api/books',
     { preHandler: guard, schema: { querystring: listQuery } },
@@ -268,7 +280,18 @@ export function registerBookRoutes(
         return reply.code(413).send({ error: 'file_too_large' })
       }
 
-      await removeFiles(storage, [bookPath, coverPath])
+      /* The path is content-addressed, so the same bytes posted twice — in two
+         tabs, or by a client retrying a slow upload — name one file. A row
+         already pointing at these bytes owns them: the insert failed for a reason
+         of our own (a full volume, a lock timeout), and unlinking here would take
+         a committed book's file with it. The dedupe would then answer `duplicate`
+         for ever without writing the bytes back (ADR-0075). */
+      const owned = digest ? findBookByHash(db, digest) : null
+      if (owned) {
+        return reply.send({ book: owned, duplicate: true } satisfies UploadBookResponse)
+      }
+
+      await discardFiles([bookPath, coverPath])
       throw error
     } finally {
       /* no-op after a successful rename */
@@ -315,7 +338,7 @@ export function registerBookRoutes(
       const removed = deleteBook(db, request.params.id)
       if (!removed) return reply.code(404).send({ error: 'not_found' })
 
-      await removeFiles(storage, [removed.path, removed.coverPath, removed.customCoverPath])
+      await discardFiles([removed.path, removed.coverPath, removed.customCoverPath])
       return reply.code(204).send()
     },
   )
@@ -354,14 +377,14 @@ export function registerBookRoutes(
 
       const result = setOwnerCover(db, id, { path, mime: cover.mime })
       if (!result) {
-        await removeFiles(storage, [path])
+        await discardFiles([path])
         return reply.code(404).send({ error: 'not_found' })
       }
 
       /* the image this one replaced: the new file is on disk and the row points
          at it, so the old one is unreferenced. Same bytes rewrite one path. */
       if (result.previous && result.previous !== path) {
-        await removeFiles(storage, [result.previous])
+        await discardFiles([result.previous])
       }
 
       return { book: result.book }
@@ -376,7 +399,7 @@ export function registerBookRoutes(
       const result = clearOwnerCover(db, request.params.id)
       if (!result) return reply.code(404).send({ error: 'not_found' })
 
-      await removeFiles(storage, [result.removed])
+      await discardFiles([result.removed])
       return { book: result.book }
     },
   )

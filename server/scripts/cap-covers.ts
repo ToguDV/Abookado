@@ -48,6 +48,14 @@ async function main() {
         `(${report.untouched} already small enough, unreadable or missing) ` +
         `— ${Math.round(report.bytes / 1024)} kB on disk now`,
     )
+
+    /* a row an upload changed under the pass was left alone, not reverted */
+    if (report.skipped > 0) {
+      console.log(`${report.skipped} left alone: the jacket was replaced while the pass ran`)
+    }
+    for (const path of report.leftovers) {
+      console.log(`${path} could not be removed; \`npm run gc\` will list it`)
+    }
   } finally {
     db.close()
   }

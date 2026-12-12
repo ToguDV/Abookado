@@ -11,7 +11,9 @@
  * It rewrites the database, so it is boring on purpose: per book, the new files
  * are written before the row points at them, and the files they replaced are
  * removed only after the row moved. Like every other write here, the row says
- * which file is the cover, never the reverse.
+ * which file is the cover, never the reverse — and the row is re-read through
+ * the update itself, because this pass runs while the server is serving
+ * (ADR-0075).
  */
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -24,7 +26,7 @@ import {
   coverRelativePath,
   customCoverRelativePath,
   removeFiles,
-  writeBytes,
+  replaceBytes,
   type Storage,
 } from './storage.ts'
 
@@ -42,8 +44,12 @@ export type BackfillReport = {
   capped: number
   /** cover files that were already small enough, unreadable, or gone from disk */
   untouched: number
+  /** books whose cover columns moved under the pass, and were left alone */
+  skipped: number
   /** bytes the capped covers now occupy, for the line a maintenance run prints */
   bytes: number
+  /** files this pass wanted gone and could not remove; `npm run gc` reclaims them */
+  leftovers: string[]
 }
 
 /**
@@ -67,12 +73,27 @@ export async function capStoredCovers(options: {
     )
     .all() as Row[]
 
-  const report: BackfillReport = { scanned: rows.length, capped: 0, untouched: 0, bytes: 0 }
+  const report: BackfillReport = {
+    scanned: rows.length,
+    capped: 0,
+    untouched: 0,
+    skipped: 0,
+    bytes: 0,
+    leftovers: [],
+  }
 
-  for (const row of rows) {
-    const stored = await cap(await readCover(storage, row.cover_path), force)
-    const custom = await cap(await readCover(storage, row.custom_cover_path), force)
+  type Pair = { cover_path: string | null; custom_cover_path: string | null }
 
+  /** The pair a row names right now, which is what the pass must not overwrite blind. */
+  function currentPair(id: number): Pair | null {
+    const row = db
+      .prepare('select cover_path, custom_cover_path from book where id = ?')
+      .get(id) as Pair | undefined
+    return row ?? null
+  }
+
+  /** One row's two cover files: a rewrite is capped, anything kept is untouched. */
+  function tally(row: Row, stored: CoverImage | null, custom: CoverImage | null): void {
     for (const [before, after] of [
       [row.cover_path, stored],
       [row.custom_cover_path, custom],
@@ -85,40 +106,111 @@ export async function capStoredCovers(options: {
         report.untouched += 1
       }
     }
+  }
 
-    if (!stored && !custom) continue
+  /**
+   * Points the row at what this pass wrote — but only if it still names the pair
+   * that was read. The pass is live: the owner's own upload can land in the
+   * window between the read and this write, and an unconditional update would put
+   * the old picture back under a fresh version, so the shelf redraws the jacket
+   * the owner replaced. `is` is SQLite's null-safe comparison, which is what a
+   * column that may be null needs.
+   */
+  function repoint(
+    row: Row,
+    storedPath: string | null,
+    customPath: string | null,
+    storedMime: string | null,
+    customMime: string | null,
+  ): boolean {
+    const result = db
+      .prepare(
+        `update book
+            set cover_path = ?, cover_mime = coalesce(?, cover_mime),
+                custom_cover_path = ?, custom_cover_mime = coalesce(?, custom_cover_mime),
+                cover_version = cover_version + 1, updated_at = ?
+          where id = ? and cover_path is ? and custom_cover_path is ?`,
+      )
+      .run(
+        storedPath,
+        storedMime,
+        customPath,
+        customMime,
+        Date.now(),
+        row.id,
+        row.cover_path,
+        row.custom_cover_path,
+      )
+    return result.changes > 0
+  }
+
+  for (const row of rows) {
+    const stored = await cap(await readCover(storage, row.cover_path), force)
+    const custom = await cap(await readCover(storage, row.custom_cover_path), force)
 
     const storedPath = stored ? coverRelativePath(row.hash, stored.extension) : row.cover_path
     const customPath = custom
       ? customCoverRelativePath(row.hash, digest(custom.data), custom.extension)
       : row.custom_cover_path
 
-    if (dryRun) continue
+    /* the files this pass has bytes for, and only those: a path that did not
+       move is the file just written over itself */
+    const writes = [
+      stored && storedPath ? { path: storedPath, data: stored.data } : null,
+      custom && customPath ? { path: customPath, data: custom.data } : null,
+    ].filter((write): write is { path: string; data: Buffer } => write !== null)
 
-    if (stored && storedPath) await writeBytes(storage, storedPath, stored.data)
-    if (custom && customPath) await writeBytes(storage, customPath, custom.data)
+    if (writes.length === 0) {
+      /* everything this row has is inside the cap, or the disk lost it */
+      tally(row, stored, custom)
+      continue
+    }
 
-    db.prepare(
-      `update book
-          set cover_path = ?, cover_mime = coalesce(?, cover_mime),
-              custom_cover_path = ?, custom_cover_mime = coalesce(?, custom_cover_mime),
-              cover_version = cover_version + 1, updated_at = ?
-        where id = ?`,
-    ).run(
-      storedPath,
-      stored?.mime ?? null,
-      customPath,
-      custom?.mime ?? null,
-      Date.now(),
-      row.id,
-    )
+    if (dryRun) {
+      /* what a live run would do; asking is not allowed to write, so it cannot
+         see a row that moves either */
+      tally(row, stored, custom)
+      continue
+    }
 
-    /* the bytes this pass replaced, and only those: a path that did not move is
-       the file just written over itself */
-    await removeFiles(storage, [
+    /* The rows were listed before the files were read, and reading and capping
+       them are awaits. A jacket that moved in that window is not this pass's to
+       rewrite: an edit form, an upload, a delete all take the columns. */
+    const pair = currentPair(row.id)
+    const moved =
+      !pair ||
+      pair.cover_path !== row.cover_path ||
+      pair.custom_cover_path !== row.custom_cover_path
+    if (moved) {
+      report.skipped += 1
+      continue
+    }
+
+    for (const write of writes) await replaceBytes(storage, write.path, write.data)
+
+    if (!repoint(row, storedPath, customPath, stored?.mime ?? null, custom?.mime ?? null)) {
+      report.skipped += 1
+      /* The columns moved under the write. What was written is a capped copy of
+         a picture the row may no longer name — and when the extension did not
+         change it is the file the row still names, so ask before removing: a
+         jacket reverted is bad, a book's own cover deleted is worse. */
+      const now = currentPair(row.id)
+      const named = new Set([now?.cover_path, now?.custom_cover_path])
+      const failures = await removeFiles(
+        storage,
+        writes.map((write) => write.path).filter((path) => !named.has(path)),
+      )
+      report.leftovers.push(...failures.map((failure) => failure.path))
+      continue
+    }
+
+    tally(row, stored, custom)
+
+    const failures = await removeFiles(storage, [
       stored && row.cover_path !== storedPath ? row.cover_path : null,
       custom && row.custom_cover_path !== customPath ? row.custom_cover_path : null,
     ])
+    report.leftovers.push(...failures.map((failure) => failure.path))
   }
 
   return report
