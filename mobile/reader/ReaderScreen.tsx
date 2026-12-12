@@ -9,8 +9,8 @@
  * replaces a position another device read later with the page one.
  *
  * A locator reopens exactly there. A desktop CFI cannot be read by this engine,
- * so the publication opens at its start and `onPublicationReady` jumps to the
- * position nearest the saved fraction.
+ * so `onPublicationReady` jumps into the chapter the row's `section` names; the
+ * fraction only places the page inside it (ADR-0072, ADR-0084).
  *
  * Positions are written back as locators (`dialect: 'locator'`, JSON in the
  * `cfi` column), debounced 900 ms and flushed on unmount and when the app

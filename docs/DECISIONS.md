@@ -5187,11 +5187,14 @@ relative to the resource, so the number the phone wrote was not the number
   value it was given and never a chapter away; a fraction the phone wrote reopens on the exact
   position it came from, because `fractionForLocator` now writes the scale this reads. A fraction
   written on foliate's scale can still be a little off inside the chapter — it is a different
-  measurement — but it no longer moves the reader across a chapter boundary.
-- `mobile/test/reader.test.ts` pins the nine: section beats fraction in both directions, the page
+  measurement — but it no longer moves the reader across a chapter boundary. A fraction past that
+  chapter's own Readium range, which is what a foliate-scale fraction can be, lands on the
+  chapter's edge instead: the right chapter and the wrong page, never another chapter.
+- `mobile/test/reader.test.ts` pins the ten: section beats fraction in both directions, the page
   inside the chapter, a PDF page and its fallback for a bad index, an unplaceable section falling
   back to the fraction, no positions, the all-zero scale answering by index, `totalProgression`
-  preferred over the mixed formula, the round trip, and the selection locator's fallback.
+  preferred over the mixed formula, the round trip, a fraction past the chapter's own range
+  landing on its edge, and the selection locator's fallback.
 - **What is not fixed.** The web resuming a locator row by `goToFraction` is the other half of the
   same defect and is the next branch. And a pre-ADR-0077 phone row whose `section` is a position
   index keeps that number until it is written again.
