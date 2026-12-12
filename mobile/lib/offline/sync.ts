@@ -82,8 +82,10 @@ function senderFor(api: ApiClient): QueueSender {
   return {
     saveProgress: (bookId, progress) => api.saveProgress(bookId, progress),
     createAnnotation: (bookId, annotation) => api.createAnnotation(bookId, annotation),
+    /* the row that stands, whether the patch landed or was refused: the port
+     * speaks annotations, and the answer's `applied` is for the screen */
     updateAnnotation: (bookId, annotationId, patch) =>
-      api.updateAnnotation(bookId, annotationId, patch),
+      api.updateAnnotation(bookId, annotationId, patch).then((answer) => answer.annotation),
     deleteAnnotation: (bookId, annotationId, deletedAt) =>
       api.deleteAnnotation(bookId, annotationId, { deletedAt }),
   }
@@ -158,7 +160,7 @@ export async function flushQueuedAnnotations(
       const newer = queued ?? entry
       await queues.commitAnnotationLive(db, newer)
       const answer = await api.updateAnnotation(entry.bookId, entry.id, patch)
-      await queues.commitAnnotationSent(db, newer, answer)
+      await queues.commitAnnotationSent(db, newer, answer.annotation)
     },
     onCreateSuperseded: async (entry) => {
       /* a newer tombstone owns this id: the local row goes with the entry */

@@ -4480,6 +4480,207 @@ three.
 
 ---
 
+## ADR-0078 — A note body is ordered by its capture, like every other reader write
+
+**Status** Accepted · 2026-12-13 · amends ADR-0023 and ADR-0040 · closes the update half of *Two
+offline readers converge by id, and a delete leaves a tombstone*
+
+**Context.** ADR-0040 defines convergence for "an annotation … on the same capture time": a create
+carries `createdAt`, a delete carries `deletedAt`, and both are ordered against the tombstone. The
+one write the owner makes with their own prose had no capture at all. `PATCH /api/books/:id/annotations/:id`
+took `{ note }`, ran `update annot set note = ?, updated_at = ?` with no comparison, and stamped
+`updated_at` with the server's arrival clock.
+
+Both clients edit from a row they fetched when the book was opened. The desktop reads the
+annotations once, the phone holds the same rows in SQLite, and the editor is pre-filled from that
+copy. So the sequence is ordinary: the phone opens at 09:00; the desktop edits the note at 10:00;
+at 10:05 the phone saves an edit written against the 09:00 text. The patch has nothing to be
+compared against, so it wins — the desktop's text is gone from the only copy (there is no history
+table), and the row now looks newer than the note it holds. Neither device is told, and the phone's
+next open shows the older wording as if it were the latest. This is the silent overwrite ADR-0040
+closed for creates (the revival gate) and deletes (the tombstone stamp), left open for the field
+that carries the owner's own words.
+
+**Decision.**
+
+- **A patch carries the client's capture, in the same field name a position uses.** `PATCH` accepts
+  an optional `updatedAt` (ms), the moment the edit was saved. Omitted means an older shell, and
+  last-write-wins, exactly as it does for a `PUT` progress.
+- **A patch also carries the row version it was written against.** `baseUpdatedAt` is the
+  `updatedAt` the editor was opened with — the field the client already holds, not a new one on the
+  wire. The capture dates the *save*, so a dialog opened at 09:00 and saved at 10:05 sends a 10:05
+  capture and would outrank a 10:00 edit it never saw; a base older than the stored row is that
+  draft, and it is refused. The base is compared against `updated_at`, which is the server's own
+  clock on both sides of the comparison, so no client clock and no skew enters it.
+- **Migration 16 adds `annot.captured_at`,** the capture of the content the row holds. It is not
+  `created_at` (when the row was made) and not `updated_at` (the server's clock when it changed):
+  it is the one value a second device's patch can be compared against. `NULL` means the writer
+  carried no capture — a legacy row, or an older shell's write.
+- **The guard is strictly newer, and a refusal writes nothing.** The update runs
+  `where ? is null or captured_at is null or ? > captured_at`; a patch captured at or before the
+  stored capture matches no row, and the route answers `200` with the stored row and
+  `applied: false`. It is the same shape as a position's refusal (ADR-0023), for the same reason: a
+  refused write is news, not an error, and the losing client adopts what the library keeps instead
+  of retrying. The base check is a second conjunct of the same statement — a patch either lands
+  whole or changes no column, `updated_at` included, so the stored row is byte-identical after a
+  refusal.
+- **A create dates the content it wrote.** `POST` stores its `createdAt` capture in
+  `captured_at` too, so a note sent in the create body cannot be overwritten by an edit captured
+  before the row was made. A create that carries no capture leaves it `NULL`: it was stamped with
+  the server's clock, and comparing a client capture against a server stamp is the mistake
+  ADR-0023 exists to prevent.
+- **An uncaptured patch keeps the stamp it finds.** Its content has no age of its own, and writing
+  `NULL` would drop the stamp the row already carries: the row would then claim no age at all and
+  accept *any* queued capture, including one it had already beaten. Keeping the old stamp is the
+  conservative reading — the content is at most as new as the row it replaced — and the column
+  never goes from known to unknown. This differs from a position on purpose: a `PUT` with no
+  capture clears `progress.captured_at` (ADR-0023) because a position is one value whose whole rule
+  is last-write-wins; an annotation's stamp is an ordering every queued edit is compared against.
+- **The note and the colour share one capture.** A patch is one content edit; ordering its fields
+  separately is the per-field last-writer-wins ADR-0040 rejected, and it would let a stale note
+  ride a fresh colour.
+- **A capture alone is not a patch.** The body schema requires `note` or `color`: otherwise
+  `{ updatedAt }` would move the row's ordering forward without changing a word and mask the next
+  real edit.
+- **The clients send the base they read and the capture they save with, and adopt the answer.** The
+  web reader and the phone stamp `Date.now()` when *Update note* is pressed (not when the text was
+  first shown) and send the `updatedAt` their editor was opened with as `baseUpdatedAt`. When
+  `applied` is false they replace their row with the one the answer carries and leave the editor
+  open with the owner's text in it, rebased on the row that stands: nothing typed is lost, and the
+  next Save is a genuine later edit. The notice lives *inside* the editor — a toast paints under
+  the overlay it is open in — and says the note was saved on another device first, so the kept
+  version stands unless the owner saves again. The phone's offline path is unchanged for a note
+  whose create is still queued — that patch is applied locally and never reaches the server — and
+  it sends the base of a row it holds from the library, whose `updatedAt` is the server's.
+
+**Rejected.**
+
+- **An `If-Match`/`ETag` precondition and a `409`.** A base check belongs in this PATCH, but not as
+  an HTTP precondition answered with an error: `409` reads as "this request was wrong" to every
+  client and to `reportAnnotationError`, when the owner's edit was well-formed and simply written
+  against an older row, and a version header carries no capture to order a patch that has no base.
+  The base travels in the body, the answer is `200` with the stored row and `applied: false`, and a
+  client that cannot send it (an older shell) keeps last-write-wins.
+- **Ordering only the note, with its own column.** Two clocks on one row for two fields the editor
+  writes together, and a conflict the repository would have to resolve field by field.
+- **Comparing against `created_at` instead of a new column.** A create and an edit are different
+  events on the same row; `created_at` is immutable by design (ADR-0047's cursor is built on it),
+  so it cannot also record when the body last changed.
+- **A server-side merge or a history table.** There is one owner and one prose field; the newest
+  capture is the whole policy, and a history is a feature, not a fix.
+
+**Consequences.**
+
+- An edit captured later wins wherever the two requests land, and the device that lost learns it
+  from the answer instead of from a later reopen. What the two guards together cover is one row:
+  an edit, or a draft written against an older row, is refused rather than merged, and the owner
+  is told. What they do not cover is a merge of fields — the note and the colour are one base and
+  one capture, so a colour change written against a row whose note already moved is refused whole,
+  not applied per field. Two writers that read the same base and both save: the first lands, the
+  second is refused and rebased, so the second's text is kept in its editor but not merged. A
+  client that sends no base (an older shell, and any client before this ADR) keeps last-write-wins,
+  and so does a row written before migration 16, until a captured patch gives it an age.
+- Two device clocks that disagree resolve the way two positions already do: the later capture
+  wins, so a device whose clock runs *behind* another's loses its edits on a row the other one
+  wrote until its own clock passes that capture, and a create from a clock that is ahead dates the
+  note it carried. The skew is the owner's own two devices, clamped to a day on the way in, and it
+  is not a server merge to fix here.
+- Rows written before migration 16 have no capture: their next captured patch applies, and an
+  uncaptured patch leaves the column as it is (NULL for those rows). Nothing is rewritten.
+- One nullable column, one branch in the update, and one optional wire field. `AnnotationResponse`
+  is unchanged; `PATCH` answers the new `UpdateAnnotationResponse`, and a client talking to a
+  server from before this ADR reads `applied ?? true` and behaves as it did.
+- `server/reader.merge.test.ts` pins the cases: a patch captured before the stored one is refused
+  with the stored row, a draft based on an older row version is refused even with a newer capture
+  and the row is byte-identical afterwards, a stale base with nothing to change is still a no-op,
+  the adopted row is a base that lands, a patch with no base (or no capture) keeps last-write-wins
+  and keeps the stored stamp, a tie does not move the row, and a patch on a tombstone still answers
+  `404` whatever its capture or base.
+
+---
+
+## ADR-0080 — A cover write names the version it was decided against
+
+**Status** Accepted · 2026-12-13 · amends ADR-0044
+
+**Context.** A jacket has one slot and two writers. The owner's own image goes in through
+`PUT /api/books/:id/cover` from `EditBookDialog`; a PDF's page one goes in through the *same* route
+from the background paint `LibraryScreen` starts when an import carries no cover (ADR-0045).
+Rendering that page over byte ranges (ADR-0033) takes seconds to tens of seconds on a slow link,
+and both writes were unconditional last-writer-wins: `setOwnerCover` overwrote `custom_cover_path`
+and returned the path it displaced so the route could unlink it (ADR-0075's rule, correctly
+applied to a write that had no business happening).
+
+So the sequence was ordinary, not exotic. The owner imports a large PDF; the paint starts; the owner
+opens the new book, does not like the generated jacket they see, and uploads a JPEG of their own —
+the dialog reports success. The paint finishes, PUTs, and the image the owner chose is gone from the
+row *and* from the disk, replaced by page one, with the version bumped so every client dutifully
+re-fetches the picture nobody asked for. The request that won was the one the owner never made, and
+nothing anywhere reported it. The same hole was open to any second client: a stale upload always
+won, and always deleted the file it displaced.
+
+The wire already had the version — `coverVersion`, in every summary, in the cover URL and in the
+`ETag` (ADR-0044) — so the client could always say which jacket its write was decided against. It
+just was not asked.
+
+**Decision.**
+
+- **The write carries a precondition.** `PUT /api/books/:id/cover?coverVersion=N` says "the jacket I
+  am replacing is version N". `setOwnerCover` reads the row and compares inside the same transaction
+  as the update, so two writers cannot slip between the read and the write. A version that does not
+  match is refused with `409 cover_conflict`: the row keeps its version and its picture, no file that
+  row names is unlinked, and the bytes this request wrote are discarded (next bullet).
+- **The field is optional, and that is the compatibility story.** No `coverVersion` is the
+  unconditional write the route has always answered, which is what a client that predates the field
+  — an older shell, the phone — sends. `shared/books.ts` types it as optional for that reason, not
+  as an oversight.
+- **A refused write takes only the bytes no row names.** The bytes are written before the row is
+  touched (the row must never point at a file that does not exist yet), so a refusal has to discard
+  what it wrote. The path is the image digest, which means the losers' bytes are very often the
+  winner's: the same picture uploaded twice names one path. On a refusal the route asks `getCover`
+  before discarding, and leaves the file alone when the row still names it — ADR-0075's rule, applied
+  to the new refusal.
+- **The background paint is the writer that defers.** `attachPdfCover` sends the version the import
+  answered with and drops a `409` silently, the way it already dropped every failure but a `401`
+  (which signs the owner out): the slot was filled by a decision the owner made, and page one has
+  nothing to add to it.
+- **The owner's explicit choice still wins, once.** `EditBookDialog` sends the version it is drawing
+  and, on a `409`, re-reads the book and applies the image against the version that won. The race
+  here is symmetric — a dialog open across a finished paint would otherwise refuse the picture the
+  owner just picked — but only the owner's explicit write retries, and only once; the paint never
+  does.
+
+**Consequences.**
+
+- An image the owner chose can no longer be erased, from the row and from the volume, by a write
+  that was already in flight when they made it. The PDF whose slot was filled is left alone: the
+  paint is refused and the picture that shows is the owner's image. Page one shows only when nobody
+  filled the slot, which is the case the paint exists for.
+- A second client (another machine, a reloaded tab) can no longer displace a jacket by arriving
+  last: the edit dialog is told the version moved, re-reads the book and re-applies the picture it
+  was already showing once, against the version that won. The owner is not asked in between — the
+  dialog is an explicit choice and its picture is the one they picked — so the outcome is the same
+  image, written against the current row instead of over an unseen one. The unconditional path
+  still exists for clients that do not send the field, so the guarantee is opt-in per request —
+  the honest shape, since an old client cannot be taught to read first.
+- `server/cover.test.ts` pins the four: a stale write is refused and moves neither row nor file
+  (leaving no new blob in `covers/`), a refused write does not unlink a path the winning row names,
+  a current-version write replaces the image and removes the file it displaced, and a write with no
+  version is still applied. `e2e/app.spec.ts` pins the two client writes in the browser: the paint a
+  new PDF starts arrives with `?coverVersion=0`, and so does the dialog's upload of the jacket it is
+  drawing (the version it drew, which is `0` in that test) — reverting either to the unconditional
+  write fails the smoke suite instead of passing it.
+- **What is not fixed.** `DELETE /api/books/:id/cover` has no precondition either, so a removal
+  decided against an older jacket still removes the picture a write has since put there: the removal
+  wins, the book falls back to the file's cover (the generated jacket, for a PDF), and nothing
+  reports it. The field would be the same one, and no client sends it today. The background paint is
+  not what undoes a removal: a removal moves the version, so a paint that was already rendering is
+  refused like any other stale write, and page one returns only through a write that names the
+  version in force — the owner's *Use page 1*, or the paint a later import of the file starts. A
+  write with no version remains last-writer-wins by construction.
+
+---
+
 ## ADR-0080 — A cover write names the version it was decided against
 
 **Status** Accepted · 2026-12-13 · amends ADR-0044

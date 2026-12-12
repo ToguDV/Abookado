@@ -375,6 +375,15 @@ export const MIGRATIONS = [
   alter table annot add column dialect text not null default 'cfi'
     check (dialect in ('cfi', 'locator'));
   `,
+  /* 16 — a note edit is ordered by the client's capture time too (ADR-0078).
+   * `created_at` dates the row and `updated_at` is the server's clock when it
+   * changed; neither can say when the *content* was captured by the device that
+   * wrote it, which is the pair a second device's patch has to be compared
+   * against. NULL means the writer carried no capture (a legacy row, or an
+   * older shell, whose patch keeps last-write-wins). */
+  `
+  alter table annot add column captured_at integer;
+  `,
 ]
 
 export function openDatabase(path: string): Db {

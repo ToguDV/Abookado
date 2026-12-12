@@ -107,11 +107,15 @@ export type OfflineApi = {
     bookId: number,
     draft: CreateAnnotationRequest,
   ): Promise<ReaderAnnotation>
+  /**
+   * An edit is capture-ordered on the server (ADR-0078): the answer says
+   * whether it landed, and `annotation` is the row that stands either way.
+   */
   updateAnnotation(
     bookId: number,
     annotationId: string,
     patch: UpdateAnnotationRequest,
-  ): Promise<void>
+  ): Promise<{ annotation: ReaderAnnotation; applied: boolean }>
   deleteAnnotation(bookId: number, annotationId: string, deletedAt: number): Promise<void>
   /**
    * Replays the queues and answers what the pass settled, so a caller can say
@@ -602,7 +606,11 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   )
 
   const updateAnnotation = useCallback(
-    async (bookId: number, annotationId: string, patch: UpdateAnnotationRequest) =>
+    async (
+      bookId: number,
+      annotationId: string,
+      patch: UpdateAnnotationRequest,
+    ): Promise<{ annotation: ReaderAnnotation; applied: boolean }> =>
       tracked(async () => {
         const db = await requireDb()
 
@@ -612,14 +620,19 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
           const patched = applyAnnotationPatch(queued.annotation, patch)
           await store.commitAnnotationEdit(db, patched)
           await refreshBookAnnotations(bookId)
-          return
+          /* the queue owns the row until it lands, so this is not a write the
+           * library refused — it is one it has not been told about yet */
+          return { annotation: patched, applied: true }
         }
 
         const client = apiRef.current
         if (client === null) throw new Error('updateAnnotation needs a signed-in session')
-        const stored = await client.updateAnnotation(bookId, annotationId, patch)
-        await store.putAnnotation(db, stored, false)
+        const result = await client.updateAnnotation(bookId, annotationId, patch)
+        await store.putAnnotation(db, result.annotation, false)
         await refreshBookAnnotations(bookId)
+        /* a refused patch stores the stored row: the phone adopts what the
+         * library keeps instead of showing text that never landed */
+        return result
       }),
     [refreshBookAnnotations, requireDb, tracked],
   )

@@ -214,7 +214,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
-| `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour |
+| `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
 | `DELETE /api/books/:id/annotations/:annotationId` | remove one annotation |
 
 Storage, all under `DATA_DIR`:
@@ -461,6 +461,8 @@ annot         id (uuid: the client mints it, the server mints one for an older s
               book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
               excerpt, note, color,
               created_at (client clock, clamped to +24 h), updated_at (server clock),
+              captured_at (client capture of the content the row holds; NULL when the
+                writer carried none, an uncaptured patch keeps the stamp it finds),
               deleted_at (client clock of the delete, clamped; NULL while the row is live)
 
 ```

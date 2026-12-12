@@ -196,6 +196,56 @@ test('the annotation list walks its pages and keeps one row per id', async () =>
   )
 })
 
+test('a note edit carries its capture and the row version it was read from', async () => {
+  const requests: { url: string; init?: RequestInit }[] = []
+  const row = {
+    id: 'a1',
+    bookId: 1,
+    kind: 'note',
+    cfi: 'locator-1',
+    excerpt: null,
+    note: 'kept on the other device',
+    color: 'moss',
+    createdAt: 1,
+    updatedAt: 900,
+  }
+  const client = new ApiClient({
+    baseUrl: BASE_URL,
+    token: 'ldt_test',
+    fetch: async (url, init) => {
+      requests.push({ url, init })
+      return json({ annotation: row, applied: false })
+    },
+  })
+
+  /* The phone sends the base its editor was opened with (`updatedAt`) beside
+   * the capture it saved at, and takes `applied: false` as the answer rather
+   * than as a failure (ADR-0078). */
+  const result = await client.updateAnnotation(1, 'a1', {
+    note: 'typed here',
+    updatedAt: 1_200,
+    baseUpdatedAt: 800,
+  })
+
+  assert.equal(requests[0]?.url, `${BASE_URL}/api/books/1/annotations/a1`)
+  assert.equal(requests[0]?.init?.method, 'PATCH')
+  assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), {
+    note: 'typed here',
+    updatedAt: 1_200,
+    baseUpdatedAt: 800,
+  })
+  assert.equal(result.applied, false)
+  assert.deepEqual(result.annotation, row)
+
+  /* a server from before the guard answers without the flag: the write landed */
+  const older = new ApiClient({
+    baseUrl: BASE_URL,
+    token: 'ldt_test',
+    fetch: async () => json({ annotation: row }),
+  })
+  assert.equal((await older.updateAnnotation(1, 'a1', { note: 'x', updatedAt: 1_200 })).applied, true)
+})
+
 test('the cover ladder comes from shared/books.ts, and the URL carries the rung', () => {
   assert.deepEqual([...COVER_WIDTHS], [128, 192, 320, 448])
 

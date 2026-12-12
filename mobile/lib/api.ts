@@ -41,6 +41,7 @@ import type {
   ReadingProgress,
   SaveProgressRequest,
   UpdateAnnotationRequest,
+  UpdateAnnotationResponse,
 } from '../../shared/reader.ts'
 
 /** `deleted` is the code of a create a newer tombstone refused (ADR-0040). */
@@ -354,12 +355,17 @@ export class ApiClient {
     bookId: number,
     annotationId: string,
     patch: UpdateAnnotationRequest,
-  ): Promise<ReaderAnnotation> {
-    const body = await this.request<AnnotationResponse>(
+  ): Promise<{ annotation: ReaderAnnotation; applied: boolean }> {
+    const body = await this.request<UpdateAnnotationResponse>(
       `/api/books/${bookId}/annotations/${encodeURIComponent(annotationId)}`,
       { method: 'PATCH', body: patch },
     )
-    return body.annotation
+    return {
+      annotation: body.annotation,
+      /* a server from before the capture guard answers without the flag, and
+       * then the write simply landed */
+      applied: body.applied ?? true,
+    }
   }
 
   /**

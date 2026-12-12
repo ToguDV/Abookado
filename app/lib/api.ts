@@ -25,6 +25,7 @@ import type {
   ReadingProgress,
   SaveProgressRequest,
   UpdateAnnotationRequest,
+  UpdateAnnotationResponse,
 } from '../../shared/reader.ts'
 
 /** `deleted` is the code of a create a newer tombstone refused (ADR-0040). */
@@ -391,11 +392,16 @@ export function updateAnnotation(
   bookId: number,
   annotationId: string,
   patch: UpdateAnnotationRequest,
-): Promise<ReaderAnnotation> {
-  return request<AnnotationResponse>(`/api/books/${bookId}/annotations/${annotationId}`, {
+): Promise<{ annotation: ReaderAnnotation; applied: boolean }> {
+  return request<UpdateAnnotationResponse>(`/api/books/${bookId}/annotations/${annotationId}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
-  }).then((response) => response.annotation)
+  }).then((response) => ({
+    annotation: response.annotation,
+    /* a server from before the capture guard answers without the flag, and
+     * then the write simply landed */
+    applied: response.applied ?? true,
+  }))
 }
 
 /**

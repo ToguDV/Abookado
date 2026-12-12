@@ -135,6 +135,33 @@ export type UpdateAnnotationRequest = {
   /** `null` or an empty string clears the note. */
   note?: string | null
   color?: AnnotationColor
+  /**
+   * When the client captured the edit, in ms. It orders the patch against the
+   * row's stored content capture the way a position's `updatedAt` orders a
+   * PUT, so an edit captured before another device's cannot overwrite it
+   * (ADR-0078). Omitted by older clients, which fall back to last-write-wins.
+   */
+  updatedAt?: number
+  /**
+   * The `updatedAt` this client read for the row, in ms: the row version its
+   * draft was written against. A patch whose base is older than the stored row
+   * is a draft of content another device has already replaced — a dialog that
+   * opens at 09:00 and saves at 10:05 must not overwrite a 10:00 edit whose
+   * capture was never in its hands — so the server refuses it and answers the
+   * stored row, which becomes the next attempt's base (ADR-0078). Omitted by
+   * older clients, which keep last-write-wins.
+   */
+  baseUpdatedAt?: number
+}
+
+export type UpdateAnnotationResponse = {
+  /** The stored row: the patch's result, or the row that outranked it. */
+  annotation: ReaderAnnotation
+  /**
+   * false when an older capture time or a stale base was refused; the stored
+   * row stands and writes nothing.
+   */
+  applied: boolean
 }
 
 /**

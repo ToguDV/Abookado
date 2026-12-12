@@ -487,6 +487,9 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null)
   const [noteText, setNoteText] = useState('')
   const [noteSaving, setNoteSaving] = useState(false)
+  /* the composer's own notice that the row it was based on moved: the reader's
+   * failure banner sits under the sheet, so it could not be read from here */
+  const [noteConflict, setNoteConflict] = useState(false)
 
   const [settings, setSettings] = useState<ReaderSettings>(() =>
     defaultReaderSettings(systemThemeRef.current),
@@ -873,6 +876,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     if (draft.kind === 'note') {
       setNoteTarget({ locator: event.locator, excerpt: excerpt ?? null, editing: null })
       setNoteText('')
+      setNoteConflict(false)
       return
     }
 
@@ -894,6 +898,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     setNoteTarget(null)
     setNoteText('')
     setNoteSaving(false)
+    setNoteConflict(false)
     Keyboard.dismiss()
   }, [])
 
@@ -906,16 +911,35 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     setNoteSaving(true)
     try {
       if (target.editing !== null) {
-        await offlineRef.current.updateAnnotation(
+        /* The capture dates this save; the base is the row version the editor
+         * was opened with, so a draft written before a change another device
+         * made is refused instead of outranking it with a later save clock
+         * (ADR-0078). */
+        const { annotation: updated, applied } = await offlineRef.current.updateAnnotation(
           bookRef.current.id,
           target.editing.id,
-          { note: text },
+          {
+            note: text,
+            updatedAt: Date.now(),
+            baseUpdatedAt: target.editing.updatedAt,
+          },
         )
         setSelectedAnnotation((current) =>
-          current !== null && current.id === target.editing?.id
-            ? { ...current, note: text }
-            : current,
+          current !== null && current.id === updated.id ? updated : current,
         )
+        if (!applied) {
+          /* Adopt the kept row as the base of the next attempt and leave the
+           * composer open with the text in it: nothing typed is lost, and a
+           * second Save is based on what the library actually holds. */
+          setNoteTarget((current) =>
+            current !== null && current.editing !== null
+              ? { ...current, editing: updated }
+              : current,
+          )
+          setNoteConflict(true)
+          return
+        }
+        setNoteConflict(false)
       } else if (target.locator !== null) {
         await offlineRef.current.createAnnotation(bookRef.current.id, {
           kind: 'note',
@@ -1007,6 +1031,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
       editing: annotation,
     })
     setNoteText(annotation.note ?? '')
+    setNoteConflict(false)
   }, [])
 
   const deleteAnnotation = useCallback(
@@ -1660,6 +1685,20 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         onClose={closeNoteComposer}
       >
         <View style={{ gap: space.md, paddingVertical: space.xs }}>
+          {noteConflict ? (
+            <Text
+              accessibilityRole="alert"
+              style={{
+                color: colors.danger,
+                fontFamily: fonts.body,
+                fontSize: type.meta.fontSize,
+                lineHeight: type.meta.lineHeight,
+              }}
+            >
+              Another device saved this note first. The library kept that version; your text is
+              still here, and saving again replaces the kept one with it.
+            </Text>
+          ) : null}
           <TextInput
             value={noteText}
             onChangeText={setNoteText}
