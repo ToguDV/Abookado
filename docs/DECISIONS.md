@@ -5151,8 +5151,8 @@ relative to the resource, so the number the phone wrote was not the number
   (finite, clamped 0–1) comes first, so a whole-book position round-trips through
   `nearestPositionToFraction` exactly. The `(position - 1 + progression) / positionsLength` formula
   stays for a locator that carries no `totalProgression` — a selection locator, whose `progression`
-  is relative to its resource — and the `totalProgression`-only branch stays for a locator with no
-  `position`.
+  is relative to its resource — and a locator that carries `totalProgression` but no `position`
+  never reaches the formula at all: the first field answers it.
 - **The wiring stores the section beside the fraction.** `ReaderScreen` keeps a `resumeSectionRef`
   beside `resumeFractionRef`, set for a row this engine cannot open as a locator (a desktop CFI, or
   locator JSON that did not parse) and handed to `resumeTargetFor` in `handlePublicationReady`. A
@@ -5181,7 +5181,8 @@ relative to the resource, so the number the phone wrote was not the number
 
 **Consequences.**
 
-- A saved position always reopens in the chapter `section` names. The page inside it is the nearest
+- A saved position reopens in the chapter `section` names whenever the positions list reports that
+  spine item (see *What is not fixed*). The page inside it is the nearest
   position on Readium's scale to the fraction, so that choice is at most one position away from the
   value it was given and never a chapter away; a fraction the phone wrote reopens on the exact
   position it came from, because `fractionForLocator` now writes the scale this reads. A fraction
@@ -5194,3 +5195,11 @@ relative to the resource, so the number the phone wrote was not the number
 - **What is not fixed.** The web resuming a locator row by `goToFraction` is the other half of the
   same defect and is the next branch. And a pre-ADR-0077 phone row whose `section` is a position
   index keeps that number until it is written again.
+- **What is not fixed: the reading order is derived, not the spine.** `readingOrderForPositions`
+  names the distinct resources *the positions list reports* (ADR-0077), so an ordinal is shared only
+  while that list covers the spine one entry to one. A spine item the list does not report — an
+  entry whose stored length yields no position under the `ceil(storedBytes / 1024)` rule above, or
+  one the spine lists twice, which the derived order dedupes — shifts every later ordinal. A
+  `section` that lands on such a shift is placeable, so nothing falls back: `resumeTargetFor`
+  answers the resource that index now names, further on than the chapter the owner meant, and only
+  a publication whose positions and spine already agree says which chapter that was.
