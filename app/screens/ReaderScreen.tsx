@@ -595,10 +595,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * position the owner moved to; writing one with a fresh capture is
            * how a reader overwrites the other device's newer row */
           if (progressArmed.current) {
+            /* the chapter's resource as foliate names it, relative to the zip
+             * root. `section` is a derived ordinal on the phone, so a spine
+             * item its positions list does not report shifts it; the href names
+             * the chapter with no number at all (ADR-0087). A PDF's sections
+             * are numbered pages, and it has no chapter resource to name. */
+            const href = mounted.book?.sections[section]?.id
             queueProgress(bookId, {
               cfi,
               fraction: detail.fraction ?? 0,
               section,
+              ...(typeof href === 'string' && href.length > 0 ? { href } : {}),
             })
           }
         }

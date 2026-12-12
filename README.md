@@ -308,7 +308,9 @@ names and jumps to the passage by searching for its excerpt inside that chapter.
 chapter first, because the engines weigh a book differently: the web reopens a locator row in the
 chapter its href names, placed by the locator's own `progression`, and the phone opens a CFI row in
 the chapter its `section` names, the fraction only placing the page inside it (ADR-0066, ADR-0072,
-ADR-0084, ADR-0086).
+ADR-0084, ADR-0086). A row also carries `href`, the chapter's resource in the writer's own form,
+which both readers match as a resource: the serial `section` is a derived ordinal and an ordinal is
+not the chapter (ADR-0087).
 
 Offline is Android-only and per book. Saving a book downloads its bytes to the app's document
 directory; an open that was never saved lands in the cache directory instead. Catalogue,
@@ -461,7 +463,9 @@ reader is the range client: a PDF asks for windows, an EPUB downloads the file.
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
 (the moment the position was captured) and the server refuses one that is older than the stored row.
 A position or annotation may also carry `dialect` (`cfi`, the default, or `locator`); the string
-stays in the `cfi` field either way and the server treats it as opaque (ADR-0066). Device tokens
+stays in the `cfi` field either way and the server treats it as opaque (ADR-0066). A position may
+carry `href` besides: the resource of the chapter it sits in, in the writer's own form, stored as an
+opaque string and cleared by a winning write that omits it (ADR-0087). Device tokens
 mint at `POST /api/auth/device` (username/password in, token out once) and authenticate as
 `Authorization: Bearer <token>` on every other route, ahead of the cookie.
 

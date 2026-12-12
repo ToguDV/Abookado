@@ -316,7 +316,9 @@ A component is not done until all five steps are in:
   (`mobile/reader/readerLogic.ts`), still unpainted — and **no card says which device made a
   note** (ADR-0083). What is stored stays one dialect per row, so convergence rides on
   `fraction`/`section`, capture time and the excerpt, not on the position string (ADR-0066,
-  ADR-0072).
+  ADR-0072). A position also carries `href`, the resource of the chapter it sits in, written in
+  each client's own form and matched as a resource because the serial `section` is a derived
+  ordinal (ADR-0087).
 - **Android reads through Readium, natively.** `react-native-readium` 5.3.0 (Readium Kotlin
   3.3.0 + pdfium, Nitro modules) behind `mobile/reader/`; `mobile/android/` is `expo prebuild`
   output — gitignored, regenerated, never hand-edited or committed. EPUB selection is native

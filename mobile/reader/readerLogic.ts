@@ -272,6 +272,42 @@ export function hrefWithoutFragment(href: string): string {
 }
 
 /**
+ * A chapter resource in the one form two clients can compare: percent-decoded,
+ * its query and fragment gone, and its leading `./` or `/` dropped. The string
+ * itself does not cross — the web writes foliate's zip-root path and Readium an
+ * absolute URL — so only the resource does (ADR-0087).
+ */
+function chapterResource(href: string): string {
+  const clean = href.split('#')[0]?.split('?')[0] ?? ''
+  try {
+    return decodeURI(clean).replace(/^\.?\//, '')
+  } catch {
+    /* a stray `%` is not a reason to throw: the undecoded string still names
+       its resource */
+    return clean.replace(/^\.?\//, '')
+  }
+}
+
+/**
+ * Whether a position's resource is the chapter a saved href names. An exact
+ * match of the normalised forms comes first; otherwise the shorter is looked
+ * for at a path boundary of the longer, because one client writes the path
+ * under the zip root and the other the path under the file it opened. A bare
+ * `endsWith` would match `notchapter2.xhtml` for `chapter2.xhtml` and open the
+ * neighbouring chapter (ADR-0087).
+ */
+function sameChapterResource(positionHref: string, savedHref: string): boolean {
+  const position = chapterResource(positionHref)
+  const saved = chapterResource(savedHref)
+  if (position.length === 0 || saved.length === 0) return false
+  if (position === saved) return true
+
+  const [long, short] = position.length > saved.length ? [position, saved] : [saved, position]
+  if (!long.endsWith(short)) return false
+  return long.charAt(long.length - short.length - 1) === '/'
+}
+
+/**
  * The identity of a place inside a book, stable across the extra text Readium
  * puts on a locator it reports later (a title, a snippet, the exact fragment).
  * Two locators with the same key are the same position for progress and for a
@@ -434,38 +470,56 @@ export function fractionForLocator(locator: Locator, positionsLength: number): n
 }
 
 /**
- * Where a saved position reopens: the chapter its `section` names, then the
- * position inside that chapter nearest `fraction`. A whole-book fraction is not
- * the same number in both engines — foliate weighs a section by its
- * uncompressed bytes and Readium by its stored bytes — so the fraction must
- * never choose the chapter; `section` does, and it is the spine ordinal in both
- * (ADR-0077, ADR-0084). A PDF has one resource and one position per page, so
- * its `section` is the page index instead. No positions is no target, and a
- * section the publication cannot place falls back to the fraction rather than
- * throwing.
+ * Where a saved position reopens: the chapter its href or `section` names, then
+ * the position inside that chapter nearest `fraction`.
+ *
+ * The href is the chapter proper: it names a resource, and it survives a
+ * positions list that does not report every spine item — the case where the
+ * derived ordinal is confidently one chapter ahead (ADR-0084, ADR-0077). A row
+ * with no href falls back to `section`, the spine ordinal both engines write;
+ * a PDF keeps that ordinal either way, because its `section` is the page index
+ * and its every page is the one resource.
+ *
+ * A whole-book fraction is not the same number in both engines — foliate
+ * weighs a section by its uncompressed bytes and Readium by its stored bytes —
+ * so the fraction must never choose the chapter; only the position inside it.
+ * No positions is no target, and a chapter the publication cannot place falls
+ * back to the fraction rather than throwing (ADR-0084, ADR-0087).
  */
 export function resumeTargetFor(
   positions: Locator[],
-  saved: { section: number; fraction: number },
+  saved: { section: number; fraction: number; href?: string },
   format: BookFormat,
 ): Locator | undefined {
   if (positions.length === 0) return undefined
   const index = saved.section
 
-  if (Number.isInteger(index) && index >= 0) {
-    if (format === 'pdf') {
-      /* one resource, one position per page: the section is the page */
+  if (format === 'pdf') {
+    if (Number.isInteger(index) && index >= 0) {
+      /* one resource, one position per page: the section is the page, and a
+         href names that one resource on every page, so it places nothing */
       const page = positions[index]
       if (page !== undefined) return page
-    } else {
-      const resource = readingOrderForPositions(positions)[index]
-      if (resource !== undefined) {
-        const chapter = positions.filter(
-          (position) => hrefWithoutFragment(position.href) === resource,
-        )
-        const target = nearestPositionToFraction(chapter, saved.fraction)
-        if (target !== undefined) return target
-      }
+    }
+    return nearestPositionToFraction(positions, saved.fraction)
+  }
+
+  const wanted = saved.href
+  if (wanted !== undefined && wanted.length > 0) {
+    const chapter = positions.filter((position) => sameChapterResource(position.href, wanted))
+    /* a resource this list does not report is not placeable by an ordinal: the
+       number is the one the shift corrupts, so the fraction answers instead */
+    return nearestPositionToFraction(chapter.length > 0 ? chapter : positions, saved.fraction)
+  }
+
+  if (Number.isInteger(index) && index >= 0) {
+    const resource = readingOrderForPositions(positions)[index]
+    if (resource !== undefined) {
+      const chapter = positions.filter(
+        (position) => hrefWithoutFragment(position.href) === resource,
+      )
+      const target = nearestPositionToFraction(chapter, saved.fraction)
+      if (target !== undefined) return target
     }
   }
 

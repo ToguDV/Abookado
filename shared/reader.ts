@@ -36,6 +36,16 @@ export type ReadingProgress = {
   /** The server's clock when the row was written. */
   updatedAt: number
   /**
+   * The resource the chapter of this position is, as the writer had it: the web
+   * writes foliate's zip-root path (`OEBPS/text/ch3.xhtml`), the phone the
+   * absolute URL its engine reports (`file:///…/OEBPS/text/ch3.xhtml`). A reader
+   * matches it as a resource — decoded, suffix aside — never as a string, and it
+   * beats `section`, whose ordinal is derived from the positions list
+   * (ADR-0087). Absent on a row no client has rewritten since the column
+   * existed, and on a winning write that carried none.
+   */
+  href?: string
+  /**
    * The client's capture time of the write that produced this row, when it
    * carried one. It is what another device compares against its own position
    * to decide which one is newer; absent on a legacy row.
@@ -56,6 +66,13 @@ export type SaveProgressRequest = {
   dialect?: PositionDialect
   fraction: number
   section: number
+  /**
+   * The chapter's resource, in the form the writer's engine has it: foliate's
+   * zip-root path from the web, an absolute URL from Readium. Each client
+   * writes the form it has, so a reader matches it as a resource instead of as
+   * a string (ADR-0087). Omitted when the writer has none.
+   */
+  href?: string
   /**
    * When the client captured the position, in ms. It orders writes against the
    * stored one; the server keeps its own clock in `updatedAt`.

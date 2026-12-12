@@ -525,6 +525,10 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   const resumeFractionRef = useRef<number | undefined>(undefined)
   /* the chapter the saved fraction places its page inside (ADR-0084) */
   const resumeSectionRef = useRef<number | undefined>(undefined)
+  /* the chapter's resource, in the form the writer had it: the web's zip-root
+   * path against this engine's absolute one, which is why it is matched as a
+   * resource and beats the derived ordinal (ADR-0087) */
+  const resumeHrefRef = useRef<string | undefined>(undefined)
   /* when the open stops waiting for the engine to land its resume */
   const openDeadlineRef = useRef(0)
   /* the book's start: the publication's first position, or the first key */
@@ -616,6 +620,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     openDeadlineRef.current = 0
     resumeFractionRef.current = undefined
     resumeSectionRef.current = undefined
+    resumeHrefRef.current = undefined
     progressCaptureRef.current = 0
     openingKeysRef.current.clear()
 
@@ -669,11 +674,13 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         ) {
           /* A row this engine cannot open as a locator — the desktop's CFI, or
            * a locator whose JSON did not survive — reopens in the chapter its
-           * `section` names, with the fraction only placing it inside that
-           * chapter: a whole-book fraction is not the same quantity in the two
-           * engines (ADR-0084). */
+           * href names, and in the one its `section` names when the row carries
+           * none, with the fraction only placing it inside that chapter: a
+           * whole-book fraction is not the same quantity in the two engines,
+           * and the derived ordinal is not the spine (ADR-0084, ADR-0087). */
           resumeSectionRef.current = saved.section
           resumeFractionRef.current = saved.fraction
+          resumeHrefRef.current = saved.href
         }
 
         const uri = await offlineRef.current.openFile(bookRef.current)
@@ -780,6 +787,10 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           locator,
           bookRef.current.format,
         ),
+        /* the chapter's resource, in this engine's own form: the ordinal above
+         * is derived from the positions list and shifts when that list skips a
+         * spine item, while the resource cannot (ADR-0087) */
+        href: hrefWithoutFragment(locator.href),
         updatedAt: capture,
       }
 
@@ -826,11 +837,13 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           {
             section: resumeSectionRef.current ?? Number.NaN,
             fraction: resumeFractionRef.current,
+            href: resumeHrefRef.current,
           },
           bookRef.current.format,
         )
         resumeSectionRef.current = undefined
         resumeFractionRef.current = undefined
+        resumeHrefRef.current = undefined
         if (target !== undefined) {
           resumeTargetRef.current = target
           viewRef.current?.goTo(target)

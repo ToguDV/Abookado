@@ -274,25 +274,38 @@ function chapterOf(target: Locator | undefined): string {
  * a section by its uncompressed bytes instead, and the comments beside each
  * test state those shares: the two scales disagree on purpose, because that
  * disagreement is the bug (ADR-0084).
+ *
+ * A section is named by its href, so a test can build the list Readium reports
+ * for a spine that is not one entry to one — a section with no positions at all
+ * is simply absent from the list (ADR-0077, ADR-0087).
  */
-function spinePositions(counts: number[]): Locator[] {
-  const total = counts.reduce((sum, count) => sum + count, 0)
+function sectionPositions(sections: Array<{ href: string; count: number }>): Locator[] {
+  const total = sections.reduce((sum, section) => sum + section.count, 0)
   const positions: Locator[] = []
-  counts.forEach((count, section) => {
-    for (let index = 0; index < count; index += 1) {
+  for (const section of sections) {
+    for (let index = 0; index < section.count; index += 1) {
       const position = positions.length + 1
       positions.push(
-        locator(`ch${section + 1}.xhtml`, position, {
+        locator(section.href, position, {
           locations: {
             position,
-            progression: count === 1 ? 0 : index / (count - 1),
+            progression: section.count === 1 ? 0 : index / (section.count - 1),
             totalProgression: (position - 1) / total,
           },
         }),
       )
     }
-  })
+  }
   return positions
+}
+
+/** A spine named `ch1.xhtml` onwards, one entry per count. `root` is what the
+ * device's engine puts in front of a resource: an absolute path under the file
+ * it opened (ADR-0087). */
+function spinePositions(counts: number[], root = ''): Locator[] {
+  return sectionPositions(
+    counts.map((count, index) => ({ href: `${root}ch${index + 1}.xhtml`, count })),
+  )
 }
 
 /** A PDF: one resource, one position per page, numbered from one. */
@@ -456,6 +469,140 @@ test('a selection locator without a whole-book progression still answers by posi
     locations: { position: 4, progression: 0.5 },
   })
   assert.equal(fractionForLocator(selected, 10), 0.35)
+})
+
+/** The device's own root: what the phone hands its engine to open, so every
+ * position it reports carries this in front of the resource (ADR-0087). */
+const DEVICE_ROOT = 'file:///data/user/0/dev.library/files/books/7/OEBPS/'
+
+test('a saved href names its chapter as a resource, never as a string', () => {
+  /* each client writes the chapter in the form it has: the web foliate's
+     zip-root path (`OEBPS/ch3.xhtml`), the phone the absolute path under the
+     file it opened. They are the same resource, and a reader that compares the
+     strings sees two books (ADR-0087). */
+  const positions = spinePositions([30, 10, 30, 30], DEVICE_ROOT)
+
+  /* the section is wrong on purpose — a pre-ADR-0077 index, or an ordinal the
+     derived order shifted: the href is the witness that survives it */
+  assert.equal(
+    chapterOf(
+      resumeTargetFor(
+        positions,
+        { section: 0, fraction: 0.5, href: 'OEBPS/ch3.xhtml' },
+        'epub',
+      ),
+    ),
+    `${DEVICE_ROOT}ch3.xhtml`,
+  )
+
+  /* the same chapter with what a careless writer leaves on it: a fragment and
+     a query, neither of which names a different resource */
+  for (const href of ['OEBPS/ch3.xhtml#p42', 'OEBPS/ch3.xhtml?page=42', 'OEBPS/ch3.xhtml#p1?x']) {
+    assert.equal(
+      chapterOf(resumeTargetFor(positions, { section: 0, fraction: 0.5, href }, 'epub')),
+      `${DEVICE_ROOT}ch3.xhtml`,
+      href,
+    )
+  }
+
+  /* and percent-decoded: the zip stores a space as `%20` and neither client
+     spells the resource the same way */
+  const spaces = sectionPositions([
+    { href: `${DEVICE_ROOT}text/chapter%201.xhtml`, count: 4 },
+    { href: `${DEVICE_ROOT}text/chapter%202.xhtml`, count: 4 },
+  ])
+  assert.equal(
+    chapterOf(
+      resumeTargetFor(
+        spaces,
+        { section: 0, fraction: 0.9, href: 'OEBPS/text/chapter 2.xhtml' },
+        'epub',
+      ),
+    ),
+    `${DEVICE_ROOT}text/chapter%202.xhtml`,
+  )
+
+  /* a path boundary, not a substring: `notchapter2.xhtml` also ends with
+     `chapter2.xhtml`, and matching it would open the neighbouring chapter */
+  const neighbours = sectionPositions([
+    { href: `${DEVICE_ROOT}text/chapter2.xhtml`, count: 4 },
+    { href: `${DEVICE_ROOT}text/notchapter2.xhtml`, count: 4 },
+  ])
+  assert.equal(
+    chapterOf(
+      resumeTargetFor(neighbours, { section: 1, fraction: 0.1, href: 'chapter2.xhtml' }, 'epub'),
+    ),
+    `${DEVICE_ROOT}text/chapter2.xhtml`,
+  )
+})
+
+test('a chapter the positions list does not report is placed by the fraction, never by a shifted ordinal', () => {
+  /* the spine is a, b, c, d, and c reports no positions: a stored length under
+     a kilobyte yields none under `ceil(storedBytes / 1024)`, so the derived
+     reading order (ADR-0077) lists a, b and d, and "the third chapter" is `d`
+     to every ordinal there is. A saved section that lands on the shift is
+     placeable, so nothing falls back — the hole ADR-0084 records. */
+  const positions = sectionPositions([
+    { href: 'a.xhtml', count: 30 },
+    { href: 'b.xhtml', count: 10 },
+    { href: 'd.xhtml', count: 30 },
+  ])
+
+  /* the row names its own chapter, which this list does not report: an ordinal
+     answers something else (2 is `d`, confidently one chapter ahead), so only
+     the fraction can place the position */
+  const target = resumeTargetFor(
+    positions,
+    { section: 2, fraction: 0.02, href: 'c.xhtml' },
+    'epub',
+  )
+
+  assert.equal(chapterOf(target), 'a.xhtml')
+  /* the fraction chose the page, not the chapter's first entry */
+  assert.equal(target?.locations?.position, 2)
+
+  /* what the ordinal would have answered instead: d's first position, 41 */
+  assert.equal(
+    resumeTargetFor(positions, { section: 2, fraction: 0.02 }, 'epub')?.locations?.position,
+    41,
+  )
+})
+
+test('a row without an href keeps the ordinal, with the caveat ADR-0077 records', () => {
+  /* a row written before the href was on the wire carries no chapter resource:
+     the ordinal is all there is, and on a shifted list it is one chapter ahead
+     — the cost the fallback keeps rather than invents a chapter from */
+  const positions = sectionPositions([
+    { href: 'a.xhtml', count: 30 },
+    { href: 'b.xhtml', count: 10 },
+    { href: 'd.xhtml', count: 30 },
+  ])
+
+  assert.equal(
+    chapterOf(resumeTargetFor(positions, { section: 1, fraction: 0.02 }, 'epub')),
+    'b.xhtml',
+  )
+  assert.equal(
+    chapterOf(resumeTargetFor(positions, { section: 2, fraction: 0.02 }, 'epub')),
+    'd.xhtml',
+  )
+})
+
+test('a PDF keeps its page in section, href or not', () => {
+  /* every page of a PDF is one resource, so its href names every position and
+     places none of them: `section` is the page there, and stays the answer */
+  const pages = pdfPages(20)
+
+  assert.equal(
+    resumeTargetFor(pages, { section: 3, fraction: 0.05, href: 'book.pdf' }, 'pdf')
+      ?.locations?.position,
+    4,
+  )
+  assert.equal(
+    resumeTargetFor(pages, { section: 20, fraction: 0.5, href: 'book.pdf' }, 'pdf')
+      ?.locations?.position,
+    11,
+  )
 })
 
 /* -------------------------------------------------------------- the open -- */

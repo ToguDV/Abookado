@@ -147,7 +147,9 @@ surface, not the publisher's details.
   reopens a locator progress in the chapter its href names, placed by the locator's own
   `progression` (ADR-0086), and the phone opens a CFI progress in the chapter `section` names, the
   fraction only placing the page inside it — the engines weigh a book on different scales
-  (ADR-0066, ADR-0072, ADR-0084).
+  (ADR-0066, ADR-0072, ADR-0084). A row also carries `href`, the resource of its chapter in the
+  writer's own form, which both readers match as a resource so the derived `section` is not the
+  only witness (ADR-0087).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -213,8 +215,8 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one; `?coverVersion=` is the precondition, `409 cover_conflict` when it moved (ADR-0044, ADR-0080) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
-| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`; forward-only on `captured_at`; answers the stored row and `applied` |
+| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) and the chapter's resource as `href` when the row names one (ADR-0087) |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`, `href` (the chapter's resource, cleared by a winning write that omits it); forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
@@ -475,7 +477,8 @@ book_author   book_id, person_id, position
 tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id
 progress      book_id (pk), cfi, dialect ('cfi'|'locator', default 'cfi'), fraction,
-              section, updated_at, captured_at
+              section, href (the chapter's resource, in the writer's own form; NULL when
+                the writer carried none), updated_at, captured_at
 annot         id (uuid: the client mints it, the server mints one for an older shell),
               book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
               excerpt, note, color,

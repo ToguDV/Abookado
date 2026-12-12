@@ -10,6 +10,8 @@
  * - `position` — the last reading position per book. `capture` doubles as
  *   the exposed `updatedAt`: for an optimistic local write it is the
  *   client's capture time, for a server row it is the server's clock.
+ *   `href` is the chapter's resource as the writer had it, so a row adopted
+ *   from the library keeps the chapter it names (ADR-0087).
  * - `annotation` — every annotation row this phone knows. `pending` marks a
  *   create the server has not accepted yet; a `deleted_at` stamp would be a
  *   tombstone rows this phone has not been told about, kept for symmetry
@@ -56,6 +58,7 @@ const STATEMENTS = [
      dialect TEXT,
      fraction REAL NOT NULL,
      section INTEGER NOT NULL,
+     href TEXT,
      capture INTEGER NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS annotation (
@@ -115,7 +118,14 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   if (!(await hasColumn(db, 'queue_create', 'live'))) {
     await db.execAsync('ALTER TABLE queue_create ADD COLUMN live INTEGER NOT NULL DEFAULT 0')
   }
-  await db.execAsync('PRAGMA user_version=3;')
+  /* Schema 4 (ADR-0087): a position carries the resource of the chapter it
+   * sits in, so an adopted library row keeps the chapter the other client
+   * named — the ordinal alone is derived, and shifts. A database created
+   * before this column gets it here. */
+  if (!(await hasColumn(db, 'position', 'href'))) {
+    await db.execAsync('ALTER TABLE position ADD COLUMN href TEXT')
+  }
+  await db.execAsync('PRAGMA user_version=4;')
 }
 
 async function hasColumn(
