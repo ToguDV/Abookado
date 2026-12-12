@@ -9,11 +9,17 @@
  * through to the store first, so a position or a highlight made with no
  * network is on this phone before it is anywhere else.
  *
- * Queued writes are replayed by `sync.ts` on a single flight: when the
- * network comes back, when the app returns to the foreground, when a
- * session first becomes available, on mount if anything is waiting, and
- * every thirty seconds while online work remains. A `401` stops the flush
- * and leaves the queues untouched; the session provider owns signing out.
+ * Queued writes are replayed by `sync.ts` on a single flight: when the app
+ * returns to the foreground, when a session first becomes available, on mount
+ * if anything is waiting, when the phone's network comes back, and every
+ * thirty seconds while a write is still queued. A `401` stops the flush and
+ * leaves the queues untouched; the session provider owns signing out.
+ *
+ * The platform's internet check is not evidence about the library: a server on
+ * the same LAN, behind a VPN with no upstream or in a captive portal answers
+ * every read while `isInternetReachable` stays false, so a pass is attempted
+ * whenever there is a session and a store — a request that really fails is a
+ * retryable network error, and the queue keeps its entries (ADR-0073).
  */
 import {
   createContext,
@@ -43,13 +49,19 @@ import { useSession } from '../session'
 import {
   applyAnnotationPatch,
   captureOfProgress,
+  isSameStoreGeneration,
   mergeQueuedProgress,
   optimisticAnnotation,
   progressCapture,
+  rememberSyncedIds,
+  resetStore,
   shouldAdoptServerProgress,
+  takeSyncedIds,
+  type SyncedIds,
+  type TrackedWrite,
 } from './queue.ts'
 import * as store from './store.ts'
-import { flushAllQueues } from './sync.ts'
+import { flushAllQueues, type FlushAllResult } from './sync.ts'
 
 export type OfflineApi = {
   /** The local store is open and its rows are loaded. */
@@ -101,8 +113,14 @@ export type OfflineApi = {
     patch: UpdateAnnotationRequest,
   ): Promise<void>
   deleteAnnotation(bookId: number, annotationId: string, deletedAt: number): Promise<void>
-  /** Replays the queues; a no-op while the phone is offline. */
-  flush(): Promise<void>
+  /**
+   * Replays the queues and answers what the pass settled, so a caller can say
+   * that the library refused something instead of leaving the count to fall
+   * in silence (ADR-0037, ADR-0040, ADR-0073). `null` when there was nothing
+   * to try — no store, no session — and the running pass when one is already
+   * in flight.
+   */
+  flush(): Promise<FlushAllResult | null>
   /** A `file://` URI the reader engine can open. */
   openFile(book: BookDetail): Promise<string>
   /** Re-reads the store after a write from elsewhere (a sync, a save). */
@@ -131,17 +149,41 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   const { api, signOut } = useSession()
 
   const network = useNetworkState()
-  /* `undefined` is "not measured yet": a phone that has not answered is not offline */
-  const online = network.isConnected !== false && network.isInternetReachable !== false
+  /* `isConnected` is about the network this phone is on; `isInternetReachable`
+   * wants a validated upstream, which a library on the same LAN never has, so
+   * it says nothing about whether the server answers (ADR-0073). */
+  const online = network.isConnected !== false
 
   const dbRef = useRef<SQLiteDatabase | null>(null)
   const apiRef = useRef(api)
   apiRef.current = api
-  const onlineRef = useRef(online)
-  onlineRef.current = online
-  /* one flush at a time: the online flip, the foreground event, the retry
-   * timer and a manual flush all reach for it */
-  const flushingRef = useRef(false)
+  /* one flush at a time: the foreground event, the retry timer and a manual
+   * flush all reach for it, and a second pass would replay the entries the
+   * first one is still sending */
+  const flushRef = useRef<Promise<FlushAllResult | null> | null>(null)
+  /* Local writes still running: `reset` waits for them, because a row that
+   * lands after the store is emptied belongs to the library being left. Each
+   * one is tagged with the generation it started under, so the drain takes
+   * exactly those and not a write that begins once the epoch already moved. */
+  const writesRef = useRef<Set<TrackedWrite>>(new Set())
+
+  /* Holds a write for `reset` to wait on, for the whole of it and not only for
+   * one check inside it. */
+  const tracked = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
+    const running = work()
+    const write: TrackedWrite = { generation: generationRef.current, running }
+    writesRef.current.add(write)
+    try {
+      return await running
+    } finally {
+      writesRef.current.delete(write)
+    }
+  }, [])
+  /* moved by `reset`: an answer from the server being left is dropped instead
+   * of written over the store the new one owns */
+  const generationRef = useRef(0)
+  /* annotation ids a pass stored after a list read had already been asked */
+  const syncedRef = useRef<SyncedIds>(new Map())
 
   const requireDb = useCallback(async (): Promise<SQLiteDatabase> => {
     if (dbRef.current !== null) return dbRef.current
@@ -157,8 +199,8 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
       dbRef.current = db
 
       const savedBooks = await store.listSavedBooks(db)
-      const creates = await store.listQueuedCreates(db)
       const counts = await store.countQueues(db)
+      const unsent = await store.listUnsentAnnotationIds(db)
       const positionMap = await store.listPositions(db)
       const catalogueList = await store.listCatalogue(db)
       const bookIds = await store.listAnnotationBookIds(db)
@@ -169,7 +211,11 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
 
       setReady(true)
       setSaved(new Set(savedBooks.map((book) => book.bookId)))
-      setPending(new Set(creates.map((entry) => entry.id)))
+      /* a queued create and a row the library refused are both "not in the
+       * library yet"; only the second has no queue entry left to say so */
+      setPending(new Set(unsent))
+      /* what the queue will still try to send: a refused row is not waiting,
+       * it is reported by the pass that was refused */
       setPendingCount(counts.creates + counts.deletes + counts.progress)
       setPositions(positionMap)
       setCatalogueRows(catalogueList)
@@ -186,23 +232,43 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
     setAnnotationRows((previous) => new Map(previous).set(bookId, rows))
   }, [])
 
-  const flush = useCallback(async () => {
-    if (flushingRef.current) return
+  const flush = useCallback(async (): Promise<FlushAllResult | null> => {
+    const running = flushRef.current
+    if (running !== null) return running
     const db = dbRef.current
     const client = apiRef.current
-    if (db === null || client === null || !onlineRef.current) return
-    flushingRef.current = true
-    try {
-      await flushAllQueues(db, client)
-    } catch {
-      /* the queues keep their entries, and the next trigger retries them */
-    } finally {
-      flushingRef.current = false
+    if (db === null || client === null) return null
+    const generation = generationRef.current
+
+    const pass = (async (): Promise<FlushAllResult | null> => {
       try {
-        await loadState(db)
+        const result = await flushAllQueues(store, db, client, {
+          generation,
+          currentGeneration: () => generationRef.current,
+        })
+        let synced = syncedRef.current
+        for (const entry of result.annotations.stored) {
+          synced = rememberSyncedIds(synced, entry.bookId, [entry.id])
+        }
+        syncedRef.current = synced
+        return result
       } catch {
-        /* the next refresh reads the store again */
+        /* the queues keep their entries, and the next trigger retries them */
+        return null
+      } finally {
+        try {
+          await loadState(db)
+        } catch {
+          /* the next refresh reads the store again */
+        }
       }
+    })()
+
+    flushRef.current = pass
+    try {
+      return await pass
+    } finally {
+      if (flushRef.current === pass) flushRef.current = null
     }
   }, [loadState])
 
@@ -212,11 +278,22 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
 
   /* Only "change server" calls this, and it does so before forgetting the
      address: the bytes, the catalogue, the positions and the queues all
-     belong to the server that minted them. */
+     belong to the server that minted them. `resetStore` does the part that
+     matters: move the epoch, wait out the writes and the flush that started
+     under the old one, then empty the store. */
   const reset = useCallback(async () => {
     const db = await requireDb()
-    await store.clearStore(db)
-    await store.deleteStoredFiles()
+    await resetStore({
+      bumpGeneration: () => {
+        generationRef.current += 1
+        return generationRef.current
+      },
+      writes: () => writesRef.current,
+      flush: () => flushRef.current,
+      clear: () => store.clearStore(db),
+      deleteFiles: () => store.deleteStoredFiles(),
+    })
+    syncedRef.current = new Map()
     setSaved(new Set<number>())
     setPending(new Set<string>())
     setPendingCount(0)
@@ -235,7 +312,7 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
         await loadState(db)
         if (!active) return
         setReady(true)
-        if (onlineRef.current && apiRef.current !== null) void flush()
+        if (apiRef.current !== null) void flush()
       } catch {
         /* `ready` stays false and the screens keep their offline actions off */
       }
@@ -274,18 +351,22 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   }, [flush])
 
   /* A write queued while the app stayed online — the server was down, not
-   * the network — has no event to wait for, so it is retried on a timer. */
+   * the network — has no event to wait for, so it is retried on a timer. The
+   * timer asks the queue, not the platform: a library on a LAN with no
+   * upstream is exactly the case the internet check gets wrong (ADR-0073). */
   useEffect(() => {
-    if (!online || pendingCount === 0) return
+    if (pendingCount === 0) return
     const timer = setInterval(() => void flush(), RETRY_MS)
     return () => clearInterval(timer)
-  }, [online, pendingCount, flush])
+  }, [pendingCount, flush])
 
-  const save = useCallback(
+  /* The body of `save`, apart from the tracking the provider does around it. */
+  const saveBook = useCallback(
     async (book: BookDetail) => {
       const client = apiRef.current
       if (client === null) throw new Error('save needs a signed-in session')
       const db = await requireDb()
+      const generation = generationRef.current
 
       const dest = store.savedBookPath(book.id, book.format)
       let downloaded: store.DownloadedFile
@@ -300,12 +381,25 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
         }
         throw failure
       }
+      /* The address may have changed under the download, which empties the
+       * store and deletes these files: a row here would promise a book this
+       * phone no longer has, for a library it is leaving (ADR-0073). */
+      if (!isSameStoreGeneration(generation, generationRef.current)) {
+        await store.deleteFileQuietly(downloaded.uri)
+        return
+      }
       await store.putSavedBook(db, {
         bookId: book.id,
         savedAt: Date.now(),
         path: downloaded.uri,
         size: downloaded.size > 0 ? downloaded.size : book.size,
       })
+      if (!(await store.pathExists(downloaded.uri))) {
+        /* the reset landed inside that write and deleted the file under it:
+         * the row goes back out, so nothing promises bytes this phone lost */
+        await store.deleteSavedBook(db, book.id)
+        return
+      }
       await store.upsertCatalogueBooks(db, [book])
 
       /* Reading this book offline includes the highlights it already has:
@@ -314,7 +408,9 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
       try {
         const requestedAt = Date.now()
         const rows = await client.listAnnotations(book.id)
-        await store.replaceAnnotations(db, book.id, rows, requestedAt)
+        const { keep, rest } = takeSyncedIds(syncedRef.current, book.id)
+        await store.replaceAnnotations(db, book.id, rows, requestedAt, keep)
+        syncedRef.current = rest
       } catch {
         /* the bytes are saved; an offline open lists what it last read */
       }
@@ -324,19 +420,28 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
     [loadState, requireDb, signOut],
   )
 
+  /* Tracked for the whole write so `reset` waits for it instead of racing it:
+   * its generation check alone only says the address had not changed when the
+   * check ran (ADR-0073). */
+  const save = useCallback(
+    async (book: BookDetail) => tracked(() => saveBook(book)),
+    [saveBook, tracked],
+  )
+
   const remove = useCallback(
-    async (bookId: number) => {
-      const db = await requireDb()
-      const savedBook = await store.getSavedBook(db, bookId)
-      if (savedBook !== null) {
-        /* the file goes first: if it cannot, the row stays so a retry can */
-        await store.deleteFile(savedBook.path)
-        await store.deleteSavedBook(db, bookId)
-      }
-      /* position, annotations and the catalogue copy stay on purpose */
-      await loadState(db)
-    },
-    [loadState, requireDb],
+    async (bookId: number) =>
+      tracked(async () => {
+        const db = await requireDb()
+        const savedBook = await store.getSavedBook(db, bookId)
+        if (savedBook !== null) {
+          /* the file goes first: if it cannot, the row stays so a retry can */
+          await store.deleteFile(savedBook.path)
+          await store.deleteSavedBook(db, bookId)
+        }
+        /* position, annotations and the catalogue copy stay on purpose */
+        await loadState(db)
+      }),
+    [loadState, requireDb, tracked],
   )
 
   const openFile = useCallback(
@@ -376,35 +481,36 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
     async (
       bookId: number,
       server: ReadingProgress | null,
-    ): Promise<ReadingProgress | null> => {
-      const db = await requireDb()
-      const local = await store.getPosition(db, bookId)
-      if (server === null) return local
+    ): Promise<ReadingProgress | null> =>
+      tracked(async () => {
+        const db = await requireDb()
+        const local = await store.getPosition(db, bookId)
+        if (server === null) return local
 
-      const queued = await store.getQueuedProgress(db, bookId)
-      const capture = captureOfProgress(server)
+        const queued = await store.getQueuedProgress(db, bookId)
+        const capture = captureOfProgress(server)
 
-      /* An unsent write this phone captured after the library's row is the one
-       * to keep: the library has not heard it yet. A queued write the library
-       * has already outlived would be refused by the server, so it is dropped
-       * here instead of replaying an older position over a newer one. */
-      if (queued !== null && (local === null || local.updatedAt >= capture)) {
-        return local
-      }
-      if (!shouldAdoptServerProgress(local, server)) return local
-      if (queued !== null) {
-        await store.deleteQueuedProgress(db, bookId, queued.capture)
-      }
+        /* An unsent write this phone captured after the library's row is the one
+         * to keep: the library has not heard it yet. A queued write the library
+         * has already outlived would be refused by the server, so it is dropped
+         * here instead of replaying an older position over a newer one. */
+        if (queued !== null && (local === null || local.updatedAt >= capture)) {
+          return local
+        }
+        if (!shouldAdoptServerProgress(local, server)) return local
+        if (queued !== null) {
+          await store.deleteQueuedProgress(db, bookId, queued.capture)
+        }
 
-      /* The library's row wins: store it under the capture it was written with,
-       * not the server's arrival clock, so the next comparison is like for
-       * like. `position()` exposes that capture as `updatedAt`. */
-      const adopted: ReadingProgress = { ...server, updatedAt: capture }
-      await store.putPosition(db, adopted, capture)
-      await loadState(db)
-      return adopted
-    },
-    [loadState, requireDb],
+        /* The library's row wins: store it under the capture it was written with,
+         * not the server's arrival clock, so the next comparison is like for
+         * like. `position()` exposes that capture as `updatedAt`. */
+        const adopted: ReadingProgress = { ...server, updatedAt: capture }
+        await store.putPosition(db, adopted, capture)
+        await loadState(db)
+        return adopted
+      }),
+    [loadState, requireDb, tracked],
   )
 
   const annotations = useCallback(
@@ -415,103 +521,122 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
   const catalogue = useCallback((): BookSummary[] => catalogueRows, [catalogueRows])
 
   const rememberCatalogue = useCallback(
-    async (books: BookSummary[]) => {
-      const db = await requireDb()
-      await store.upsertCatalogueBooks(db, books)
-      setCatalogueRows(await store.listCatalogue(db))
-    },
-    [requireDb],
+    async (books: BookSummary[]) =>
+      tracked(async () => {
+        const db = await requireDb()
+        await store.upsertCatalogueBooks(db, books)
+        setCatalogueRows(await store.listCatalogue(db))
+      }),
+    [requireDb, tracked],
   )
 
   const saveProgress = useCallback(
-    async (bookId: number, progress: SaveProgressRequest) => {
-      const db = await requireDb()
-      const capture = progressCapture(progress)
-      const normalized: SaveProgressRequest = { ...progress, updatedAt: capture }
+    async (bookId: number, progress: SaveProgressRequest) =>
+      tracked(async () => {
+        const db = await requireDb()
+        const capture = progressCapture(progress)
+        const normalized: SaveProgressRequest = { ...progress, updatedAt: capture }
 
-      const existing = await store.getQueuedProgress(db, bookId)
-      const winner = mergeQueuedProgress(existing, { bookId, progress: normalized, capture })
-      /* a capture older than the queued one is dropped here, not sent and
-       * refused later — and it must not overwrite the newer position either */
-      if (existing !== null && winner === existing) return
+        const existing = await store.getQueuedProgress(db, bookId)
+        const winner = mergeQueuedProgress(existing, { bookId, progress: normalized, capture })
+        /* a capture older than the queued one is dropped here, not sent and
+         * refused later — and it must not overwrite the newer position either */
+        if (existing !== null && winner === existing) return
 
-      await store.putQueuedProgress(db, winner)
-      await store.putPosition(
-        db,
-        {
-          bookId,
-          cfi: normalized.cfi,
-          ...(normalized.dialect ? { dialect: normalized.dialect } : {}),
-          fraction: normalized.fraction,
-          section: normalized.section,
-          updatedAt: capture,
-        },
-        capture,
-      )
-      await loadState(db)
-      if (onlineRef.current && apiRef.current !== null) void flush()
-    },
-    [flush, loadState, requireDb],
+        await store.putQueuedProgress(db, winner)
+        await store.putPosition(
+          db,
+          {
+            bookId,
+            cfi: normalized.cfi,
+            ...(normalized.dialect ? { dialect: normalized.dialect } : {}),
+            fraction: normalized.fraction,
+            section: normalized.section,
+            updatedAt: capture,
+          },
+          capture,
+        )
+        await loadState(db)
+        if (apiRef.current !== null) void flush()
+      }),
+    [flush, loadState, requireDb, tracked],
   )
 
   const rememberAnnotations = useCallback(
-    async (bookId: number, rows: ReaderAnnotation[], keepCreatedAfter?: number) => {
-      const db = await requireDb()
-      await store.replaceAnnotations(db, bookId, rows, keepCreatedAfter)
-      await refreshBookAnnotations(bookId)
-    },
-    [refreshBookAnnotations, requireDb],
+    async (bookId: number, rows: ReaderAnnotation[], keepCreatedAfter?: number) =>
+      tracked(async () => {
+        const db = await requireDb()
+        /* an id this phone flushed after the request left is not in the answer:
+         * keeping it is the difference between a highlight and a gap until the
+         * next read (ADR-0073) */
+        const { keep, rest } = takeSyncedIds(syncedRef.current, bookId)
+        await store.replaceAnnotations(db, bookId, rows, keepCreatedAfter, keep)
+        syncedRef.current = rest
+        await refreshBookAnnotations(bookId)
+      }),
+    [refreshBookAnnotations, requireDb, tracked],
   )
 
   const createAnnotation = useCallback(
-    async (bookId: number, draft: CreateAnnotationRequest): Promise<ReaderAnnotation> => {
-      const db = await requireDb()
-      const id = draft.id ?? mintId()
-      const createdAt = draft.createdAt ?? Date.now()
-      const annotation = optimisticAnnotation(bookId, draft, id, createdAt)
+    async (bookId: number, draft: CreateAnnotationRequest): Promise<ReaderAnnotation> =>
+      tracked(async () => {
+        const db = await requireDb()
+        const id = draft.id ?? mintId()
+        const createdAt = draft.createdAt ?? Date.now()
+        const annotation = optimisticAnnotation(bookId, draft, id, createdAt)
 
-      await store.putAnnotation(db, annotation, true)
-      await store.putQueuedCreate(db, { id, bookId, annotation, capture: createdAt })
-      await loadState(db)
-      if (onlineRef.current && apiRef.current !== null) void flush()
-      return annotation
-    },
-    [flush, loadState, requireDb],
+        /* the row and the queue entry are one write: a kill between them would
+         * leave a highlight that is never sent (ADR-0073) */
+        await store.commitAnnotationCreate(db, {
+          id,
+          bookId,
+          annotation,
+          capture: createdAt,
+          live: false,
+        })
+        await loadState(db)
+        if (apiRef.current !== null) void flush()
+        return annotation
+      }),
+    [flush, loadState, requireDb, tracked],
   )
 
   const updateAnnotation = useCallback(
-    async (bookId: number, annotationId: string, patch: UpdateAnnotationRequest) => {
-      const db = await requireDb()
+    async (bookId: number, annotationId: string, patch: UpdateAnnotationRequest) =>
+      tracked(async () => {
+        const db = await requireDb()
 
-      /* a create still waiting carries the patch instead of a second call */
-      const queued = await store.getQueuedCreate(db, annotationId)
-      if (queued !== null && queued.bookId === bookId) {
-        const patched = applyAnnotationPatch(queued.annotation, patch)
-        await store.updateQueuedCreate(db, patched)
-        await store.putAnnotation(db, patched, true)
+        /* a create still waiting carries the patch instead of a second call */
+        const queued = await store.getQueuedCreate(db, annotationId)
+        if (queued !== null && queued.bookId === bookId) {
+          const patched = applyAnnotationPatch(queued.annotation, patch)
+          await store.commitAnnotationEdit(db, patched)
+          await refreshBookAnnotations(bookId)
+          return
+        }
+
+        const client = apiRef.current
+        if (client === null) throw new Error('updateAnnotation needs a signed-in session')
+        const stored = await client.updateAnnotation(bookId, annotationId, patch)
+        await store.putAnnotation(db, stored, false)
         await refreshBookAnnotations(bookId)
-        return
-      }
-
-      const client = apiRef.current
-      if (client === null) throw new Error('updateAnnotation needs a signed-in session')
-      const stored = await client.updateAnnotation(bookId, annotationId, patch)
-      await store.putAnnotation(db, stored, false)
-      await refreshBookAnnotations(bookId)
-    },
-    [refreshBookAnnotations, requireDb],
+      }),
+    [refreshBookAnnotations, requireDb, tracked],
   )
 
   const deleteAnnotation = useCallback(
-    async (bookId: number, annotationId: string, deletedAt: number) => {
-      const db = await requireDb()
-      await store.deleteAnnotationRow(db, bookId, annotationId)
-      await store.putQueuedDelete(db, { bookId, id: annotationId, deletedAt })
-      await loadState(db)
-      /* the queue is the call: the flush sends the tombstone when it can */
-      if (onlineRef.current && apiRef.current !== null) void flush()
-    },
-    [flush, loadState, requireDb],
+    async (bookId: number, annotationId: string, deletedAt: number) =>
+      tracked(async () => {
+        const db = await requireDb()
+        /* the tombstone is queued and the row dropped in one write, the queue
+         * entry first: a kill leaves the library still to be told, not the row
+         * gone with nothing to say it (ADR-0073) */
+        await store.commitAnnotationDelete(db, { bookId, id: annotationId, deletedAt })
+        await loadState(db)
+        /* the queue is the call: the flush sends the tombstone when it can */
+        if (apiRef.current !== null) void flush()
+      }),
+    [flush, loadState, requireDb, tracked],
   )
 
   const value = useMemo<OfflineApi>(

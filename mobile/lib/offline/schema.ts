@@ -17,7 +17,9 @@
  * - `queue_progress` / `queue_create` / `queue_delete` — the writes that
  *   could not reach the server yet, one entry per book for progress and one
  *   per annotation id for the others. `capture` is the client capture time
- *   the server orders writes by (ADR-0023, ADR-0040).
+ *   the server orders writes by (ADR-0023, ADR-0040). `queue_create.live`
+ *   marks a create the library already holds: that entry replays as a patch,
+ *   because a second create would answer with the stored copy (ADR-0073).
  *
  * No foreign keys tie these together on purpose: a position, an annotation
  * or a queued write can legitimately exist for a book that is not saved
@@ -72,7 +74,8 @@ const STATEMENTS = [
      id TEXT PRIMARY KEY,
      book_id INTEGER NOT NULL,
      json TEXT NOT NULL,
-     capture INTEGER NOT NULL
+     capture INTEGER NOT NULL,
+     live INTEGER NOT NULL DEFAULT 0
    )`,
   `CREATE INDEX IF NOT EXISTS queue_create_book_idx
      ON queue_create (book_id, capture)`,
@@ -86,7 +89,9 @@ const STATEMENTS = [
 
 /**
  * Switches on WAL and foreign-key enforcement, then creates whatever is
- * missing. Safe to run on every open: the statements are all idempotent.
+ * missing. Safe to run on every open: the statements are all idempotent,
+ * and a column added after this file first shipped is added where it is
+ * missing rather than assumed.
  */
 export async function migrate(db: SQLiteDatabase): Promise<void> {
   await db.execAsync('PRAGMA journal_mode=WAL;')
@@ -94,5 +99,23 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   for (const statement of STATEMENTS) {
     await db.execAsync(statement)
   }
-  await db.execAsync('PRAGMA user_version=1;')
+  /* Schema 2 (ADR-0073): a create the library accepted replays as a patch, so
+   * the entry remembers that the row is live. `CREATE TABLE IF NOT EXISTS`
+   * leaves a database created before this column without it. */
+  if (!(await hasColumn(db, 'queue_create', 'live'))) {
+    await db.execAsync('ALTER TABLE queue_create ADD COLUMN live INTEGER NOT NULL DEFAULT 0')
+  }
+  await db.execAsync('PRAGMA user_version=2;')
+}
+
+async function hasColumn(
+  db: SQLiteDatabase,
+  table: string,
+  column: string,
+): Promise<boolean> {
+  const columns = await db.getAllAsync<{ name: string }>(
+    'SELECT name FROM pragma_table_info(?)',
+    [table],
+  )
+  return columns.some((row) => row.name === column)
 }

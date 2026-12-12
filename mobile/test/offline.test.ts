@@ -1,23 +1,39 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ApiError } from '../lib/api.ts'
+import type { SQLiteDatabase } from 'expo-sqlite'
+import { ApiError, type ApiClient } from '../lib/api.ts'
 import {
   applyAnnotationPatch,
   captureOfProgress,
+  createPatchFromQueue,
   createRequestFromAnnotation,
+  drainBeforeReset,
+  emptyAnnotationFlushResult,
   flushAnnotationQueue,
   flushProgressQueue,
+  isSameStoreGeneration,
   mergeAnnotationList,
   mergeCatalogueBooks,
   mergeQueuedProgress,
+  newerQueuedCreate,
   optimisticAnnotation,
   progressCapture,
+  queuedCreatePatch,
+  refusalsOf,
+  refusedCount,
+  rememberSyncedIds,
+  resetStore,
   shouldAdoptServerProgress,
+  takeSyncedIds,
+  writesToDrain,
   type QueuedCreate,
   type QueuedDelete,
+  type QueuedProgress,
   type QueueSender,
+  type TrackedWrite,
 } from '../lib/offline/queue.ts'
+import { flushAllQueues, type QueueStore } from '../lib/offline/sync.ts'
 import type { BookSummary } from '../../shared/books.ts'
 import type { ReaderAnnotation, ReadingProgress } from '../../shared/reader.ts'
 
@@ -36,8 +52,8 @@ function annotation(id: string, createdAt: number, overrides: Partial<ReaderAnno
   }
 }
 
-function queuedCreate(row: ReaderAnnotation): QueuedCreate {
-  return { id: row.id, bookId: row.bookId, annotation: row, capture: row.createdAt }
+function queuedCreate(row: ReaderAnnotation, live = false): QueuedCreate {
+  return { id: row.id, bookId: row.bookId, annotation: row, capture: row.createdAt, live }
 }
 
 function queuedDelete(id: string, deletedAt: number): QueuedDelete {
@@ -74,6 +90,10 @@ function recordingSender(
     createAnnotation: async (bookId, request) => {
       calls.push(`create:${bookId}:${request.id}`)
       return annotation(request.id ?? 'minted', request.createdAt ?? 0, { bookId })
+    },
+    updateAnnotation: async (bookId, annotationId, patch) => {
+      calls.push(`patch:${bookId}:${annotationId}:${patch.note ?? ''}`)
+      return annotation(annotationId, 0, { bookId, note: patch.note ?? null })
     },
     deleteAnnotation: async (bookId, annotationId) => {
       calls.push(`delete:${bookId}:${annotationId}`)
@@ -497,4 +517,479 @@ test('the catalogue copy merges by id, newest first, and is capped', () => {
     capped.map((entry) => entry.id),
     [4, 3, 2],
   )
+})
+
+test('a create edited while its request was in flight answers with the whole revision', () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first', color: 'moss' }))
+
+  /* the queued row is still the row that was sent: its answer settles it */
+  assert.equal(createPatchFromQueue(sent, queuedCreate(annotation('a', 100, { note: 'first' }))), null)
+  /* an entry that is already gone has nothing left to compare */
+  assert.equal(createPatchFromQueue(sent, null), null)
+
+  /* the note is the newest word and must go out, not be deleted */
+  const renoted = queuedCreate(annotation('a', 100, { note: 'second', color: 'moss' }))
+  assert.deepEqual(createPatchFromQueue(sent, renoted), { note: 'second' })
+
+  /* a cleared note is a clear on the wire, not `null` */
+  const cleared = queuedCreate(annotation('a', 100, { note: null, color: 'moss' }))
+  assert.deepEqual(createPatchFromQueue(sent, cleared), { note: '' })
+
+  /* the colour patch travels beside the note, or on its own */
+  const recoloured = queuedCreate(annotation('a', 100, { note: 'first', color: 'opal' }))
+  assert.deepEqual(createPatchFromQueue(sent, recoloured), { color: 'opal' })
+  assert.deepEqual(
+    createPatchFromQueue(sent, queuedCreate(annotation('a', 100, { note: 'third', color: 'opal' }))),
+    { note: 'third', color: 'opal' },
+  )
+})
+
+test('the annotation flush reports what it stored, dropped, refused and superseded', async () => {
+  const calls: string[] = []
+  const sender = recordingSender(calls, {
+    createAnnotation: async (bookId, request) => {
+      calls.push(`create:${request.id}`)
+      if (request.id === 'gone') throw new ApiError(409, 'deleted')
+      if (request.id === 'refused') throw new ApiError(400, 'invalid_request')
+      return annotation(request.id ?? 'x', request.createdAt ?? 0, { bookId })
+    },
+    deleteAnnotation: async (_bookId, annotationId) => {
+      calls.push(`delete:${annotationId}`)
+      if (annotationId === 'stuck') throw new ApiError(403, 'server_error')
+    },
+  })
+
+  const result = await flushAnnotationQueue(
+    [
+      queuedCreate(annotation('kept', 100)),
+      queuedCreate(annotation('gone', 200)),
+      queuedCreate(annotation('refused', 300)),
+    ],
+    [queuedDelete('stuck', 400), queuedDelete('fine', 500)],
+    sender,
+  )
+
+  assert.deepEqual(calls, ['create:kept', 'create:gone', 'create:refused', 'delete:stuck', 'delete:fine'])
+  assert.deepEqual(result.stored.map((entry) => entry.id), ['kept'])
+  assert.deepEqual(result.dropped.map((entry) => entry.id), ['refused'])
+  assert.deepEqual(result.superseded.map((entry) => entry.id), ['gone'])
+  assert.deepEqual(result.refused.map((entry) => entry.id), ['stuck'])
+  assert.equal(result.sent, 1)
+  assert.equal(result.deleted, 1)
+  assert.equal(result.unauthorized, false)
+  assert.deepEqual(emptyAnnotationFlushResult().stored, [])
+  /* every refusal is counted, split by what happens to it: the create's row
+   * stays, the refused removal comes back, the refused position is gone */
+  const refusals = refusalsOf({ sent: 0, dropped: [progressEntry(1, 1)], unauthorized: false }, result)
+  assert.deepEqual(refusals, { kept: 1, removals: 1, positions: 1 })
+  assert.equal(refusedCount(refusals), 3)
+})
+
+test('a hook that fails is this device failing, not the library refusing the entry', async () => {
+  const calls: string[] = []
+  const sender = recordingSender(calls)
+
+  /* the patch a flush sends for an edited create can be refused; read as the
+   * create's own verdict it would delete the only copy of the owner's text */
+  await assert.rejects(
+    flushAnnotationQueue(
+      [queuedCreate(annotation('a', 100)), queuedCreate(annotation('b', 200))],
+      [],
+      sender,
+      {
+        onCreateSent: () => {
+          throw new ApiError(403, 'server_error')
+        },
+      },
+    ),
+  )
+
+  /* the pass stopped at the hook: nothing after it was attempted */
+  assert.deepEqual(calls, ['create:1:a'])
+})
+
+test('the store generation is the reset epoch: a pass from before it can write nothing', () => {
+  assert.equal(isSameStoreGeneration(0, 0), true)
+  assert.equal(isSameStoreGeneration(0, 1), false)
+  assert.equal(isSameStoreGeneration(4, 3), false)
+})
+
+test('the reset drain waits for the writes that started before the bump, not after', async () => {
+  let release!: () => void
+  const startedBefore = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const order: string[] = []
+  const oldWrite: TrackedWrite = {
+    generation: 3,
+    running: startedBefore.then(() => {
+      order.push('before')
+    }),
+  }
+  /* a write that begins once the epoch already moved belongs to the store
+   * being filled, so the drain must not take it */
+  const newWrite: TrackedWrite = {
+    generation: 4,
+    running: Promise.resolve().then(() => {
+      order.push('after')
+    }),
+  }
+  const writes = new Set<TrackedWrite>([oldWrite, newWrite])
+
+  assert.deepEqual(writesToDrain(writes, 4), [oldWrite.running])
+  assert.deepEqual(writesToDrain(new Set([newWrite]), 4), [])
+
+  const drained = drainBeforeReset(writes, 4).then(() => {
+    order.push('drained')
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  /* the write from after the bump ran, and the drain is still waiting on the
+   * one from before it: only that snapshot can land in the emptied store */
+  assert.deepEqual(order, ['after'])
+
+  release()
+  await drained
+  assert.deepEqual(order, ['after', 'before', 'drained'])
+})
+
+test('the reset drain also outlives the flush already in flight', async () => {
+  let release!: () => void
+  const flush = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let drained = false
+  const drain = drainBeforeReset([], 1, flush).then(() => {
+    drained = true
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(drained, false)
+
+  release()
+  await drain
+  assert.equal(drained, true)
+})
+
+test('reset moves the epoch and empties the store only after the old writes land', async () => {
+  let release!: () => void
+  const startedBefore = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const order: string[] = []
+
+  const reset = resetStore({
+    bumpGeneration: () => {
+      order.push('bump')
+      return 8
+    },
+    writes: () =>
+      new Set<TrackedWrite>([
+        {
+          generation: 7,
+          running: startedBefore.then(() => {
+            order.push('write')
+          }),
+        },
+        {
+          generation: 8,
+          running: Promise.resolve().then(() => {
+            order.push('late')
+          }),
+        },
+      ]),
+    flush: () => null,
+    clear: async () => {
+      order.push('clear')
+    },
+    deleteFiles: async () => {
+      order.push('files')
+    },
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  /* the epoch moved and the post-bump write ran, but the write from before
+   * the switch is still in flight: the store must still be untouched */
+  assert.deepEqual(order, ['bump', 'late'])
+
+  release()
+  await reset
+  assert.deepEqual(order, ['bump', 'late', 'write', 'clear', 'files'])
+})
+
+test('ids a flush stored are kept for the next list read and then spent', () => {
+  let synced = rememberSyncedIds(new Map(), 1, ['a', 'b'])
+  synced = rememberSyncedIds(synced, 1, ['c'])
+  synced = rememberSyncedIds(synced, 2, ['other'])
+  assert.deepEqual([...(synced.get(1) ?? [])], ['a', 'b', 'c'])
+
+  /* the read that may be blind to them keeps all three, then they are spent */
+  const first = takeSyncedIds(synced, 1)
+  assert.deepEqual([...first.keep].sort(), ['a', 'b', 'c'])
+  assert.equal(first.rest.has(1), false)
+  assert.deepEqual([...(first.rest.get(2) ?? [])], ['other'])
+
+  /* a later read has nothing to protect, and the map is unchanged */
+  const second = takeSyncedIds(first.rest, 1)
+  assert.equal(second.keep.size, 0)
+  assert.equal(second.rest, first.rest)
+
+  /* no ids added leaves the same map, so a pass with nothing stored is free */
+  assert.equal(rememberSyncedIds(second.rest, 3, []), second.rest)
+  assert.equal((second.rest.get(2) ?? new Set()).size, 1)
+})
+
+/* --------------------------------------------------- the pass, wired to a store -- */
+
+/*
+ * `sync.ts` takes the store as a parameter, so the pass that used to be
+ * hand-checked on a device runs here against a fake: the rows it reads are
+ * fields, the rows it writes are recorded. What the fake does not do is decide
+ * anything — the purge rule of `commitAnnotationSent` is the pure
+ * `newerQueuedCreate` above, and `store.ts` is where the SQL lives.
+ */
+
+type FakeStore = {
+  progress: QueuedProgress[]
+  creates: QueuedCreate[]
+  deletes: QueuedDelete[]
+  positions: Map<number, ReadingProgress>
+  settled: string[]
+  live: string[]
+  gone: string[]
+  removed: string[]
+}
+
+function fakeStoreState(overrides: Partial<FakeStore> = {}): FakeStore {
+  return {
+    progress: [],
+    creates: [],
+    deletes: [],
+    positions: new Map<number, ReadingProgress>(),
+    settled: [],
+    live: [],
+    gone: [],
+    removed: [],
+    ...overrides,
+  }
+}
+
+function fakeStore(state: FakeStore): QueueStore {
+  return {
+    listQueuedProgress: async () => state.progress,
+    getQueuedProgress: async (_db, bookId) =>
+      state.progress.find((entry) => entry.bookId === bookId) ?? null,
+    deleteQueuedProgress: async (_db, bookId, capture) => {
+      state.progress = state.progress.filter(
+        (entry) => entry.bookId !== bookId || entry.capture !== capture,
+      )
+    },
+    putPosition: async (_db, progress) => {
+      state.positions.set(progress.bookId, progress)
+    },
+    listQueuedCreates: async () => state.creates,
+    getQueuedCreate: async (_db, id) => state.creates.find((entry) => entry.id === id) ?? null,
+    deleteQueuedCreate: async (_db, id) => {
+      state.creates = state.creates.filter((entry) => entry.id !== id)
+    },
+    listQueuedDeletes: async () => state.deletes,
+    deleteQueuedDelete: async (_db, bookId, id) => {
+      state.deletes = state.deletes.filter((entry) => entry.bookId !== bookId || entry.id !== id)
+    },
+    commitAnnotationSent: async (_db, sent) => {
+      state.settled.push(sent.id)
+      state.creates = state.creates.filter((entry) => entry.id !== sent.id)
+    },
+    commitAnnotationLive: async (_db, entry) => {
+      state.live.push(entry.id)
+      /* the real store marks the queued row live and stores the copy it is
+       * given, so the entry the next pass reads carries both */
+      state.creates = state.creates.map((queued) =>
+        queued.id === entry.id
+          ? { ...queued, annotation: entry.annotation, live: true }
+          : queued,
+      )
+    },
+    commitAnnotationGone: async (_db, entry) => {
+      state.gone.push(entry.id)
+      state.creates = state.creates.filter((queued) => queued.id !== entry.id)
+    },
+    commitAnnotationRemoved: async (_db, entry) => {
+      state.removed.push(entry.id)
+      state.deletes = state.deletes.filter(
+        (queued) => queued.bookId !== entry.bookId || queued.id !== entry.id,
+      )
+    },
+    countQueues: async () => ({
+      creates: state.creates.length,
+      deletes: state.deletes.length,
+      progress: state.progress.length,
+    }),
+  }
+}
+
+/** The store handle is opaque here: every fake method ignores it. */
+const NO_DB = null as unknown as SQLiteDatabase
+
+function fakeApi(calls: string[], overrides: Record<string, unknown> = {}): ApiClient {
+  return {
+    saveProgress: async (bookId: number, progress: { cfi: string }) => {
+      calls.push(`progress:${bookId}:${progress.cfi}`)
+      return {
+        progress: {
+          bookId,
+          cfi: progress.cfi,
+          fraction: 0.5,
+          section: 2,
+          updatedAt: 999,
+        },
+        applied: true,
+      }
+    },
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, { bookId })
+    },
+    updateAnnotation: async (
+      bookId: number,
+      annotationId: string,
+      patch: { note?: string },
+    ) => {
+      calls.push(`patch:${bookId}:${annotationId}:${patch.note ?? ''}`)
+      return annotation(annotationId, 0, { bookId, note: patch.note ?? null })
+    },
+    deleteAnnotation: async (bookId: number, annotationId: string) => {
+      calls.push(`delete:${bookId}:${annotationId}`)
+    },
+    ...overrides,
+  } as unknown as ApiClient
+}
+
+test('a sync reports what is still queued after the annotations were drained', async () => {
+  const state = fakeStoreState({ creates: [queuedCreate(annotation('a', 100))] })
+  const calls: string[] = []
+  const result = await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls))
+
+  /* the queue is empty when the pass ends, and the report says so: counting
+   * it before the drain made a successful sync claim changes were waiting */
+  assert.deepEqual(calls, ['create:1:a'])
+  assert.equal(result.annotations.sent, 1)
+  assert.deepEqual(state.creates, [])
+  assert.equal(result.unauthorized, false)
+  assert.equal(result.pending, 0)
+})
+
+test('a pass the library could not reach reports the depth it kept', async () => {
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100))],
+    deletes: [queuedDelete('b', 200)],
+    progress: [progressEntry(1, 300)],
+  })
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    createAnnotation: async () => {
+      calls.push('create:down')
+      throw new ApiError(503, 'server_error')
+    },
+    saveProgress: async () => {
+      calls.push('progress:down')
+      throw new ApiError(503, 'server_error')
+    },
+  })
+
+  const result = await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  /* a 503 on progress keeps that entry and stops the position pass, not the
+   * annotations: only a 401 stops everything, and a 503 on the create keeps
+   * its entry too, so all three are still queued when the pass ends */
+  assert.deepEqual(calls, ['progress:down', 'create:down'])
+  assert.equal(result.annotations.sent, 0)
+  assert.equal(result.pending, 3)
+})
+
+test('a create the library already holds replays as a patch, never a second create', async () => {
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'newest' }), true)],
+  })
+  const calls: string[] = []
+
+  await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls))
+
+  /* a POST of a live id answers with the stored copy and updates nothing, so
+   * the newer text would be overwritten on the pass after this one */
+  assert.deepEqual(calls, ['patch:1:a:newest'])
+  assert.deepEqual(state.settled, ['a'])
+  assert.deepEqual(state.creates, [])
+})
+
+test('an edit that lands inside the create marks it live before its patch is sent', async () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first' }))
+  /* the row the queue holds now: the edit landed while the create travelled */
+  const edited = queuedCreate(annotation('a', 100, { note: 'second' }))
+  const state = fakeStoreState({ creates: [sent] })
+  const queues = fakeStore(state)
+  queues.getQueuedCreate = async () => edited
+
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    updateAnnotation: async () => {
+      calls.push('patch:down')
+      throw new ApiError(503, 'server_error')
+    },
+  })
+
+  /* the library took the create; the patch derived from the edit could not
+   * be sent, and the failure leaves the pass through the hook */
+  await assert.rejects(flushAllQueues(queues, NO_DB, api))
+
+  /* the entry is live before the patch was attempted, so it still carries the
+   * newest words and the next pass can only replay it as a patch */
+  assert.deepEqual(calls, ['create:1:a', 'patch:down'])
+  assert.deepEqual(state.live, ['a'])
+  assert.deepEqual(state.settled, [])
+  assert.equal(state.creates.length, 1)
+  assert.equal(state.creates[0].live, true)
+  assert.equal(state.creates[0].annotation.note, 'second')
+
+  const replayCalls: string[] = []
+  await flushAllQueues(queues, NO_DB, fakeApi(replayCalls))
+  assert.deepEqual(replayCalls, ['patch:1:a:second'])
+  assert.deepEqual(state.creates, [])
+})
+
+test('a pass from before the store moved writes nothing it was answered', async () => {
+  const state = fakeStoreState({
+    progress: [progressEntry(1, 100)],
+    creates: [queuedCreate(annotation('a', 100))],
+  })
+  const calls: string[] = []
+
+  const result = await flushAllQueues(fakeStore(state), NO_DB, fakeApi(calls), {
+    generation: 0,
+    currentGeneration: () => 1,
+  })
+
+  /* the answers went out under the old address; no row of the new store is
+   * written from them, and the queues keep their entries for the next one */
+  assert.equal(calls.length, 2)
+  assert.equal(state.positions.size, 0)
+  assert.deepEqual(state.settled, [])
+  assert.equal(state.creates.length, 1)
+  assert.equal(state.progress.length, 1)
+  assert.equal(result.pending, 2)
+})
+
+test('a newer copy is kept as the patch it is, so no replay can drop it', () => {
+  const sent = queuedCreate(annotation('a', 100, { note: 'first' }))
+
+  /* the copy queued now is the copy that was sent: the answer settles it */
+  assert.equal(newerQueuedCreate(sent, queuedCreate(annotation('a', 100, { note: 'first' }))), null)
+  assert.equal(newerQueuedCreate(sent, null), null)
+
+  /* an edit landed inside the request: the entry stays, and the replay of it
+   * is a patch carrying the newest words rather than a create the library
+   * would answer with the stored copy */
+  const newer = queuedCreate(annotation('a', 100, { note: 'second' }), true)
+  assert.equal(newerQueuedCreate(sent, newer), newer)
+  assert.deepEqual(queuedCreatePatch(newer), { note: 'second', color: 'moss' })
 })
