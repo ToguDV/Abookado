@@ -11,6 +11,7 @@ import {
   ApiError,
   coverSrcSet,
   coverUrl,
+  getBook,
   libraryErrorMessage,
   removeCover,
   updateBook,
@@ -112,6 +113,24 @@ export function EditBookDialog({
     return () => URL.revokeObjectURL(preview)
   }, [preview])
 
+  /**
+   * The image the owner picked is applied to whatever jacket is there now: the
+   * write names the version the dialog shows, and once more against the version
+   * that beat it. A background paint of a PDF's page one lands whenever its
+   * render finishes, so a dialog open across that moment would otherwise refuse
+   * the picture the owner just chose (ADR-0080).
+   */
+  async function putCover(id: number, file: File, version: number): Promise<BookDetail> {
+    try {
+      return await uploadCover(id, file, version)
+    } catch (failure) {
+      if (!(failure instanceof ApiError) || failure.status !== 409) throw failure
+
+      const current = await getBook(id)
+      return uploadCover(id, file, current.coverVersion)
+    }
+  }
+
   async function chooseCover(file: File | undefined) {
     if (!book || !file || coverPending) return
 
@@ -121,7 +140,7 @@ export function EditBookDialog({
     setError(null)
 
     try {
-      const updated = await uploadCover(book.id, file)
+      const updated = await putCover(book.id, file, cover.version)
       setCover({
         hasCover: updated.hasCover,
         version: updated.coverVersion,

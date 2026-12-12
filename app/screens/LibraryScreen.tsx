@@ -187,12 +187,16 @@ export function LibraryScreen({ onRead }: { onRead: (id: number) => void }) {
    * route the edit dialog uses (ADR-0044), which is why the shelf, the drawer
    * and Remove image need to know nothing about PDFs. A failure is silent on
    * purpose — the generated jacket is already on screen and it is not worse.
+   *
+   * The write names the version this paint was decided against, so a slot the
+   * owner filled in the meantime — rendering page one takes seconds — refuses it
+   * instead of taking their image with it (ADR-0080).
    */
   async function attachPdfCover(book: BookDetail) {
     try {
       const cover = await renderPdfCover(book)
       if (!cover) return
-      replace(await uploadCover(book.id, cover))
+      replace(await uploadCover(book.id, cover, book.coverVersion))
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) void signOut()
     }

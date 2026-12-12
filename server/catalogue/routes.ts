@@ -10,6 +10,7 @@ import {
   isCoverWidth,
   type BookListQuery,
   type CoverWidth,
+  type CoverWriteQuery,
   type UploadBookResponse,
   type UpdateBookRequest,
 } from '../../shared/books.ts'
@@ -131,6 +132,13 @@ const fileQuery = {
   type: 'object',
   additionalProperties: false,
   properties: { download: { type: 'string', enum: ['1', 'true'] } },
+} as const
+
+/** `coverVersion` is a number on the wire; anything else is the client disagreeing. */
+const coverWriteQuery = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { coverVersion: { type: 'integer', minimum: 0 } },
 } as const
 
 /**
@@ -347,10 +355,14 @@ export function registerBookRoutes(
    * The owner's own jacket (ADR-0044). A picture is small enough to buffer, and
    * its bytes are sniffed: the declared type and the file name are never
    * trusted. The imported cover is left on disk so `DELETE` can restore it.
+   *
+   * `?coverVersion=` is the write's precondition (ADR-0080): the version the
+   * client read. A client that sends none — an older shell, a phone — keeps the
+   * unconditional write it always had.
    */
-  app.put<{ Params: IdParams }>(
+  app.put<{ Params: IdParams; Querystring: CoverWriteQuery }>(
     '/api/books/:id/cover',
-    { preHandler: guard, schema: { params: idParams } },
+    { preHandler: guard, schema: { params: idParams, querystring: coverWriteQuery } },
     async (request, reply) => {
       const id = request.params.id
       const bookHash = getBookHash(db, id)
@@ -375,10 +387,24 @@ export function registerBookRoutes(
       const path = customCoverRelativePath(bookHash, digest, cover.extension)
       await writeBytes(storage, path, cover.data)
 
-      const result = setOwnerCover(db, id, { path, mime: cover.mime })
+      const result = setOwnerCover(
+        db,
+        id,
+        { path, mime: cover.mime },
+        { expectVersion: request.query.coverVersion },
+      )
       if (!result) {
         await discardFiles([path])
         return reply.code(404).send({ error: 'not_found' })
+      }
+
+      /* The version moved under this write, so the picture it would have
+         displaced arrived first and stays. Its own bytes are unreferenced —
+         unless the winner names that very path, which the same picture uploaded
+         twice does, and unlinking it would take the cover the row points at. */
+      if (!result.stored) {
+        if (getCover(db, id)?.path !== path) await discardFiles([path])
+        return reply.code(409).send({ error: 'cover_conflict' })
       }
 
       /* the image this one replaced: the new file is on disk and the row points

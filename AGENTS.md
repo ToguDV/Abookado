@@ -353,7 +353,8 @@ A component is not done until all five steps are in:
   renders nothing: a PDF still imports with `cover: null` (ADR-0045). Importing one with no cover
   paints it in the background, silent on failure; `EditBookDialog`'s **Use page 1** is the same
   path on demand. A page whose sampled luminance is flat is refused, so a blank page never hides
-  the generated jacket.
+  the generated jacket. The paint names the `coverVersion` it was decided against, so a slot the
+  owner filled while page one was rendering answers `409` and their image stays (ADR-0080).
 - **A cover is stored at the size it is drawn at.** Both write paths — the import's extracted cover
   and the owner's image — go through `server/import/cover.ts`: past 1200 px on the longest edge it
   is scaled down, flattened onto paper and re-encoded JPEG; inside the cap the bytes are kept

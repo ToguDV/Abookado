@@ -165,12 +165,22 @@ export function coverSrcSet(id: number, version = 0): string {
 /**
  * The owner's own jacket (ADR-0044). The version the answer carries is what the
  * shelf folds into the URL, so the image on screen is the one just uploaded.
+ *
+ * `coverVersion` is the version this upload was decided against: passing it makes
+ * the write conditional, and a `409 cover_conflict` says the jacket moved
+ * meanwhile instead of silently replacing it. Leaving it out is the
+ * unconditional write an older shell sends (ADR-0080).
  */
-export async function uploadCover(id: number, file: File): Promise<BookDetail> {
+export async function uploadCover(
+  id: number,
+  file: File,
+  coverVersion?: number,
+): Promise<BookDetail> {
   const body = new FormData()
   body.append('cover', file, file.name || 'cover')
 
-  return request<BookResponse>(`/api/books/${id}/cover`, { method: 'PUT', body }).then(
+  const query = coverVersion === undefined ? '' : `?coverVersion=${coverVersion}`
+  return request<BookResponse>(`/api/books/${id}/cover${query}`, { method: 'PUT', body }).then(
     (response) => response.book,
   )
 }
@@ -437,6 +447,11 @@ export function libraryErrorMessage(error: unknown): string {
   /* the code first: a 415 is the book importer's answer or the cover's, and the
      sentence that explains it depends on which one refused */
   if (error.code === 'unsupported_image') return 'That image is not a PNG, JPEG, WebP or GIF.'
+  /* a conditional cover write that lost its race: the jacket on the server is not
+     the one this request was decided against, and re-reading it is the repair */
+  if (error.code === 'cover_conflict') {
+    return 'The cover changed on another device. Try again and it will be applied.'
+  }
   if (error.status === 415) return 'Only EPUB, PDF and AZW3 files can be imported.'
   if (error.status === 404) return 'That book is no longer in the library.'
   if (error.code === 'unsupported_format') return 'Only EPUB, PDF and AZW3 files can be imported.'

@@ -4232,3 +4232,72 @@ into a lost book.
 - **What is not fixed.** A crashed upload can still leave a file in `data/tmp/`, which the pass does
   not scan; and a file deleted behind the server's back is a row with no bytes, which no pass can
   repair — `gc` removes what nothing names, it never invents a file.
+
+---
+
+## ADR-0080 — A cover write names the version it was decided against
+
+**Status** Accepted · 2026-12-13 · amends ADR-0044
+
+**Context.** A jacket has one slot and two writers. The owner's own image goes in through
+`PUT /api/books/:id/cover` from `EditBookDialog`; a PDF's page one goes in through the *same* route
+from the background paint `LibraryScreen` starts when an import carries no cover (ADR-0045).
+Rendering that page over byte ranges (ADR-0033) takes seconds to tens of seconds on a slow link,
+and both writes were unconditional last-writer-wins: `setOwnerCover` overwrote `custom_cover_path`
+and returned the path it displaced so the route could unlink it (ADR-0075's rule, correctly
+applied to a write that had no business happening).
+
+So the sequence was ordinary, not exotic. The owner imports a large PDF; the paint starts; the owner
+opens the new book, does not like the generated jacket they see, and uploads a JPEG of their own —
+the dialog reports success. The paint finishes, PUTs, and the image the owner chose is gone from the
+row *and* from the disk, replaced by page one, with the version bumped so every client dutifully
+re-fetches the picture nobody asked for. The request that won was the one the owner never made, and
+nothing anywhere reported it. The same hole was open to any second client: a stale upload always
+won, and always deleted the file it displaced.
+
+The wire already had the version — `coverVersion`, in every summary, in the cover URL and in the
+`ETag` (ADR-0044) — so the client could always say which jacket its write was decided against. It
+just was not asked.
+
+**Decision.**
+
+- **The write carries a precondition.** `PUT /api/books/:id/cover?coverVersion=N` says "the jacket I
+  am replacing is version N". `setOwnerCover` reads the row and compares inside the same transaction
+  as the update, so two writers cannot slip between the read and the write. A version that does not
+  match is refused with `409 cover_conflict`; nothing is written, no version moves, no file is
+  unlinked.
+- **The field is optional, and that is the compatibility story.** No `coverVersion` is the
+  unconditional write the route has always answered, which is what a client that predates the field
+  — an older shell, the phone — sends. `shared/books.ts` types it as optional for that reason, not
+  as an oversight.
+- **A refused write takes only the bytes no row names.** The bytes are written before the row is
+  touched (the row must never point at a file that does not exist yet), so a refusal has to discard
+  what it wrote. The path is the image digest, which means the losers' bytes are very often the
+  winner's: the same picture uploaded twice names one path. The route asks `getCover` first and
+  leaves the file alone when the winning row names it — ADR-0075's rule, applied to the new refusal.
+- **The background paint is the writer that defers.** `attachPdfCover` sends the version the import
+  answered with and drops a `409` silently, exactly as it already dropped every other failure: the
+  slot was filled by a decision the owner made, and page one has nothing to add to it.
+- **The owner's explicit choice still wins, once.** `EditBookDialog` sends the version it is drawing
+  and, on a `409`, re-reads the book and applies the image against the version that won. The race
+  here is symmetric — a dialog open across a finished paint would otherwise refuse the picture the
+  owner just picked — but only the owner's explicit write retries, and only once; the paint never
+  does.
+
+**Consequences.**
+
+- An image the owner chose can no longer be erased, from the row and from the volume, by a write
+  that was already in flight when they made it. The PDF whose slot was filled is left alone, and the
+  picture that shows is page one.
+- A second client (another machine, a reloaded tab) can no longer silently displace a jacket it has
+  not seen: it is told the version moved and re-reads. The unconditional path still exists for
+  clients that do not send the field, so the guarantee is opt-in per request — the honest shape,
+  since an old client cannot be taught to read first.
+- `server/cover.test.ts` pins the four: a stale write is refused and moves neither row nor file
+  (leaving no new blob in `covers/`), a refused write does not unlink a path the winning row names,
+  a current-version write replaces the image and removes the file it displaced, and a write with no
+  version is still applied.
+- **What is not fixed.** `DELETE /api/books/:id/cover` has no precondition either, so a removal can
+  still race a paint (the removal leaves the book with the file's cover, and the paint then puts
+  page one back); the field would be the same one, and no client sends it today. A write with no
+  version remains last-writer-wins by construction.

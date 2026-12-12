@@ -528,22 +528,42 @@ export function updateBook(
 
 export type OwnerCover = { path: string; mime: string }
 
+export type OwnerCoverWrite = {
+  book: BookDetail
+  /** the image the row named before this write; `null` when it named none */
+  previous: string | null
+  /** `false` when `expectVersion` did not match: nothing was written */
+  stored: boolean
+}
+
 /**
  * Points the book at the owner's image and bumps the version the URL carries.
  * `previous` is the image this one replaces, so the route can delete it once the
  * new file is on disk. The imported cover is never touched (ADR-0044).
+ *
+ * `expectVersion` is the precondition: when the row's version is not the one the
+ * caller read, nothing is written and `stored` is `false`. The read and the
+ * update are the same transaction, so a second writer cannot slip between them —
+ * without it a background paint of a PDF's page one lands after the owner's own
+ * image and takes its file with it (ADR-0080).
  */
 export function setOwnerCover(
   db: Db,
   id: number,
   cover: OwnerCover,
-  now = Date.now(),
-): { book: BookDetail; previous: string | null } | null {
+  options: { expectVersion?: number; now?: number } = {},
+): OwnerCoverWrite | null {
+  const now = options.now ?? Date.now()
+
   return db.transaction(() => {
     const row = db
-      .prepare('select custom_cover_path from book where id = ?')
-      .get(id) as { custom_cover_path: string | null } | undefined
+      .prepare('select custom_cover_path, cover_version from book where id = ?')
+      .get(id) as { custom_cover_path: string | null; cover_version: number } | undefined
     if (!row) return null
+
+    if (options.expectVersion !== undefined && options.expectVersion !== row.cover_version) {
+      return { book: getBook(db, id) as BookDetail, previous: null, stored: false }
+    }
 
     db.prepare(
       `update book
@@ -552,7 +572,7 @@ export function setOwnerCover(
         where id = ?`,
     ).run(cover.path, cover.mime, now, id)
 
-    return { book: getBook(db, id) as BookDetail, previous: row.custom_cover_path }
+    return { book: getBook(db, id) as BookDetail, previous: row.custom_cover_path, stored: true }
   })()
 }
 
