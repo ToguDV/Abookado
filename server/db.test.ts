@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import Database from 'better-sqlite3'
 import { listBooks } from './catalogue/repository.ts'
-import { MIGRATIONS, openDatabase } from './db.ts'
+import { MIGRATIONS, closeDatabase, openDatabase } from './db.ts'
 
 /**
  * The migrations are append-only and run on a real library, so the shape a
@@ -293,4 +293,79 @@ test('a version-10 library becomes searchable when the index is backfilled', () 
   assert.deepEqual(found('biography'), ['The Emigrants'])
 
   db.close()
+})
+
+/**
+ * The durability level is a level, not a comment: `synchronous = NORMAL` under
+ * WAL passes every other test in this suite and still loses the last commits
+ * on a host crash, so the open that sets it is what has to be pinned (ADR-0074).
+ */
+test('openDatabase leaves the pragmas a durable commit needs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-pragma-'))
+  dirs.push(dir)
+
+  const db = openDatabase(join(dir, 'library.db'))
+  assert.equal(db.pragma('journal_mode', { simple: true }), 'wal', 'WAL stays')
+  assert.equal(
+    db.pragma('synchronous', { simple: true }),
+    2,
+    'FULL: the log is fsynced before the commit is acknowledged',
+  )
+  assert.equal(db.pragma('foreign_keys', { simple: true }), 1)
+  assert.equal(db.pragma('busy_timeout', { simple: true }), 5000)
+  closeDatabase(db)
+
+  /* every other suite opens `:memory:`; the level is read there too, so a
+   * drift would be invisible to them as well */
+  const memory = openDatabase(':memory:')
+  assert.equal(memory.pragma('synchronous', { simple: true }), 2)
+  assert.equal(memory.pragma('foreign_keys', { simple: true }), 1)
+  closeDatabase(memory)
+})
+
+/**
+ * The shutdown path is what makes a stopped container a backup: the commits sit
+ * in the log until a checkpoint, and a copy of `library.db` taken while the
+ * server runs carries none of them. `closeDatabase` folds them back before the
+ * handle goes away (ADR-0074).
+ *
+ * The reader below is why the test means the checkpoint and not the close:
+ * SQLite checkpoints and deletes the log when the *last* connection goes, so a
+ * `closeDatabase` reduced to `db.close()` passes this test as long as it is
+ * alone. With a second connection still open, a bare close leaves every frame
+ * in the log and the copy carries no table at all.
+ */
+test('closing a file database folds the log into it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-close-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  const db = openDatabase(path)
+  const now = Date.UTC(2026, 0, 2)
+  db.prepare(
+    `insert into book (title, format, path, size, hash, original_name, added_at, updated_at)
+     values ('Still Here', 'epub', '/books/still.epub', 10, 'hash-close', 'still.epub', ?, ?)`,
+  ).run(now, now)
+
+  const log = `${path}-wal`
+  assert.ok(statSync(log).size > 0, 'the commit is in the log, which a tar may miss')
+
+  /* a connection that outlives the close, so the log cannot be folded back as a
+   * side effect of being the last one out (ADR-0074) */
+  const reader = new Database(path, { readonly: true })
+  assert.equal(reader.pragma('journal_mode', { simple: true }), 'wal')
+
+  closeDatabase(db)
+
+  assert.equal(existsSync(log) ? statSync(log).size : 0, 0, 'nothing is left to replay')
+
+  /* the copy a stopped server takes: the database file with nothing beside it */
+  const snapshotPath = join(dir, 'snapshot.db')
+  copyFileSync(path, snapshotPath)
+  reader.close()
+
+  const snapshot = new Database(snapshotPath)
+  const rows = snapshot.prepare('select title from book').all() as Array<{ title: string }>
+  assert.deepEqual(rows, [{ title: 'Still Here' }], 'the copy carries the written row')
+  snapshot.close()
 })

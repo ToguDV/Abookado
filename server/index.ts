@@ -1,6 +1,6 @@
 import { buildApp } from './app.ts'
 import { loadConfig } from './config.ts'
-import { openDatabase } from './db.ts'
+import { closeDatabase, openDatabase } from './db.ts'
 
 const config = loadConfig()
 const db = openDatabase(config.databasePath)
@@ -17,7 +17,9 @@ if (!owner) {
 async function shutdown(signal: string) {
   app.log.info({ signal }, 'shutting down')
   await app.close()
-  db.close()
+  /* folding the log back in makes a stopped container a complete copy: the
+   * documented snapshot is taken with nothing writing (ADR-0074) */
+  closeDatabase(db)
   process.exit(0)
 }
 
