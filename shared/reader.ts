@@ -126,7 +126,9 @@ export type CreateAnnotationRequest = {
    * drawer shows, so a highlight made offline is not dated the day it synced.
    * It is also what a tombstone is compared against: a create captured before
    * the delete already recorded for this id is refused with `409` and the id
-   * stays deleted, so a replayed queue entry cannot resurrect it (ADR-0040).
+   * stays deleted, so a replayed queue entry cannot resurrect it (ADR-0040); a
+   * capture past the 24 h skew is clamped and, being a bound rather than a
+   * time, never revives one (ADR-0082).
    */
   createdAt?: number
 }

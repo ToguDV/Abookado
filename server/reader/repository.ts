@@ -91,6 +91,16 @@ function captureTime(value: number | undefined, now: number): number | null {
   return Math.max(0, Math.min(value, now + CAPTURE_SKEW_MS))
 }
 
+/**
+ * Whether the clamp left a capture untouched: the client's own stamp, the only
+ * kind that can be ordered against a stored one. A clamped capture is a bound —
+ * "at least now + the skew" — and the `now` in it rises, so it dates nothing
+ * (ADR-0082).
+ */
+function insideSkew(value: number | undefined, now: number): boolean {
+  return value !== undefined && Number.isFinite(value) && value <= now + CAPTURE_SKEW_MS
+}
+
 export type SavedProgress = {
   progress: ReadingProgress
   /** false when the write was refused because an older position arrived late. */
@@ -254,7 +264,9 @@ export type CreatedAnnotation =
  * A deleted id is the third case (ADR-0040): the tombstone keeps the row, so a
  * replay from a device whose create was queued has something to conflict with
  * instead of resurrecting what the owner deleted. Only a create captured after
- * the delete revives it — a replay is older by construction.
+ * the delete revives it — a replay is older by construction — and only a
+ * capture the clamp did not touch can date one: a clamped stamp is a bound
+ * that rises with the server clock, so it proves nothing (ADR-0082).
  */
 export function createAnnotation(
   db: Db,
@@ -269,6 +281,12 @@ export function createAnnotation(
    * day it synced; absent (an older shell) means now */
   const captured = captureTime(input.createdAt, now)
   const createdAt = captured ?? now
+  /* The clamp is spent here, at the first insert: a replay of this create
+   * writes nothing, so the row keeps the stamp it was given. Only a capture the
+   * clamp did not touch may be compared with a tombstone — a clamped one is
+   * re-derived from a later `now` on every retry, so it would read as newer than
+   * the tombstone its own create was floored against (ADR-0082). */
+  const proven = insideSkew(input.createdAt, now) ? 1 : 0
 
   const result = db
     .prepare(
@@ -293,7 +311,10 @@ export function createAnnotation(
          /* a create that carries no capture time was stamped with the server's
           * clock, so it cannot prove it is newer than the delete: it does not
           * revive. Only the queue replays an id, and it always carries one. */
-         and ? is not null`,
+         and ? is not null
+         /* and neither can one the clamp touched: comparing two bounds that
+          * each rise with the server clock revives on any retry (ADR-0082) */
+         and ? = 1`,
     )
     .run(
       id,
@@ -314,6 +335,7 @@ export function createAnnotation(
        * failure ADR-0023 was written to avoid */
       captured,
       captured,
+      proven,
     )
 
   const row = readAnnotation(db, bookId, id)
