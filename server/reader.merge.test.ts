@@ -9,6 +9,7 @@ import type {
   AnnotationListResponse,
   AnnotationResponse,
   ProgressResponse,
+  UpdateAnnotationResponse,
 } from '../shared/reader.ts'
 import { buildApp } from './app.ts'
 import { createSession } from './auth/session-store.ts'
@@ -97,6 +98,15 @@ function remove(app: App, cookie: string, bookId: number, id: string, deletedAt?
     method: 'DELETE',
     url: `/api/books/${bookId}/annotations/${id}${query}`,
     headers: { cookie },
+  })
+}
+
+function patch(app: App, cookie: string, bookId: number, id: string, body: object) {
+  return app.inject({
+    method: 'PATCH',
+    url: `/api/books/${bookId}/annotations/${id}`,
+    headers: { cookie },
+    payload: body,
   })
 }
 
@@ -285,12 +295,14 @@ test('a delete is a tombstone: unreadable, un-patchable and taken with the book'
   assert.equal((await post(app, cookieA, book.id, { id, kind: 'highlight', cfi: cfiOne })).statusCode, 201)
   assert.equal((await remove(app, cookieA, book.id, id, base)).statusCode, 204)
 
-  /* a tombstone is not an annotation: it is not listed and cannot be edited */
+  /* a tombstone is not an annotation: it is not listed and cannot be edited,
+   * whatever capture time the edit carries — the ordering is a rule about rows
+   * that exist, not a second way in */
   const patched = await app.inject({
     method: 'PATCH',
     url: `/api/books/${book.id}/annotations/${id}`,
     headers: { cookie: cookieB },
-    payload: { note: 'Written after the delete' },
+    payload: { note: 'Written after the delete', updatedAt: base + 5_000 },
   })
   assert.equal(patched.statusCode, 404)
   assert.deepEqual(await listed(app, cookieB, book.id), [])
@@ -402,6 +414,305 @@ test('a delete capture time is clamped and validated like every other capture', 
     })
     assert.equal(response.statusCode, 400, String(value))
   }
+
+  await app.close()
+})
+
+/* An edit is the third kind of reader write, and it had no capture at all: a
+ * note read from a panel that was opened before another device's change could
+ * overwrite it, and the server clock on the row hid which one was newer
+ * (ADR-0078, amending ADR-0040). These tests replay two devices' edits out of
+ * order and assert the row that stands, not the order the requests landed in. */
+
+test('a note edit captured before the stored one is refused with the stored row', async () => {
+  const { app, db, cookieA, cookieB } = setup()
+  const book = await addBook(app, cookieA, 'Note Book')
+  const base = Date.now() - 60_000
+  const id = randomUUID()
+
+  assert.equal(
+    (
+      await post(app, cookieA, book.id, {
+        id,
+        kind: 'note',
+        cfi: cfiOne,
+        note: 'buy the sequel',
+        createdAt: base,
+      })
+    ).statusCode,
+    201,
+  )
+
+  /* the desktop's edit was captured later and lands first */
+  const first = await patch(app, cookieA, book.id, id, {
+    note: 'buy the sequel and the prequel',
+    updatedAt: base + 2_000,
+  })
+  assert.equal(first.statusCode, 200)
+  const won = first.json() as UpdateAnnotationResponse
+  assert.equal(won.applied, true)
+  assert.equal(won.annotation.note, 'buy the sequel and the prequel')
+
+  /* the phone's editor was pre-filled at 09:00 and its text is captured at
+   * 09:10, but the patch arrives at 10:05 on top of the newer note */
+  const stale = await patch(app, cookieB, book.id, id, {
+    note: 'buy the sequel, check the library',
+    updatedAt: base + 1_000,
+  })
+  assert.equal(stale.statusCode, 200, 'a refused patch is news, not an error')
+  const refused = stale.json() as UpdateAnnotationResponse
+  assert.equal(refused.applied, false)
+  assert.deepEqual(refused.annotation, won.annotation, 'the loser is handed the row to adopt')
+
+  /* the only copy is still the newer one, on both devices */
+  const listedA = await listed(app, cookieA, book.id)
+  assert.equal(listedA[0]?.note, 'buy the sequel and the prequel')
+  assert.deepEqual(await listed(app, cookieB, book.id), listedA)
+
+  const row = db
+    .prepare('select note, captured_at from annot where id = ? and book_id = ?')
+    .get(id, book.id) as { note: string | null; captured_at: number | null }
+  assert.equal(row.note, 'buy the sequel and the prequel')
+  assert.equal(row.captured_at, base + 2_000, 'the refused patch did not re-stamp the row')
+
+  await app.close()
+})
+
+test('a note edit with no capture keeps last-write-wins and the stored stamp', async () => {
+  const { app, db, cookieA } = setup()
+  const book = await addBook(app, cookieA, 'Old Shell Book')
+  const base = Date.now() - 60_000
+  const id = randomUUID()
+  const rowOf = () =>
+    db
+      .prepare('select note, captured_at, updated_at from annot where id = ? and book_id = ?')
+      .get(id, book.id) as { note: string | null; captured_at: number | null; updated_at: number }
+
+  await post(app, cookieA, book.id, {
+    id,
+    kind: 'note',
+    cfi: cfiOne,
+    note: 'first',
+    createdAt: base,
+  })
+  assert.equal(
+    (
+      await patch(app, cookieA, book.id, id, {
+        note: 'captured edit',
+        updatedAt: base + 3_000,
+      })
+    ).statusCode,
+    200,
+  )
+  assert.equal(rowOf().captured_at, base + 3_000)
+
+  /* an older shell sends no `updatedAt`: it never had one, and its write is
+   * last-write-wins exactly as before this ADR */
+  const shell = await patch(app, cookieA, book.id, id, { note: 'from an older shell' })
+  assert.equal(shell.statusCode, 200)
+  const stored = shell.json() as UpdateAnnotationResponse
+  assert.equal(stored.applied, true)
+  assert.equal(stored.annotation.note, 'from an older shell')
+
+  /* The content it wrote has no age of its own, and the column keeps the stamp
+   * the row already carried rather than being cleared (ADR-0078): NULL would
+   * re-open the row to *any* queued capture, including one the row had already
+   * beaten, and the next real edit would not be ordered at all. */
+  assert.equal(rowOf().captured_at, base + 3_000)
+  const late = await patch(app, cookieA, book.id, id, {
+    note: 'a late edit written against the older row',
+    updatedAt: base + 1_000,
+  })
+  assert.equal((late.json() as UpdateAnnotationResponse).applied, false)
+  assert.equal(rowOf().note, 'from an older shell', 'the stamp still refuses an older capture')
+
+  /* and a capture newer than the stamp it kept does land */
+  const newer = await patch(app, cookieA, book.id, id, {
+    note: 'a newer edit',
+    updatedAt: base + 4_000,
+  })
+  assert.equal((newer.json() as UpdateAnnotationResponse).applied, true)
+  assert.equal(rowOf().captured_at, base + 4_000)
+
+  /* two shells in a row still converge on the last one written, and neither
+   * drops the stamp the row had */
+  await patch(app, cookieA, book.id, id, { note: 'shell one' })
+  await patch(app, cookieA, book.id, id, { note: 'shell two' })
+  assert.equal(rowOf().note, 'shell two')
+  assert.equal(rowOf().captured_at, base + 4_000)
+
+  await app.close()
+})
+
+/* The capture dates the *save*, so an editor opened at 09:00 and saved at 10:05
+ * carries a 10:05 capture and would outrank a 10:00 edit it never saw. A patch
+ * therefore names the row version its draft was written against, and a base
+ * older than the stored row is refused — with the stored row, so the client can
+ * adopt it and the owner's text is not thrown away (ADR-0078). */
+
+test('a draft based on an older row version is refused, whatever its capture', async () => {
+  const { app, db, cookieA, cookieB } = setup()
+  const book = await addBook(app, cookieA, 'Draft Book')
+  const base = Date.now() - 60_000
+  const id = randomUUID()
+  const rowOf = () =>
+    db.prepare('select * from annot where id = ? and book_id = ?').get(id, book.id) as Record<
+      string,
+      unknown
+    >
+
+  await post(app, cookieA, book.id, {
+    id,
+    kind: 'note',
+    cfi: cfiOne,
+    note: 'the first draft',
+    createdAt: base,
+  })
+
+  /* the row version both editors were opened with */
+  const openedAt = (await listed(app, cookieA, book.id))[0]?.updatedAt
+  assert.equal(typeof openedAt, 'number')
+
+  /* the phone reads the same row and saves better text at 10:00 */
+  const phone = await patch(app, cookieB, book.id, id, {
+    note: 'the phone text',
+    updatedAt: base + 2_000,
+    baseUpdatedAt: openedAt,
+  })
+  assert.equal(phone.statusCode, 200)
+  const kept = (phone.json() as UpdateAnnotationResponse).annotation
+  assert.equal((phone.json() as UpdateAnnotationResponse).applied, true)
+  assert.equal(kept.note, 'the phone text')
+
+  /* at 10:05 the desktop saves the 09:00 draft. Its capture is *newer* than the
+   * phone's — it dates the save — so only the base can refuse it. */
+  const drafted = await patch(app, cookieA, book.id, id, {
+    note: 'the 09:00 draft',
+    updatedAt: base + 5_000,
+    baseUpdatedAt: openedAt,
+  })
+  assert.equal(drafted.statusCode, 200, 'a refused draft is news, not an error')
+  const refused = drafted.json() as UpdateAnnotationResponse
+  assert.equal(refused.applied, false, 'the newer capture did not save the draft')
+  assert.deepEqual(refused.annotation, kept, 'the client is handed the row to adopt')
+
+  const row = rowOf()
+  assert.equal(row.note, 'the phone text')
+  assert.equal(row.captured_at, base + 2_000)
+  assert.equal(row.updated_at, kept.updatedAt, 'a refusal is not a write, timestamp included')
+
+  /* a stale base with nothing to change is still a no-op that writes nothing */
+  const before = rowOf()
+  const noop = await patch(app, cookieB, book.id, id, {
+    note: 'the phone text',
+    updatedAt: base + 8_000,
+    baseUpdatedAt: openedAt,
+  })
+  assert.equal((noop.json() as UpdateAnnotationResponse).applied, false)
+  assert.deepEqual(rowOf(), before, 'the row is byte-identical after the refusal')
+
+  /* the adopted row is the base of the next attempt: the same text, rebased on
+   * what the library holds, lands */
+  const retry = await patch(app, cookieA, book.id, id, {
+    note: 'the 09:00 draft',
+    updatedAt: base + 6_000,
+    baseUpdatedAt: kept.updatedAt,
+  })
+  assert.equal((retry.json() as UpdateAnnotationResponse).applied, true)
+  assert.equal(rowOf().note, 'the 09:00 draft')
+
+  /* and a shell that sends no base at all keeps last-write-wins */
+  const shell = await patch(app, cookieA, book.id, id, { note: 'from a shell' })
+  assert.equal((shell.json() as UpdateAnnotationResponse).applied, true)
+  assert.equal(rowOf().note, 'from a shell')
+
+  /* a stale base never resurrects a tombstone: the row still has to exist */
+  assert.equal((await remove(app, cookieA, book.id, id, base + 7_000)).statusCode, 204)
+  const gone = await patch(app, cookieA, book.id, id, {
+    note: 'into the tombstone',
+    updatedAt: base + 9_000,
+    baseUpdatedAt: kept.updatedAt,
+  })
+  assert.equal(gone.statusCode, 404)
+
+  await app.close()
+})
+
+test('a capture or a base alone is not an edit', async () => {
+  const { app, cookieA } = setup()
+  const book = await addBook(app, cookieA, 'Schema Book')
+  const id = randomUUID()
+  await post(app, cookieA, book.id, { id, kind: 'note', cfi: cfiOne, note: 'text' })
+  const updatedAt = (await listed(app, cookieA, book.id))[0]?.updatedAt
+
+  /* A capture that moves forward without changing a word would mask the next
+   * real edit; a base alone changes nothing either. The schema refuses both
+   * rather than answering a no-op the client cannot tell from a save. */
+  for (const body of [{ updatedAt: Date.now() }, { baseUpdatedAt: updatedAt }, {}]) {
+    const response = await patch(app, cookieA, book.id, id, body)
+    assert.equal(response.statusCode, 400, JSON.stringify(body))
+  }
+
+  await app.close()
+})
+
+test('the stored row never moves backwards, whatever order the edits arrive in', async () => {
+  const { app, db, cookieA, cookieB } = setup()
+  const book = await addBook(app, cookieA, 'Ordered Book')
+  const base = Date.now() - 60_000
+  const id = randomUUID()
+  const rowOf = () =>
+    db
+      .prepare('select note, updated_at, captured_at from annot where id = ? and book_id = ?')
+      .get(id, book.id) as { note: string | null; updated_at: number; captured_at: number | null }
+
+  /* the note in a create body is content, dated by the create's capture, so a
+   * patch captured before the row was made cannot overwrite it */
+  await post(app, cookieA, book.id, {
+    id,
+    kind: 'note',
+    cfi: cfiOne,
+    note: 'from the create',
+    createdAt: base,
+  })
+  assert.equal(rowOf().captured_at, base)
+
+  const before = await patch(app, cookieB, book.id, id, {
+    note: 'written before the row existed',
+    updatedAt: base - 1_000,
+  })
+  assert.equal((before.json() as UpdateAnnotationResponse).applied, false)
+  assert.equal(rowOf().note, 'from the create')
+
+  const later = await patch(app, cookieA, book.id, id, {
+    note: 'edited later',
+    updatedAt: base + 1_000,
+  })
+  assert.equal((later.json() as UpdateAnnotationResponse).applied, true)
+  const settled = rowOf()
+
+  /* an older capture and an equal one both lose: the guard is strictly newer,
+   * as a position's is, so a tie keeps the row that is already stored */
+  for (const capture of [base + 500, base + 1_000]) {
+    const refused = await patch(app, cookieB, book.id, id, {
+      note: `written at ${capture - base}`,
+      updatedAt: capture,
+    })
+    assert.equal(refused.statusCode, 200)
+    assert.equal((refused.json() as UpdateAnnotationResponse).applied, false, String(capture))
+    assert.deepEqual(rowOf(), settled, `a refusal is not a write (${capture - base})`)
+  }
+
+  /* the next newer capture is a write, and moves both clocks forward */
+  const newest = await patch(app, cookieB, book.id, id, {
+    note: 'the latest word',
+    updatedAt: base + 2_000,
+  })
+  assert.equal((newest.json() as UpdateAnnotationResponse).applied, true)
+  const last = rowOf()
+  assert.equal(last.note, 'the latest word')
+  assert.equal(last.captured_at, base + 2_000)
+  assert.ok(last.updated_at >= settled.updated_at, 'the server clock only moves forward')
 
   await app.close()
 })

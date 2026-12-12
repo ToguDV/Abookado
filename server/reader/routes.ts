@@ -113,9 +113,22 @@ const updateAnnotationBody = {
   type: 'object',
   additionalProperties: false,
   minProperties: 1,
+  /* `updatedAt` alone is not an edit: it would move the row's capture forward
+   * without changing a word, and mask the next real one */
+  anyOf: [{ required: ['note'] }, { required: ['color'] }],
   properties: {
     note: { type: ['string', 'null'], maxLength: 4000 },
     color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
+    /* the client's capture of the edit, in ms, ordered against the row's own
+     * content capture (ADR-0078). `null` is in the union for the same reason as
+     * a create's `createdAt`: without it Ajv's coercion turns an explicit null
+     * into 0, the epoch, and the patch could never win */
+    updatedAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
+    /* the `updatedAt` the editor was opened with: a draft written against a row
+     * another device has since replaced is refused, and its content capture —
+     * taken at save time — cannot outrank that edit (ADR-0078). `null` is
+     * "absent" for the same coercion reason as above */
+    baseUpdatedAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -216,17 +229,29 @@ export function registerReaderRoutes(
       const note =
         request.body.note === undefined ? undefined : cleanMultilineText(request.body.note, 4000)
 
-      const annotation = updateAnnotation(
+      const updated = updateAnnotation(
         db,
         request.params.id,
         request.params.annotationId,
         {
           note,
           color: request.body.color as AnnotationColor | undefined,
+          /* the schema admits `null` on purpose: an absent capture time has to
+           * stay absent, or the patch would be dated 1970 and never win */
+          updatedAt:
+            typeof request.body.updatedAt === 'number' ? request.body.updatedAt : undefined,
+          /* the row version the draft was read from; absent is an older client,
+           * and then the capture guard alone orders the patch */
+          baseUpdatedAt:
+            typeof request.body.baseUpdatedAt === 'number'
+              ? request.body.baseUpdatedAt
+              : undefined,
         },
       )
-      if (!annotation) return reply.code(404).send({ error: 'not_found' })
-      return { annotation }
+      if (!updated) return reply.code(404).send({ error: 'not_found' })
+      /* 200 with the stored row either way: a refused patch is not an error,
+       * it is the news that another device captured a newer edit (ADR-0078) */
+      return { annotation: updated.annotation, applied: updated.applied }
     },
   )
 

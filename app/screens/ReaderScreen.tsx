@@ -210,6 +210,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const [noteDraft, setNoteDraft] = useState<Selection | null>(null)
   const [editingNote, setEditingNote] = useState<ReaderAnnotation | null>(null)
   const [noteText, setNoteText] = useState('')
+  /* the dialog's own notice that the row it was based on moved: it has to be
+   * inside the dialog, because a toast paints under the overlay it is open in */
+  const [noteConflict, setNoteConflict] = useState(false)
   const [annotationPending, setAnnotationPending] = useState(false)
 
   const [textSettings, setTextSettings] = usePersistentState<ReaderSettingsValue>(
@@ -1300,13 +1303,34 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const owner = noteOwnerRef.current
     setAnnotationPending(true)
     try {
-      const updated = await updateAnnotation(bookId, target.id, { note })
+      /* The capture dates this save and orders it against another device's;
+       * the base is the row version the editor was opened with, so a draft
+       * written before a change another device made is refused instead of
+       * outranking it with a later save clock (ADR-0078). */
+      const { annotation: updated, applied } = await updateAnnotation(bookId, target.id, {
+        note,
+        updatedAt: Date.now(),
+        baseUpdatedAt: target.updatedAt,
+      })
       const next = annotationsRef.current.map((item) =>
         item.id === updated.id ? updated : item,
       )
       annotationsRef.current = next
       setAnnotations(next)
       if (noteOwnerRef.current !== owner) return
+      /* The stored row is the one now in the list: either this edit or the
+       * version that outranked it. Say which, or the dialog would look like it
+       * saved text the library never took. */
+      if (!applied) {
+        /* Adopt the kept row as the base of the next attempt and leave the
+         * typed text where it is: nothing the owner wrote is thrown away, and
+         * a second Save is based on what the library actually holds. The
+         * notice lives in the dialog: a toast would paint under it. */
+        setEditingNote(updated)
+        setNoteConflict(true)
+        return
+      }
+      setNoteConflict(false)
       setEditingNote(null)
       setNoteText('')
     } catch (failure) {
@@ -1404,6 +1428,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setNoteDraft(draft)
     setEditingNote(null)
     setNoteText('')
+    setNoteConflict(false)
   }
 
   function openNoteEditor(annotation: ReaderAnnotation) {
@@ -1411,6 +1436,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setNoteDraft(null)
     setEditingNote(annotation)
     setNoteText(annotation.note ?? '')
+    setNoteConflict(false)
   }
 
   function closeNoteDialog() {
@@ -1418,6 +1444,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setNoteDraft(null)
     setEditingNote(null)
     setNoteText('')
+    setNoteConflict(false)
   }
 
   const annotationView = viewRef.current?.book ? viewRef.current : null
@@ -1733,14 +1760,22 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           </>
         }
       >
-        <Textarea
-          label="Note"
-          value={noteText}
-          onChange={(event) => setNoteText(event.target.value)}
-          maxLength={2000}
-          rows={4}
-          hint="It is attached to the passage and lives on the server."
-        />
+        <div className="grid gap-3">
+          {noteConflict ? (
+            <Alert tone="warning" title="Another device saved this note first">
+              The library kept that version. Your text is still in the box, and saving again
+              replaces the kept one with it.
+            </Alert>
+          ) : null}
+          <Textarea
+            label="Note"
+            value={noteText}
+            onChange={(event) => setNoteText(event.target.value)}
+            maxLength={2000}
+            rows={4}
+            hint="It is attached to the passage and lives on the server."
+          />
+        </div>
       </Dialog>
     </div>
   )

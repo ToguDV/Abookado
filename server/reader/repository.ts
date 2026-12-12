@@ -32,12 +32,13 @@ type AnnotationRow = {
   color: AnnotationColor
   created_at: number
   updated_at: number
+  captured_at: number | null
   deleted_at: number | null
 }
 
 /** Every column a live row is built from; `deleted_at` is read beside them. */
 const ANNOTATION_COLUMNS =
-  'id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, deleted_at'
+  'id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, captured_at, deleted_at'
 
 function toProgress(row: ProgressRow): ReadingProgress {
   return {
@@ -272,8 +273,9 @@ export function createAnnotation(
   const result = db
     .prepare(
       `insert into annot
-         (id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, deleted_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+         (id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at,
+          captured_at, deleted_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
        on conflict(id) do update set
          kind = excluded.kind,
          cfi = excluded.cfi,
@@ -283,6 +285,7 @@ export function createAnnotation(
          color = excluded.color,
          created_at = excluded.created_at,
          updated_at = excluded.updated_at,
+         captured_at = excluded.captured_at,
          deleted_at = null
        where annot.deleted_at is not null
          and annot.book_id = excluded.book_id
@@ -305,6 +308,11 @@ export function createAnnotation(
       input.color ?? 'moss',
       createdAt,
       now,
+      /* the create's content capture, so a note written into the POST body is
+       * not overwritten by an edit captured before it (ADR-0078); absent stays
+       * absent, because comparing a client clock against a server stamp is the
+       * failure ADR-0023 was written to avoid */
+      captured,
       captured,
     )
 
@@ -330,13 +338,35 @@ function getAnnotation(db: Db, bookId: number, id: string): ReaderAnnotation | n
   return row && row.deleted_at === null ? toAnnotation(row) : null
 }
 
+export type UpdatedAnnotation = {
+  annotation: ReaderAnnotation
+  /** false when the patch was captured before the row's content: it stands. */
+  applied: boolean
+}
+
+/**
+ * An edit is a capture-ordered write, like a position and a create (ADR-0078).
+ * `updated_at` stays the server's clock; the writer's capture lives in
+ * `captured_at`, and a patch that arrives after one captured later is refused
+ * with the stored row instead of overwriting it. The row's note and its colour
+ * share that one capture: they are one content edit, not two fields that can
+ * win separately (ADR-0040 rejects per-field last-writer-wins).
+ *
+ * A patch may also name the row version it was written against (`baseUpdatedAt`,
+ * the `updatedAt` its editor read). A capture dates the save, so an editor left
+ * open for an hour saves with an hour-later capture and would outrank an edit
+ * made while it sat there; a base older than the stored row is that draft, and
+ * it is refused the same way — the stored row answers and nothing is written.
+ * Both guards are one statement on purpose: a patch either lands whole or
+ * changes no column, timestamp included.
+ */
 export function updateAnnotation(
   db: Db,
   bookId: number,
   id: string,
   patch: UpdateAnnotationRequest,
   now = Date.now(),
-): ReaderAnnotation | null {
+): UpdatedAnnotation | null {
   if (!getAnnotation(db, bookId, id)) return null
 
   const assignments: string[] = []
@@ -351,15 +381,33 @@ export function updateAnnotation(
     values.push(patch.color)
   }
 
-  assignments.push('updated_at = ?')
-  values.push(now)
-  values.push(id, bookId)
+  const capturedAt = captureTime(patch.updatedAt, now)
+  /* A row version is the server's own clock, not a client capture: it is
+   * compared verbatim (an absent or unusable base means an older client, which
+   * keeps last-write-wins) and is never clamped against the skew. */
+  const base =
+    patch.baseUpdatedAt === undefined || !Number.isFinite(patch.baseUpdatedAt)
+      ? null
+      : Math.max(0, patch.baseUpdatedAt)
 
-  db.prepare(`update annot set ${assignments.join(', ')} where id = ? and book_id = ?`).run(
-    ...values,
-  )
+  /* `coalesce`, not `= ?`: an uncaptured patch has no age to record, and
+   * writing NULL would drop the stamp the row already carries and re-open it to
+   * any queued capture (ADR-0078). The content keeps its old age instead. */
+  assignments.push('updated_at = ?', 'captured_at = coalesce(?, captured_at)')
+  values.push(now, capturedAt)
+  values.push(id, bookId, capturedAt, capturedAt, base, base)
 
-  return getAnnotation(db, bookId, id)
+  const result = db
+    .prepare(
+      `update annot set ${assignments.join(', ')}
+        where id = ? and book_id = ?
+          and (? is null or captured_at is null or ? > captured_at)
+          and (? is null or updated_at <= ?)`,
+    )
+    .run(...values)
+
+  const row = getAnnotation(db, bookId, id)
+  return row ? { annotation: row, applied: result.changes > 0 } : null
 }
 
 export type DeletedAnnotation = {
