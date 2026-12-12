@@ -207,7 +207,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and both covers, then prunes shared rows |
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
-| `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one (ADR-0044) |
+| `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one; `?coverVersion=` is the precondition, `409 cover_conflict` when it moved (ADR-0044, ADR-0080) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
 | `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) |

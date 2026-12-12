@@ -1816,11 +1816,19 @@ test('the owner can replace a cover and put the imported jacket back', async ({ 
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit details' })
+
+  /* the dialog's write is conditional on the jacket it is drawing: a jacket that
+     moved while the dialog was open is refused, not silently displaced (ADR-0080) */
+  const write = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' && /\/api\/books\/\d+\/cover(\?|$)/.test(request.url()),
+  )
   await dialog.getByLabel('Choose a cover image').setInputFiles({
     name: 'own-cover.gif',
     mimeType: 'image/gif',
     buffer: TINY_GIF,
   })
+  expect(new URL((await write).url()).searchParams.get('coverVersion')).toBe('0')
 
   /* the preview is the picked file; the shelf behind it is already the new version */
   await expect(dialog.locator('img')).toHaveAttribute('src', /^blob:/)
@@ -1855,7 +1863,18 @@ test('the owner can replace a cover and put the imported jacket back', async ({ 
 test('a PDF gets its cover from page one', async ({ page }) => {
   const title = 'Painted PDF'
   await signIn(page)
+
+  /* registered before the import: the paint starts as soon as the shelf takes the
+     book. It names the version the import answered with, which is what refuses a
+     slot the owner fills while page one renders (ADR-0080) */
+  const paint = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' && /\/api\/books\/\d+\/cover(\?|$)/.test(request.url()),
+  )
+
   await importBook(page, 'painted.pdf', buildReadablePdf({ title }))
+
+  expect(new URL((await paint).url()).searchParams.get('coverVersion')).toBe('0')
 
   const card = shelf(page, 'All books').getByRole('button', { name: `Open ${title}` })
 

@@ -4,16 +4,21 @@
  * promise that a cover already small enough is not touched at all.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { test } from 'node:test'
+import { basename, join } from 'node:path'
+import { after, test } from 'node:test'
 import sharp from 'sharp'
-import { COVER_WIDTHS, isCoverWidth } from '../shared/books.ts'
+import { COVER_WIDTHS, isCoverWidth, type BookDetail, type UploadBookResponse } from '../shared/books.ts'
+import { buildApp } from './app.ts'
+import { createSession } from './auth/session-store.ts'
+import { upsertOwner } from './auth/service.ts'
 import { coverRendition } from './catalogue/rendition.ts'
 import { absolutePath, createStorage, writeBytes } from './catalogue/storage.ts'
+import { loadConfig } from './config.ts'
+import { openDatabase, type Db } from './db.ts'
 import { COVER_MAX_EDGE, fitCover, renderCover } from './import/cover.ts'
-import { coverImage, TINY_PNG } from './test/fixtures.ts'
+import { buildEpub, coverImage, TINY_GIF, TINY_PNG } from './test/fixtures.ts'
 
 function size(data: Buffer) {
   return sharp(data).metadata().then((metadata) => ({
@@ -257,4 +262,201 @@ test('a rendition is memoised by jacket and width, not re-read from disk', async
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+/**
+ * The write's precondition (ADR-0080).
+ *
+ * A PDF's page one is painted by the client, and rendering it over byte ranges
+ * takes seconds. The owner can put their own image on the imported book inside
+ * that window, so two writes reach the route and the one that must lose is the
+ * one the owner never made. `?coverVersion=` is how a client says which jacket
+ * its write was decided against; a version the row no longer has is refused, and
+ * the refusal must not take a file with it.
+ */
+const USERNAME = 'owner'
+const PASSWORD = 'correct-horse-battery'
+const writeDirs: string[] = []
+
+after(() => {
+  for (const dir of writeDirs) rmSync(dir, { recursive: true, force: true })
+})
+
+function coverSetup() {
+  const dir = mkdtempSync(join(tmpdir(), 'library-cover-write-'))
+  writeDirs.push(dir)
+
+  const db = openDatabase(':memory:')
+  const config = loadConfig({
+    databasePath: ':memory:',
+    dataDir: dir,
+    cookieSecure: false,
+    sessionTtlMs: 60_000,
+  })
+  upsertOwner(db, USERNAME, PASSWORD)
+
+  const app = buildApp({ db, config })
+  const { token } = createSession(db, 1, config.sessionTtlMs)
+
+  return { app, db, dir, cookie: `library_session=${token}` }
+}
+
+/** A book with no cover of its own: the slot the owner's image goes into is empty. */
+async function importBareBook(
+  app: ReturnType<typeof buildApp>,
+  cookie: string,
+): Promise<BookDetail> {
+  const boundary = '----library-cover-write-upload'
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="scan.epub"\r\n` +
+      `Content-Type: application/epub+zip\r\n\r\n`,
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/books',
+    headers: { cookie, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([head, buildEpub({ title: 'Scanned', authors: ['A'], cover: false }), tail]),
+  })
+
+  assert.equal(response.statusCode, 201)
+  const book = (response.json() as UploadBookResponse).book
+  assert.equal(book.hasCover, false)
+  assert.equal(book.coverVersion, 0)
+  return book
+}
+
+/** `version` is the precondition the client claims; `undefined` leaves it out. */
+function putCover(
+  app: ReturnType<typeof buildApp>,
+  cookie: string,
+  id: number,
+  data: Buffer,
+  version?: number,
+) {
+  const boundary = '----library-cover-write-put'
+  const gif = data.equals(TINY_GIF)
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="cover"; ` +
+      `filename="${gif ? 'cover.gif' : 'cover.png'}"\r\n` +
+      `Content-Type: ${gif ? 'image/gif' : 'image/png'}\r\n\r\n`,
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+  const query = version === undefined ? '' : `?coverVersion=${version}`
+
+  return app.inject({
+    method: 'PUT',
+    url: `/api/books/${id}/cover${query}`,
+    headers: { cookie, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    payload: Buffer.concat([head, data, tail]),
+  })
+}
+
+function coverWrite(db: Db, id: number) {
+  return db.prepare('select custom_cover_path, cover_version from book where id = ?').get(id) as {
+    custom_cover_path: string | null
+    cover_version: number
+  }
+}
+
+/** Every file in `covers/`: one of them is the jacket, the rest is a leak. */
+function storedCovers(dir: string): string[] {
+  return readdirSync(join(dir, 'covers')).sort()
+}
+
+test('a cover write carrying a stale version is refused, and moves neither row nor file', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const own = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(own.statusCode, 200)
+  assert.equal((own.json() as { book: BookDetail }).book.coverVersion, 1)
+
+  const stored = coverWrite(db, book.id)
+  assert.ok(stored.custom_cover_path)
+  assert.equal(stored.cover_version, 1)
+  assert.ok(existsSync(join(dir, stored.custom_cover_path)))
+
+  /* the paint finished after the owner's upload and still believes version 0 */
+  const late = await putCover(app, cookie, book.id, TINY_PNG, 0)
+  assert.equal(late.statusCode, 409)
+  assert.equal((late.json() as { error: string }).error, 'cover_conflict')
+
+  const after = coverWrite(db, book.id)
+  assert.equal(after.custom_cover_path, stored.custom_cover_path, 'the row was not rewritten')
+  assert.equal(after.cover_version, stored.cover_version, 'a refused write moves no version')
+  assert.ok(existsSync(join(dir, stored.custom_cover_path)), 'the owner image is still on disk')
+
+  /* and the bytes the refused write did write are gone: nothing is left behind */
+  assert.deepEqual(storedCovers(dir), [basename(stored.custom_cover_path)])
+
+  const served = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(served.statusCode, 200)
+  assert.ok(served.rawPayload.equals(TINY_GIF))
+
+  await app.close()
+})
+
+test('a refused write does not unlink bytes the winning row names', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  /* the same picture from both writers: the paint and the dialog can pick one
+     file, and its path is the image digest — so the loser's bytes are the winner's */
+  const own = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(own.statusCode, 200)
+  const stored = coverWrite(db, book.id)
+
+  const late = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(late.statusCode, 409)
+  assert.ok(stored.custom_cover_path)
+  assert.ok(existsSync(join(dir, stored.custom_cover_path)), 'the file both writes name survives')
+  assert.deepEqual(storedCovers(dir), [basename(stored.custom_cover_path)])
+
+  await app.close()
+})
+
+test('a cover write carrying the current version replaces the image it displaced', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const first = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(first.statusCode, 200)
+  const displaced = coverWrite(db, book.id).custom_cover_path
+  assert.ok(displaced)
+
+  const second = await putCover(app, cookie, book.id, TINY_PNG, 1)
+  assert.equal(second.statusCode, 200)
+  assert.equal((second.json() as { book: BookDetail }).book.coverVersion, 2)
+
+  const stored = coverWrite(db, book.id)
+  assert.ok(stored.custom_cover_path)
+  assert.notEqual(stored.custom_cover_path, displaced)
+  assert.ok(existsSync(join(dir, stored.custom_cover_path)))
+  assert.equal(existsSync(join(dir, displaced)), false, 'the image it replaced is gone')
+  assert.deepEqual(storedCovers(dir), [basename(stored.custom_cover_path)])
+
+  await app.close()
+})
+
+test('a cover write with no version is the unconditional one an older shell sends', async () => {
+  const { app, db, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const first = await putCover(app, cookie, book.id, TINY_GIF)
+  assert.equal(first.statusCode, 200)
+  assert.equal(coverWrite(db, book.id).cover_version, 1)
+
+  /* the version moved, and a write that names none is still applied: the client
+     that predates the field cannot be forced to read before it writes */
+  const second = await putCover(app, cookie, book.id, TINY_PNG)
+  assert.equal(second.statusCode, 200)
+  assert.equal((second.json() as { book: BookDetail }).book.coverVersion, 2)
+
+  await app.close()
 })

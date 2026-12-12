@@ -157,6 +157,18 @@ export type UploadBookResponse = {
   duplicate: boolean
 }
 
+/**
+ * What `PUT /api/books/:id/cover` carries besides the image: the `coverVersion`
+ * the client believes is in force. A write naming a version the row no longer
+ * has is refused with `409 cover_conflict` instead of applied, so an upload
+ * cannot displace a jacket it never saw (ADR-0080). Omitted — the field is
+ * optional on purpose — the write is unconditional, which is what a client
+ * that predates it sends.
+ */
+export type CoverWriteQuery = {
+  coverVersion?: number
+}
+
 export type UpdateBookRequest = {
   title?: string
   /** Replaces the list; `[]` removes every author. */
@@ -173,6 +185,7 @@ export type BookErrorCode =
   | 'missing_file'
   | 'unsupported_format'
   | 'unsupported_image'
+  | 'cover_conflict'
   | 'file_too_large'
   | 'body_too_large'
   | 'server_error'
