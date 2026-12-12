@@ -350,6 +350,19 @@ test('inside the chapter it reopens, the fraction still chooses the page', () =>
   )
 })
 
+test("a fraction past the chapter's own range lands on its edge, never in the next chapter", () => {
+  const positions = spinePositions([30, 10, 30, 30])
+
+  /* section 1 holds positions 31–40 and its own scale ends at 0.39: 0.95 is a
+     fraction from the other engine's scale, pointing past the chapter — the
+     chapter still wins, and the answer is its edge, not the next one */
+  const target = resumeTargetFor(positions, { section: 1, fraction: 0.95 }, 'epub')
+
+  assert.equal(chapterOf(target), 'ch2.xhtml')
+  assert.equal(target?.locations?.position, 40)
+  assert.notEqual(chapterOf(target), 'ch3.xhtml')
+})
+
 test('a PDF reopens on the page its section names, and on the fraction without one', () => {
   const pages = pdfPages(20)
 
