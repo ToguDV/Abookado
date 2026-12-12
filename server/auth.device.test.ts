@@ -393,6 +393,55 @@ test("rotating the owner's credential revokes every device token with the sessio
   await app.close()
 })
 
+test('a rotation that fails part-way leaves the password, the sessions and the tokens alone', async () => {
+  const { app, db, clock } = setup()
+  const { token, device } = await mint(app, 'phone')
+  const cookie = cookieOf(await login(app))
+  const before = db
+    .prepare('select password_hash, updated_at from user where id = 1')
+    .get() as { password_hash: string; updated_at: number }
+
+  /* the container's SQLITE_BUSY on the second statement, made deterministic:
+   * the password is written, then the session delete aborts the whole thing */
+  db.exec(`
+    create trigger refuse_session_revoke before delete on session
+    begin select raise(abort, 'database is locked'); end;
+  `)
+
+  assert.throws(
+    () => upsertOwner(db, USERNAME, 'a-brand-new-long-password', clock.now),
+    /database is locked/,
+  )
+
+  assert.deepEqual(
+    db.prepare('select password_hash, updated_at from user where id = 1').get(),
+    before,
+    'the password write was rolled back with the rest',
+  )
+  assert.equal(
+    (await me(app, { cookie })).statusCode,
+    200,
+    'the session is still the owner\'s',
+  )
+  assert.equal((await me(app, bearer(token))).statusCode, 200, 'the device token still works')
+  assert.equal(deviceRow(db, device.id)?.revoked_at, null)
+  assert.equal((await login(app, 'a-brand-new-long-password')).statusCode, 401)
+
+  /* once the write can finish, the rotation revokes both credentials again */
+  db.exec('drop trigger refuse_session_revoke')
+  upsertOwner(db, USERNAME, 'a-brand-new-long-password', clock.now)
+
+  assert.equal(
+    (db.prepare('select count(*) as count from session').get() as { count: number }).count,
+    0,
+  )
+  assert.ok(deviceRow(db, device.id)?.revoked_at !== null)
+  assert.equal((await me(app, { cookie })).statusCode, 401)
+  assert.equal((await me(app, bearer(token))).statusCode, 401)
+
+  await app.close()
+})
+
 test('device minting spends the same per-address throttle budget as login', async () => {
   const { app } = setup()
 
