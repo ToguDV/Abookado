@@ -161,11 +161,22 @@ test('annotations are created, listed, edited and deleted per book', async () =>
   const book = await addBook(app, cookie, 'Annotated Book')
   const other = await addBook(app, cookie, 'Other Book')
 
+  /* The list is newest first and a tie breaks on the id (ADR-0047), so three
+   * creates stamped by the server clock can land in one millisecond and come
+   * back in any order: the capture is what the assertion below orders by. */
+  const base = Date.UTC(2026, 0, 1)
+
   const created = await app.inject({
     method: 'POST',
     url: `/api/books/${book.id}/annotations`,
     headers: { cookie },
-    payload: { kind: 'highlight', cfi, excerpt: 'A marked passage', color: 'sage' },
+    payload: {
+      kind: 'highlight',
+      cfi,
+      excerpt: 'A marked passage',
+      color: 'sage',
+      createdAt: base,
+    },
   })
   assert.equal(created.statusCode, 201)
   let annotation = (created.json() as AnnotationResponse).annotation
@@ -180,7 +191,13 @@ test('annotations are created, listed, edited and deleted per book', async () =>
     method: 'POST',
     url: `/api/books/${book.id}/annotations`,
     headers: { cookie },
-    payload: { kind: 'note', cfi: 'epubcfi(/6/4!/4/6)', excerpt: 'Another', note: 'Remember this' },
+    payload: {
+      kind: 'note',
+      cfi: 'epubcfi(/6/4!/4/6)',
+      excerpt: 'Another',
+      note: 'Remember this',
+      createdAt: base + 1000,
+    },
   })
   assert.equal(noted.statusCode, 201)
   const note = (noted.json() as AnnotationResponse).annotation
@@ -190,7 +207,7 @@ test('annotations are created, listed, edited and deleted per book', async () =>
     method: 'POST',
     url: `/api/books/${book.id}/annotations`,
     headers: { cookie },
-    payload: { kind: 'bookmark', cfi: 'epubcfi(/6/6!/4/2)', color: 'opal' },
+    payload: { kind: 'bookmark', cfi: 'epubcfi(/6/6!/4/2)', color: 'opal', createdAt: base + 2000 },
   })
   assert.equal(bookmarked.statusCode, 201)
 
