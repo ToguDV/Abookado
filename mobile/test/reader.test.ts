@@ -9,8 +9,10 @@ import {
   buildDecorations,
   locatorKey,
   parseLocator,
+  positionIndexForLocator,
   positionLabel,
   sameLocator,
+  sectionForLocator,
   sectionIndexForLocator,
   serializeLocator,
   selectionDraftForAction,
@@ -79,6 +81,25 @@ test('a bookmark is found by place, never by the raw locator JSON', () => {
   assert.equal(bookmarkAtLocator(rows, locator('ch1.xhtml', 4)), undefined)
 })
 
+test('a section is the spine index, not the locator index in the positions list', () => {
+  /* one entry per position: a chapter repeats once per page */
+  const positions = [
+    locator('ch1.xhtml', 1),
+    locator('ch1.xhtml', 2),
+    locator('ch2.xhtml', 3),
+    locator('ch2.xhtml', 4),
+    locator('ch3.xhtml', 5),
+  ]
+
+  assert.equal(sectionIndexForLocator(positions, locator('ch2.xhtml', 4)), 1)
+  /* the fragment is part of the resource, not a section of its own */
+  assert.equal(sectionIndexForLocator(positions, locator('ch2.xhtml#note', 4)), 1)
+  assert.equal(sectionIndexForLocator(positions, locator('ch1.xhtml#top', 1)), 0)
+  /* a resource the positions never covered is the start, never a throw */
+  assert.equal(sectionIndexForLocator(positions, locator('missing.xhtml', 9)), 0)
+  assert.equal(sectionIndexForLocator([], locator('ch1.xhtml', 1)), 0)
+})
+
 test('an annotation place names a chapter for an EPUB and a page for a PDF', () => {
   const positions = [
     locator('ch1.xhtml', 1),
@@ -87,8 +108,20 @@ test('an annotation place names a chapter for an EPUB and a page for a PDF', () 
   ]
   const row = annotation('row', { cfi: JSON.stringify(locator('ch2.xhtml', 3)) })
 
-  assert.equal(annotationPlaceLabel(row, positions, 'epub'), 'Ch. 3')
-  assert.equal(annotationPlaceLabel(row, positions, 'pdf'), 'p. 3')
+  assert.equal(annotationPlaceLabel(row, positions, 'epub'), 'Ch. 2')
+
+  /* a PDF has one resource and one position per page: the page is the index
+     in the positions list, which the spine index could never be */
+  const pages = [
+    locator('book.pdf', 1),
+    locator('book.pdf', 2),
+    locator('book.pdf', 3),
+  ]
+  const page = annotation('page', { cfi: JSON.stringify(locator('book.pdf', 3)) })
+
+  assert.equal(positionIndexForLocator(pages, locator('book.pdf', 3)), 2)
+  assert.equal(sectionForLocator(pages, locator('book.pdf', 3), 'pdf'), 2)
+  assert.equal(annotationPlaceLabel(page, pages, 'pdf'), 'p. 3')
 
   const desktop = annotation('desktop', { dialect: 'cfi', cfi: 'epubcfi(/6/4!/4/2)' })
   assert.equal(annotationPlaceLabel(desktop, positions, 'epub'), 'Desktop')

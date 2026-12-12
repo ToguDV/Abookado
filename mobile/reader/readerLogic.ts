@@ -205,13 +205,72 @@ export function sameLocator(left: Locator, right: Locator): boolean {
   return locatorKey(left) === locatorKey(right)
 }
 
-/** The spine index a locator sits in: first position with its href, else 0. */
+/**
+ * The publication's reading order as its positions report it: the distinct
+ * resources, fragment aside, in the order they first appear. A position list
+ * carries one entry per position, so a chapter repeats once per page; the
+ * distinct hrefs in that order are the spine's own ordinals — Readium exposes
+ * no separate spine list (ADR-0077).
+ */
+export function readingOrderForPositions(positions: Locator[]): string[] {
+  const order: string[] = []
+  const seen = new Set<string>()
+  for (const position of positions) {
+    const href = hrefWithoutFragment(position.href)
+    if (seen.has(href)) continue
+    seen.add(href)
+    order.push(href)
+  }
+  return order
+}
+
+/**
+ * The spine index a locator sits in: its resource's ordinal in the reading
+ * order, and 0 for a resource the positions do not cover. This is the number
+ * the web reader writes into `section` (foliate's spine index), so a row from
+ * either engine names the same chapter (ADR-0066, ADR-0077).
+ */
 export function sectionIndexForLocator(positions: Locator[], locator: Locator): number {
-  const wanted = hrefWithoutFragment(locator.href)
-  const index = positions.findIndex(
-    (position) => hrefWithoutFragment(position.href) === wanted,
+  const index = readingOrderForPositions(positions).indexOf(
+    hrefWithoutFragment(locator.href),
   )
   return index === -1 ? 0 : index
+}
+
+/**
+ * The locator's ordinal among the publication's positions, matched by resource
+ * and then by `locations.position`. For a PDF one position is one page, and a
+ * page index is what `section` means there; an EPUB's positions are pages
+ * inside chapters, so this number is no section and never goes on the wire.
+ */
+export function positionIndexForLocator(positions: Locator[], locator: Locator): number {
+  const wanted = hrefWithoutFragment(locator.href)
+  const page = locator.locations?.position
+  const exact = positions.findIndex(
+    (position) =>
+      hrefWithoutFragment(position.href) === wanted &&
+      position.locations?.position === page,
+  )
+  if (exact !== -1) return exact
+  const sameResource = positions.findIndex(
+    (position) => hrefWithoutFragment(position.href) === wanted,
+  )
+  return sameResource === -1 ? 0 : sameResource
+}
+
+/**
+ * What `section` holds, which `shared/reader.ts` defines per format: the spine
+ * index for an EPUB, the page index for a PDF. A PDF's positions all share its
+ * one resource, so its spine index would be 0 on every page (ADR-0077).
+ */
+export function sectionForLocator(
+  positions: Locator[],
+  locator: Locator,
+  format: BookFormat,
+): number {
+  return format === 'pdf'
+    ? positionIndexForLocator(positions, locator)
+    : sectionIndexForLocator(positions, locator)
 }
 
 /**
@@ -292,7 +351,7 @@ export function annotationPlaceLabel(
 ): string {
   const locator = locatorForAnnotation(annotation)
   if (locator === null) return 'Desktop'
-  const section = sectionIndexForLocator(positions, locator)
+  const section = sectionForLocator(positions, locator, format)
   return format === 'pdf' ? `p. ${section + 1}` : `Ch. ${section + 1}`
 }
 

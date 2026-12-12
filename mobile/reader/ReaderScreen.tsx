@@ -118,7 +118,7 @@ import {
   positionLabel,
   readerPreferences,
   sameLocator,
-  sectionIndexForLocator,
+  sectionForLocator,
   selectionDraftForAction,
   selectionSupported,
   serializeLocator,
@@ -790,7 +790,11 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
         cfi: serializeLocator(locator),
         dialect: 'locator',
         fraction: fractionForLocator(locator, positionsRef.current.length),
-        section: sectionIndexForLocator(positionsRef.current, locator),
+        section: sectionForLocator(
+          positionsRef.current,
+          locator,
+          bookRef.current.format,
+        ),
         updatedAt: capture,
       }
 
@@ -1746,12 +1750,14 @@ function AnnotationDetail({
 }): JSX.Element {
   const { colors, type, radius, space } = useTheme()
   const locator = locatorForAnnotation(annotation)
+  const section =
+    locator === null ? 0 : sectionForLocator(positions, locator, format)
   const place =
     locator === null
       ? 'Created on the desktop reader'
       : format === 'pdf'
-        ? `Page ${sectionIndexForLocator(positions, locator) + 1}`
-        : `Chapter ${sectionIndexForLocator(positions, locator) + 1}`
+        ? `Page ${section + 1}`
+        : `Chapter ${section + 1}`
   const Icon =
     annotation.kind === 'bookmark'
       ? Bookmark
