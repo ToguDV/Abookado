@@ -15,6 +15,7 @@ import type { Annotation as PanelAnnotation } from '../../src/components/Annotat
 import { Button, IconButton } from '../../src/components/Button'
 import { Dialog } from '../../src/components/Dialog'
 import { Drawer } from '../../src/components/Drawer'
+import { LoginScreen } from '../../src/components/LoginScreen'
 import { ProgressBar } from '../../src/components/Progress'
 import { ReaderSettings } from '../../src/components/ReaderSettings'
 import type { ReaderSettingsValue } from '../../src/components/ReaderSettings'
@@ -25,6 +26,7 @@ import type { Chapter } from '../../src/components/TableOfContents'
 import { Textarea } from '../../src/components/Textarea'
 import { useToast } from '../../src/components/ToastProvider'
 import palette from '../../src/lib/palette.json'
+import { useFocusTrap } from '../../src/lib/useFocusTrap'
 import { usePersistentState } from '../../src/lib/usePersistentState'
 import {
   ApiError,
@@ -178,10 +180,16 @@ type PendingProgress = {
 }
 
 export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () => void }) {
-  const { signOut } = useSession()
+  const {
+    signIn,
+    expire,
+    pending: sessionPending,
+    error: sessionError,
+  } = useSession()
   const { toast } = useToast()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<FoliateView | null>(null)
+  const signInRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
   const selectionMenuRef = useRef<HTMLDivElement>(null)
   /* set by whoever read the selection: a settled mouse drag may hand the menu
@@ -214,6 +222,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
    * inside the dialog, because a toast paints under the overlay it is open in */
   const [noteConflict, setNoteConflict] = useState(false)
   const [annotationPending, setAnnotationPending] = useState(false)
+  /* the server refused the cookie mid-read: the reader stays mounted and the
+   * password is asked over it, because unmounting it destroys the position and
+   * the note it is holding (ADR-0081) */
+  const [sessionExpired, setSessionExpired] = useState(false)
 
   const [textSettings, setTextSettings] = usePersistentState<ReaderSettingsValue>(
     'library-reader-settings',
@@ -255,6 +267,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const progressCapture = useRef(0)
   /* a failed read must never let this session overwrite the stored position */
   const progressWritable = useRef(true)
+  /* the block on writing is a password, not the library: only this one is
+   * lifted by signing in again (ADR-0081) */
+  const progressAwaitingSession = useRef(false)
   /* the engine emits the opening position (and, for a locator progress, the
    * start before the fraction jump): neither is a capture the owner made */
   const progressArmed = useRef(false)
@@ -273,6 +288,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     },
     [toast],
   )
+
+  /** The door takes the screen: the reader stays mounted underneath it. */
+  const expireSession = useCallback(() => {
+    /* a drawer behind the prompt would keep a second focus trap running under
+     * the prompt's own (ADR-0081) */
+    setDrawer(null)
+    setSessionExpired(true)
+  }, [])
 
   /* one debounced slot; `flushRef` breaks the arm/flush cycle */
   const armFlush = useCallback((delay: number) => {
@@ -303,13 +326,33 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         keepalive,
         signal: AbortSignal.timeout(PROGRESS_TIMEOUT_MS),
       })
-        .then(() => {
-          /* a refused write (`applied: false`) needs nothing here: the next
-           * open reads the library's row, which is the newer capture */
+        .then(({ applied, progress: stored }) => {
+          if (applied) return
+          /* A refused write is an answer, not a no-op: the library kept a
+           * capture this one did not outrank. When that capture sits ahead of
+           * this device's clock every move here is refused until real time
+           * passes it, and the reader would go on turning pages nobody's
+           * shelf agrees with (ADR-0081). */
+          const storedCapture = stored.capturedAt
+          if (storedCapture === undefined || storedCapture <= Date.now()) return
+          notifyProgressFailure(
+            'Your device clock is behind the library, so this position is not being saved.',
+          )
         })
         .catch((failure: unknown) => {
           if (failure instanceof ApiError && failure.status === 401) {
-            void signOut()
+            /* the cookie died mid-write: keep the position it was sending and
+             * ask for the password instead of tearing the reader down, because
+             * closing the reader is what would throw it away (ADR-0081) */
+            if (
+              !pendingProgress.current ||
+              pendingProgress.current.sequence < pending.sequence
+            ) {
+              pendingProgress.current = pending
+            }
+            progressWritable.current = false
+            progressAwaitingSession.current = true
+            expireSession()
             return
           }
 
@@ -338,12 +381,34 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           if (progressInFlight.current === 0 && pendingProgress.current) armFlush(0)
         })
     },
-    [armFlush, notifyProgressFailure, signOut],
+    [armFlush, notifyProgressFailure, expireSession],
   )
 
   useEffect(() => {
     flushRef.current = flushProgress
   }, [flushProgress])
+
+  /**
+   * The password is the only thing a `401` took: the retained position goes out
+   * again as soon as a credential is behind it (ADR-0081).
+   */
+  const resumeAfterSignIn = useCallback(
+    async (username: string, password: string) => {
+      const signedIn = await signIn(username, password)
+      if (!signedIn) return
+
+      /* only a session block is lifted here: a write disabled by a failed read
+       * or a permanent refusal stays disabled for this session */
+      if (progressAwaitingSession.current) {
+        progressAwaitingSession.current = false
+        progressWritable.current = true
+      }
+      progressNotified.current = false
+      setSessionExpired(false)
+      flushProgress()
+    },
+    [signIn, flushProgress],
+  )
 
   const queueProgress = useCallback(
     (id: number, next: SaveProgressRequest) => {
@@ -398,12 +463,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       freshSelectionRef.current = null
       setNoteDraft(null)
       setEditingNote(null)
+      setSessionExpired(false)
       annotationsRef.current = []
       locatorCfiRef.current.clear()
       locatorDocsRef.current.clear()
       visibleRangeRef.current = null
       setAnnotations([])
       progressWritable.current = true
+      progressAwaitingSession.current = false
       progressArmed.current = false
       progressNotified.current = false
 
@@ -862,7 +929,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           return
         }
         if (failure instanceof ApiError && failure.status === 401) {
-          void signOut()
+          /* nothing has been shown yet, so there is nothing to keep: the door
+           * can take the screen over (ADR-0081) */
+          expire()
           return
         }
         setError(readerError(failure))
@@ -875,7 +944,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     return () => {
       teardown()
     }
-  }, [bookId, notifyProgressFailure, queueProgress, signOut])
+  }, [bookId, expire, notifyProgressFailure, queueProgress])
 
   /* flush the last page on unload and on the way out */
   useEffect(() => {
@@ -976,6 +1045,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [drawer, selection])
 
+  /* the sign-in prompt keeps Tab inside itself and never closes on Escape: a
+   * stray key must not leave the reader without a way to save (ADR-0081) */
+  useFocusTrap(signInRef, sessionExpired, undefined, false)
+
   const ready = phase === 'ready'
   const fraction = position?.fraction ?? 0
   const counter =
@@ -1013,7 +1086,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
 
   function reportAnnotationError(failure: unknown, message: string) {
     if (failure instanceof ApiError && failure.status === 401) {
-      void signOut()
+      /* The dialog keeps its text and the reader keeps its page: asking for the
+       * password over them is what lets the owner press Save again (ADR-0081). */
+      expireSession()
       return
     }
     toast({ message, tone: 'danger' })
@@ -1252,8 +1327,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       })
       if (removedRef.current.delete(created.id)) {
         /* deleted before the answer arrived: take the row back out of the
-         * library, because nothing on screen mentions it any more */
-        void deleteAnnotation(bookId, created.id).catch(() => undefined)
+         * library, because nothing on screen mentions it any more. A failure
+         * here is a deletion undone on the server, so the row comes back
+         * instead of disappearing without a word (ADR-0081). */
+        try {
+          await deleteAnnotation(bookId, created.id, {
+            deletedAt: Math.max(Date.now(), created.createdAt + 1),
+          })
+        } catch (failure) {
+          showAnnotation(created)
+          reportAnnotationError(
+            failure,
+            'The removal did not reach the library. Remove the annotation again.',
+          )
+        }
         return
       }
 
@@ -1722,7 +1809,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         )}
 
       <Dialog
-        open={Boolean(noteDraft || editingNote)}
+        open={Boolean(noteDraft || editingNote) && !sessionExpired}
         title={editingNote ? 'Edit note' : 'Add a note'}
         description={
           noteDraft || editingNote
@@ -1777,6 +1864,48 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           />
         </div>
       </Dialog>
+
+      {/* The door over the open book: the reader underneath keeps its page, its
+          pending position and the note it was typing (ADR-0081). */}
+      {sessionExpired &&
+        createPortal(
+          <div
+            ref={signInRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sign in again"
+            className="fixed inset-0 z-overlay overflow-y-auto bg-canvas"
+          >
+            <LoginScreen
+              pending={sessionPending}
+              error={sessionError}
+              onSubmit={({ username, password }) => {
+                void resumeAfterSignIn(username.trim(), password)
+              }}
+              footer={
+                <div className="grid gap-3">
+                  <Alert tone="warning" title="Your session expired">
+                    Nothing is being saved. Sign in again and the page you were on is sent
+                    first.
+                  </Alert>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setSessionExpired(false)
+                      toast({
+                        message: 'Nothing is being saved until you sign in again.',
+                        tone: 'info',
+                      })
+                    }}
+                  >
+                    Keep reading without saving
+                  </Button>
+                </div>
+              }
+            />
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
