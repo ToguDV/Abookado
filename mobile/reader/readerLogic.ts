@@ -473,6 +473,151 @@ export function resumeTargetFor(
   return nearestPositionToFraction(positions, saved.fraction)
 }
 
+/* -------------------------------------------------------------- the open -- */
+
+/**
+ * The part of a reported locator the opening rules read. Readium refines the
+ * locator as the page settles (a title, a snippet, the exact fragment), so the
+ * whole object is not the identity of a place — these fields are.
+ */
+export type LocatorMark = {
+  key: string
+  href: string
+  position?: number
+  totalProgression?: number
+}
+
+/** The mark a reported locator carries, for `openingVerdict`. */
+export function markForLocator(locator: Locator): LocatorMark {
+  const mark: LocatorMark = { key: locatorKey(locator), href: locator.href }
+  const position = locator.locations?.position
+  if (typeof position === 'number' && Number.isFinite(position)) mark.position = position
+  const total = locator.locations?.totalProgression
+  if (typeof total === 'number' && Number.isFinite(total)) mark.totalProgression = total
+  return mark
+}
+
+/**
+ * Where an open stands, as `ReaderScreen` holds it in its refs. An opening is
+ * not a capture: the engine lays the book out, travels to a saved position,
+ * and repaints a place it already reported, and none of that is a move the
+ * owner made (ADR-0072, ADR-0085).
+ */
+export type OpeningState = {
+  /** the publication reported ready */
+  ready: boolean
+  /** the open is over: a report can be the owner's capture from here on */
+  armed: boolean
+  /** the keys the engine emitted while opening, plus the publication's first */
+  openingKeys: ReadonlySet<string>
+  /** where the resume was sent, when there is one */
+  resumeTarget: Locator | null
+  /** how many positions the publication has: the landing tolerance */
+  resumeOf: number
+  /** the place last accounted for, written or not */
+  lastWrittenKey: string | null
+  /** the book's start: the publication's first position, or the first key */
+  startKey: string | null
+}
+
+/** When an open stops waiting for the engine to land its resume. */
+export type OpeningClock = {
+  now: number
+  deadline: number
+}
+
+/**
+ * What one reported place answers. Only `write` is a capture: `arm` accepts
+ * moves from here on and `remember` records the place as accounted for, so the
+ * same report arriving again is a repaint rather than a move (ADR-0085).
+ */
+export type OpeningVerdict = {
+  readonly reason: 'opening' | 'resumed' | 'armed' | 'repeat' | 'capture'
+  readonly arm: boolean
+  readonly remember: boolean
+  readonly write: boolean
+}
+
+const OPENING: OpeningVerdict = { reason: 'opening', arm: false, remember: false, write: false }
+const RESUMED: OpeningVerdict = { reason: 'resumed', arm: true, remember: true, write: false }
+const ARMED: OpeningVerdict = { reason: 'armed', arm: true, remember: true, write: false }
+const REPEAT: OpeningVerdict = { reason: 'repeat', arm: false, remember: false, write: false }
+const CAPTURE: OpeningVerdict = { reason: 'capture', arm: false, remember: true, write: true }
+
+/**
+ * Whether a reported place is where the resume was sent. This engine reports
+ * its own locator for its landing and picks the position with
+ * `ceil(progression * (n - 1))` (`EpubNavigatorFragment.notifyCurrentLocation`),
+ * so the report can be the neighbouring position of the target: the landing is
+ * a place, and a key is not a place (ADR-0085).
+ */
+function sameOpeningPlace(target: Locator, mark: LocatorMark, positions: number): boolean {
+  const wanted = markForLocator(target)
+  if (wanted.key === mark.key) return true
+
+  if (hrefWithoutFragment(wanted.href) === hrefWithoutFragment(mark.href)) {
+    const targetPosition = wanted.position
+    const reported = mark.position
+    if (targetPosition !== undefined && reported !== undefined) {
+      if (Math.abs(targetPosition - reported) <= 1) return true
+    }
+  }
+
+  /* the whole-book scale names no resource — one position's share is
+     `1 / positions`, and a difference inside it is the same page */
+  const targetTotal = wanted.totalProgression
+  const reportedTotal = mark.totalProgression
+  if (targetTotal !== undefined && reportedTotal !== undefined && positions > 1) {
+    if (Math.abs(targetTotal - reportedTotal) <= 1 / positions + 1e-9) return true
+  }
+
+  return false
+}
+
+/**
+ * Is a place the engine reported the owner's move? No capture is accepted
+ * before the publication is ready, and a resume landing or the deadline that
+ * gives up on it arms the open without writing anything (ADR-0085).
+ */
+export function openingVerdict(
+  state: OpeningState,
+  mark: LocatorMark,
+  clock: OpeningClock,
+): OpeningVerdict {
+  /* before ready, every report is the engine laying the book out */
+  if (!state.ready) return OPENING
+
+  /* a key the opening emitted is the engine settling again, not a move */
+  if (state.openingKeys.has(mark.key)) return OPENING
+
+  /* the resume landing, by place: the report of it is the engine's own locator
+     and can be one position away from the target (ADR-0085) */
+  if (
+    state.resumeTarget !== null &&
+    sameOpeningPlace(state.resumeTarget, mark, state.resumeOf)
+  ) {
+    return RESUMED
+  }
+
+  /* until the open settles — its window passes, or the resume lands — nothing
+     the engine reports is the owner's move */
+  if (!state.armed && clock.now < clock.deadline) return OPENING
+
+  /* the book's start is never a capture before the first write: with no
+     positions the publication offers no start key, so the first key the engine
+     reports stands in for it */
+  if (state.lastWrittenKey === null && mark.key === state.startKey) return OPENING
+
+  /* a reflow repaints the place already accounted for: it is not a capture,
+     and sending it would bump the timestamp for nothing */
+  if (mark.key === state.lastWrittenKey) return REPEAT
+
+  /* the open is over. The report that ends it — nothing accounted for yet, so
+     the deadline gave up on the resume — arms and writes nothing; the move
+     after it is the owner's capture. */
+  return state.lastWrittenKey === null ? ARMED : CAPTURE
+}
+
 /** `position/length` when the publication has positions, else the percent read. */
 export function positionLabel(locator: Locator | null, positionsLength: number): string {
   const position = locator?.locations?.position

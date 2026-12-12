@@ -13,7 +13,9 @@ import {
   hrefWithoutFragment,
   locatorForCfi,
   locatorKey,
+  markForLocator,
   nearestPositionToFraction,
+  openingVerdict,
   parseLocator,
   positionIndexForLocator,
   positionLabel,
@@ -24,6 +26,8 @@ import {
   sectionIndexForLocator,
   serializeLocator,
   selectionDraftForAction,
+  type OpeningClock,
+  type OpeningState,
 } from '../reader/readerLogic.ts'
 
 function locator(
@@ -452,4 +456,190 @@ test('a selection locator without a whole-book progression still answers by posi
     locations: { position: 4, progression: 0.5 },
   })
   assert.equal(fractionForLocator(selected, 10), 0.35)
+})
+
+/* -------------------------------------------------------------- the open -- */
+
+/**
+ * Where an open stands, as `ReaderScreen` holds it in its refs. Nothing is
+ * ready, armed or accounted for unless a test says so: a report of a place is
+ * not a capture by default (ADR-0085).
+ */
+function openState(overrides: Partial<OpeningState> = {}): OpeningState {
+  return {
+    ready: true,
+    armed: false,
+    openingKeys: new Set<string>(),
+    resumeTarget: null,
+    resumeOf: 0,
+    lastWrittenKey: null,
+    startKey: null,
+    ...overrides,
+  }
+}
+
+/** The clock of an open: one deadline, `1_200 ms` after it started. */
+const OPENED_AT = 1_000
+const OPEN_DEADLINE = OPENED_AT + 1_200
+
+function at(now: number): OpeningClock {
+  return { now, deadline: OPEN_DEADLINE }
+}
+
+test('a resume report one position away from its target arms without writing', () => {
+  /* Readium reports its own locator for where it landed, and picks the number
+     with `ceil(progression * (n - 1))`: the neighbour of the target is the same
+     page. An equality of keys never recognises it, the deadline arms the open,
+     and the landing is written as a fresh capture that outranks the other
+     device's row (ADR-0085). */
+  const positions = spinePositions([4, 4, 4])
+  const target = positions[4]
+
+  /* the same chapter, one position on: only the resource and the number say so */
+  const neighbour = locator('ch2.xhtml', 6, { locations: { position: 6, progression: 0.2 } })
+  const sameChapter = openingVerdict(
+    openState({ resumeTarget: target, resumeOf: positions.length }),
+    markForLocator(neighbour),
+    at(OPENED_AT + 200),
+  )
+  assert.equal(sameChapter.reason, 'resumed')
+  assert.equal(sameChapter.write, false)
+
+  /* one position on across a chapter edge: the resources differ, and the
+     whole-book scale is what still places it, one share away */
+  const edge = openingVerdict(
+    openState({ resumeTarget: positions[3], resumeOf: positions.length }),
+    markForLocator(target),
+    at(OPENED_AT + 200),
+  )
+  assert.equal(edge.reason, 'resumed')
+  assert.equal(edge.write, false)
+})
+
+test('a resume report of the same place arms the open and writes nothing', () => {
+  /* the exact landing is not a capture either: it arms the open and seeds the
+     place, and the write comes from the move that follows */
+  const positions = spinePositions([4, 4, 4])
+  const target = positions[4]
+
+  const verdict = openingVerdict(
+    openState({ resumeTarget: target, resumeOf: positions.length }),
+    markForLocator(target),
+    at(OPENED_AT + 150),
+  )
+
+  assert.equal(verdict.reason, 'resumed')
+  assert.equal(verdict.arm, true)
+  assert.equal(verdict.remember, true)
+  assert.equal(verdict.write, false)
+})
+
+test('when the deadline gives up on the resume, the report arms and writes nothing', () => {
+  /* the timer used to arm the open and let the very next event fall through to
+     the write path, so a settle after 1.2 s was stored as the owner's capture
+     stamped now; arming is a decision about the open, never a capture
+     (ADR-0085) */
+  const positions = spinePositions([4, 4, 4])
+  const pending = {
+    resumeTarget: positions[4],
+    resumeOf: positions.length,
+    startKey: 'ch1.xhtml#p1',
+  }
+  const settle = markForLocator(locator('ch1.xhtml', 2))
+
+  /* the deadline's timer has fired ... */
+  const armed = openingVerdict(
+    openState({ ...pending, armed: true }),
+    settle,
+    at(OPEN_DEADLINE + 1),
+  )
+  assert.equal(armed.reason, 'armed')
+  assert.equal(armed.arm, true)
+  assert.equal(armed.write, false)
+
+  /* ... and the clock alone, with no timer left to fire */
+  const expired = openingVerdict(
+    openState(pending),
+    settle,
+    at(OPEN_DEADLINE + 1),
+  )
+  assert.equal(expired.reason, 'armed')
+  assert.equal(expired.write, false)
+})
+
+test('after arming, a new place is a capture and the place accounted is not', () => {
+  /* the settle seeds the key it settled on: the engine re-reporting it is a
+     repaint, and the owner's next move is the only thing written */
+  const state = openState({
+    armed: true,
+    lastWrittenKey: 'ch1.xhtml#p4',
+    startKey: 'ch1.xhtml#p1',
+  })
+
+  const moved = openingVerdict(
+    state,
+    markForLocator(locator('ch1.xhtml', 5)),
+    at(OPENED_AT + 9_000),
+  )
+  assert.equal(moved.reason, 'capture')
+  assert.equal(moved.write, true)
+
+  const repaint = openingVerdict(
+    state,
+    markForLocator(locator('ch1.xhtml', 4)),
+    at(OPENED_AT + 9_000),
+  )
+  assert.equal(repaint.reason, 'repeat')
+  assert.equal(repaint.write, false)
+})
+
+test("the book's start is never a capture before the first write", () => {
+  /* a publication with no positions offers no start key, so the engine's own
+     first key stands in; the second distinct key it reports is the book's start
+     too, and writing it dates the start as the owner's newest position, which
+     outranks the other device's row (ADR-0085) */
+  const start = markForLocator(locator('ch1.xhtml', 1))
+  const settled = markForLocator(locator('ch1.xhtml', 2))
+  const state = openState({ startKey: start.key, openingKeys: new Set([start.key]) })
+
+  const atStart = openingVerdict(state, start, at(OPENED_AT + 100))
+  assert.equal(atStart.reason, 'opening')
+  assert.equal(atStart.write, false)
+
+  /* the second distinct key, while the open is still laying the book out */
+  const shell = openingVerdict(state, settled, at(OPENED_AT + 300))
+  assert.equal(shell.write, false)
+
+  /* and the start again, long after the deadline, with nothing written yet */
+  const late = openingVerdict(state, start, at(OPEN_DEADLINE + 5_000))
+  assert.equal(late.write, false)
+})
+
+test('a selection-shaped mark carries no position and does not throw', () => {
+  /* a highlight's locator names its place in the resource and a progression
+     inside it, not the publication's scale: the rules read what is there and
+     answer "not the landing" instead of comparing undefined (ADR-0085) */
+  const positions = spinePositions([4, 4, 4])
+  const selection = markForLocator(
+    locator('ch2.xhtml', 4, { locations: { progression: 0.5 } }),
+  )
+
+  const verdict = openingVerdict(
+    openState({ resumeTarget: positions[4], resumeOf: positions.length }),
+    selection,
+    at(OPENED_AT + 200),
+  )
+  assert.equal(verdict.reason, 'opening')
+  assert.equal(verdict.write, false)
+
+  /* no positions is no scale either: the share a tolerance divides by is not
+     there, and nothing throws */
+  assert.equal(
+    openingVerdict(
+      openState({ resumeTarget: positions[4], resumeOf: 0 }),
+      selection,
+      at(OPENED_AT + 200),
+    ).write,
+    false,
+  )
 })

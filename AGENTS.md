@@ -300,7 +300,9 @@ A component is not done until all five steps are in:
   from in either format, and only a bookmark stores the page (ADR-0034). **A book opens at the
   library's row, and opening writes nothing**: both readers read the saved position first, and a
   programmatic resume (or the engine's opening relocate) is not a capture the owner made. The
-  first write is a real move (ADR-0072).
+  first write is a real move (ADR-0072); on the phone that rule is `openingVerdict`, which
+  recognises a resume landing by the place it landed on rather than by a key and never writes the
+  report that arms the open (ADR-0085).
 - **Two position dialects share one shelf.** `progress` and `annot` carry `dialect` (`'cfi'`
   default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
   JSON in the `cfi` column. Neither client interprets the other's string as a position: the web

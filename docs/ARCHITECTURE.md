@@ -361,9 +361,11 @@ JitPack for Readium (ADR-0065).
   cards (kind icon, place, colour, *Not synced*, excerpt, note, edit/delete), TOC, and settings
   (size 16–28 mapped to Readium's multiplier, line height, light/sepia/dark) persisted in
   `expo-sqlite/kv-store`. On open it reads the library's position and adopts the newer capture,
-  so the desktop's later row is not lost; opening writes nothing. Progress debounces 900 ms and
-  flushes on background and unmount. A PDF opens through pdfium **read-only** — Android's PDF
-  navigator exposes no selection — under the standing notice *PDFs are read-only on Android.
+  so the desktop's later row is not lost; opening writes nothing — `openingVerdict` tells a settle
+  from a move and recognises the resume by the place the engine landed on, not by a key
+  (ADR-0085). Progress debounces 900 ms and flushes on background and unmount. A PDF opens
+  through pdfium **read-only** — Android's PDF navigator exposes no selection — under the
+  standing notice *PDFs are read-only on Android.
   Highlights and notes live in the desktop app*; bookmarks work in both formats. AZW3 is not
   read: `ReaderRoute` answers *AZW3 can only be read on the desktop app* (ADR-0066). A CFI row
   written by the web is placed by the chapter its spine item names, its note is editable, and it
