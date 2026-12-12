@@ -20,6 +20,10 @@
  *   the server orders writes by (ADR-0023, ADR-0040). `queue_create.live`
  *   marks a create the library already holds: that entry replays as a patch,
  *   because a second create would answer with the stored copy (ADR-0073).
+ * - `meta` — the one key/value row this store needs: `origin`, the address of
+ *   the server whose book ids and queues these rows carry. Without it the
+ *   store cannot tell its own library from another one with the same ids
+ *   (ADR-0079).
  *
  * No foreign keys tie these together on purpose: a position, an annotation
  * or a queued write can legitimately exist for a book that is not saved
@@ -85,6 +89,12 @@ const STATEMENTS = [
      deleted_at INTEGER NOT NULL,
      PRIMARY KEY (book_id, id)
    )`,
+  /* Schema 3 (ADR-0079): the server this store's rows belong to. `CREATE TABLE
+   * IF NOT EXISTS` makes it a no-op on a database that already has it. */
+  `CREATE TABLE IF NOT EXISTS meta (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL
+   )`,
 ] as const
 
 /**
@@ -105,7 +115,7 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   if (!(await hasColumn(db, 'queue_create', 'live'))) {
     await db.execAsync('ALTER TABLE queue_create ADD COLUMN live INTEGER NOT NULL DEFAULT 0')
   }
-  await db.execAsync('PRAGMA user_version=2;')
+  await db.execAsync('PRAGMA user_version=3;')
 }
 
 async function hasColumn(

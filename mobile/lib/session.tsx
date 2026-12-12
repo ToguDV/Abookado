@@ -37,6 +37,13 @@ export type SessionApi = {
   status: SessionStatus
   /** The signed-in owner; also set from the stored name while offline. */
   user: SessionUser | null
+  /**
+   * The address this phone stores, before it is put to the address rules.
+   * It is the origin the offline store records: a store whose rows were
+   * written for another address belongs to another library, even when this
+   * build cannot parse that address (ADR-0079).
+   */
+  storedAddress: string | null
   /** The normalized server address, or `null` before Setup. */
   baseUrl: string | null
   /** The row this phone's token belongs to, for the device list. */
@@ -97,6 +104,7 @@ async function forgetStored(keys: string[]): Promise<void> {
 export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
   const [status, setStatus] = useState<SessionStatus>('loading')
   const [user, setUser] = useState<SessionUser | null>(null)
+  const [storedAddress, setStoredAddress] = useState<string | null>(null)
   const [baseUrl, setBaseUrl] = useState<string | null>(null)
   const [token, setToken] = useState<string | null>(null)
   const [deviceId, setDeviceId] = useState<string | null>(null)
@@ -145,7 +153,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const validated = storedUrl === null ? null : validateBaseUrl(storedUrl)
 
       if (validated === null || 'error' in validated) {
-        if (active) setStatus('signed-out')
+        if (active) {
+          /* an address this build cannot read still names a server whose rows
+             are in the offline store, so the store can be left behind on the
+             next switch rather than inherited (ADR-0079) */
+          setStoredAddress(storedUrl)
+          setStatus('signed-out')
+        }
         return
       }
 
@@ -153,6 +167,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const storedToken = await readStored(TOKEN_KEY)
       if (!active) return
 
+      setStoredAddress(address)
       setBaseUrl(address)
       if (storedToken === null) {
         setStatus('signed-out')
@@ -225,6 +240,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ])
 
         setBaseUrl(address)
+        setStoredAddress(address)
         setToken(minted.token)
         setDeviceId(minted.device.id)
         setUser({ username })
@@ -258,6 +274,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
 
       await writeStored(BASE_URL_KEY, address)
       setBaseUrl(address)
+      setStoredAddress(address)
       return null
     },
     [baseUrl],
@@ -276,6 +293,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
 
     await forgetStored([BASE_URL_KEY, TOKEN_KEY, DEVICE_ID_KEY, USERNAME_KEY])
     setBaseUrl(null)
+    setStoredAddress(null)
     setToken(null)
     setDeviceId(null)
     setUser(null)
@@ -287,6 +305,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     () => ({
       status,
       user,
+      storedAddress,
       baseUrl,
       deviceId,
       error,
@@ -300,6 +319,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     [
       status,
       user,
+      storedAddress,
       baseUrl,
       deviceId,
       error,

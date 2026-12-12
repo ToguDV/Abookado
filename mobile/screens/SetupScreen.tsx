@@ -9,6 +9,7 @@
  */
 import { useState, type JSX } from 'react'
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -24,21 +25,28 @@ import { useSession } from '../lib/session'
 import { fonts } from '../theme/fonts'
 import { tracking, useTheme } from '../theme'
 import { Button } from '../components/Button'
+import { formatCount } from '../components/format'
 import { TextField } from '../components/TextField'
 
 export function SetupScreen(): JSX.Element {
   const { colors, type, space } = useTheme()
-  const { baseUrl, setServer } = useSession()
+  const { baseUrl, storedAddress, setServer } = useSession()
   const navigation = useRootNavigation()
   const offline = useOffline()
   const insets = useSafeAreaInsets()
 
-  const [address, setAddress] = useState(() => splitAddress(baseUrl ?? '').host)
-  const [port, setPort] = useState(() => splitAddress(baseUrl ?? '').port)
+  const [address, setAddress] = useState(() =>
+    splitAddress(baseUrl ?? storedAddress ?? '').host,
+  )
+  const [port, setPort] = useState(() =>
+    splitAddress(baseUrl ?? storedAddress ?? '').port,
+  )
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  async function submit() {
+  /* `discardPending` is the retry behind the destructive choice below: the
+     library these rows belong to is gone, so no pass can ever send them. */
+  async function submit(discardPending = false) {
     if (saving) return
 
     setSaving(true)
@@ -64,8 +72,63 @@ export function SetupScreen(): JSX.Element {
       return
     }
 
-    const before = baseUrl
-    const changesServer = before !== null && validated.server.address !== before
+    const target = validated.server.address
+
+    /* The store knows the server its rows belong to (ADR-0079), and it is
+       asked rather than inferred from this screen's copy: a store that has not
+       finished loading must not look like a fresh one. A different address is
+       a different library, so the old rows, files and queues are left behind —
+       but a queued write the phone cannot send first refuses the change
+       instead of being deleted: it is the only copy. */
+    let previous: string | null
+    try {
+      previous = await offline.origin()
+    } catch {
+      setSaving(false)
+      setError(
+        'The offline store could not be read, so this phone cannot tell which library its downloaded books belong to. Nothing was changed; try again.',
+      )
+      return
+    }
+
+    if (previous !== null && previous !== target) {
+      let report: Awaited<ReturnType<typeof offline.reset>>
+      try {
+        report = await offline.reset({ discardPending })
+      } catch {
+        setSaving(false)
+        setError(
+          'The downloaded books and queued changes of the previous server could not be cleared. Nothing was changed; try again.',
+        )
+        return
+      }
+      if (report.outcome === 'refused') {
+        setSaving(false)
+        /* The refusal is the safe answer while the library exists, and this
+         * screen is the only way out of it when it does not: `previous` may be
+         * an address nothing answers or one this build cannot read, so telling
+         * the owner to go and sync would be advice they cannot follow. */
+        const queued = formatCount(report.pending, 'change', 'changes')
+        setError(
+          `${formatCount(report.pending, 'change is', 'changes are')} still waiting for ${previous}: this phone could not send ${report.pending === 1 ? 'it' : 'them'}. Connect to that library and sync, then try again.`,
+        )
+        Alert.alert(
+          'Queued changes could not be sent',
+          `${queued} for ${previous} could not be sent, and this phone has nowhere else to send ${report.pending === 1 ? 'it' : 'them'}. Discarding loses ${report.pending === 1 ? 'it' : 'them'} for good; keeping ${report.pending === 1 ? 'it' : 'them'} leaves the address as it is.`,
+          [
+            { text: 'Keep them', style: 'cancel' },
+            {
+              text: `Discard ${queued} and continue`,
+              style: 'destructive',
+              onPress: () => {
+                void submit(true)
+              },
+            },
+          ],
+        )
+        return
+      }
+    }
 
     const refusal = await setServer(typed)
     setSaving(false)
@@ -73,16 +136,6 @@ export function SetupScreen(): JSX.Element {
     if (refusal !== null) {
       setError(refusal)
       return
-    }
-
-    /* A different server is a different library: the saved books and the
-       queued writes of the previous one must not answer for it. */
-    if (changesServer) {
-      try {
-        await offline.reset()
-      } catch {
-        /* a store that cannot be read is still a store to leave behind */
-      }
     }
 
     /* Login is registered whenever this screen is, so the route exists now */
