@@ -132,11 +132,69 @@ function rangeAt(entries: TextEntry[], start: number, end: number): Range | null
 }
 
 /**
+ * Does the document text just before `start` end the way `before` does? The
+ * context and the document were normalized apart, so the whitespace the
+ * document has at the seam was dropped from the context's end: the match is
+ * tried hard against the passage and once more over that one space.
+ */
+function matchesBefore(text: string, start: number, before: string): boolean {
+  if (start >= before.length && text.slice(start - before.length, start) === before) {
+    return true
+  }
+  const tight = start - 1
+  return (
+    text[tight] === ' ' &&
+    tight >= before.length &&
+    text.slice(tight - before.length, tight) === before
+  )
+}
+
+/** The same seam on the other side: an `after` that began on a space lost it. */
+function matchesAfter(text: string, end: number, after: string): boolean {
+  if (text.startsWith(after, end)) return true
+  return text[end] === ' ' && text.startsWith(after, end + 1)
+}
+
+/**
+ * The occurrence the locator's context picks, or `null` when it picks none.
+ * A selection locator carries a short slice of the text before and after the
+ * passage; the tightest context that matches anything decides, and a tie is an
+ * honest miss: loosening it only adds candidates, and the first hit of a
+ * repeating phrase is not the passage the owner marked (ADR-0076).
+ */
+function chooseStart(
+  text: string,
+  starts: readonly number[],
+  span: number,
+  before: string,
+  after: string,
+): number | null {
+  const tiers: Array<[string, string]> = []
+  if (before.length > 0 && after.length > 0) tiers.push([before, after])
+  if (before.length > 0) tiers.push([before, ''])
+  if (after.length > 0) tiers.push(['', after])
+
+  for (const [head, tail] of tiers) {
+    const matches = starts.filter(
+      (start) =>
+        (head.length === 0 || matchesBefore(text, start, head)) &&
+        (tail.length === 0 || matchesAfter(text, start + span, tail)),
+    )
+    if (matches.length > 1) return null
+    if (matches.length === 1) return matches[0] ?? null
+  }
+
+  /* no context, or none of it matched: only a passage that occurs once is placed */
+  return starts.length === 1 ? (starts[0] ?? null) : null
+}
+
+/**
  * The range an Android selection points at, found in the section's document.
  * The selected text is the identity both engines agree on; the locator's
- * `before`/`after` disambiguate a phrase that repeats. When the text is not
- * found the row is listed and not painted — a highlight on the wrong sentence
- * would be worse than no highlight.
+ * `before` and `after` say which occurrence of it is meant. When the text is
+ * not found, or it repeats and the context cannot pick one, the row is listed
+ * and not painted — a highlight on the wrong sentence would be worse than no
+ * highlight (ADR-0072, ADR-0076).
  */
 export function locateTextRange(doc: Document, locator: ReadiumLocator): Range | null {
   const highlight = locator.text?.highlight?.trim()
@@ -167,17 +225,21 @@ export function locateTextRange(doc: Document, locator: ReadiumLocator): Range |
   const needle = normalize(highlight).text
   if (needle.length === 0) return null
 
-  /* Normalize the concatenation, not the pieces: a `before` that ends in a
-   * space would otherwise lose the space between it and the passage */
-  const withContext = normalize(`${locator.text?.before ?? ''}${highlight}`).text
+  const before = normalize(locator.text?.before ?? '').text
+  const after = normalize(locator.text?.after ?? '').text
 
-  let startInNormalized = normalized.text.indexOf(withContext)
-  if (startInNormalized !== -1) {
-    startInNormalized += withContext.length - needle.length
-  } else {
-    startInNormalized = normalized.text.indexOf(needle)
+  const starts: number[] = []
+  for (
+    let at = normalized.text.indexOf(needle);
+    at !== -1;
+    at = normalized.text.indexOf(needle, at + 1)
+  ) {
+    starts.push(at)
   }
-  if (startInNormalized === -1) return null
+  if (starts.length === 0) return null
+
+  const startInNormalized = chooseStart(normalized.text, starts, needle.length, before, after)
+  if (startInNormalized === null) return null
 
   const rawStart = normalized.map[startInNormalized]
   const rawEndIndex = normalized.map[startInNormalized + needle.length - 1]
