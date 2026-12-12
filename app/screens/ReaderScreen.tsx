@@ -1380,8 +1380,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setAnnotations(settled)
 
       if (owner !== null && noteOwnerRef.current !== owner) return
-      viewRef.current?.deselect()
-      setSelection(null)
+      /* the selection ended at the tap that saved it, not here (ADR-0088);
+       * only a note's draft belongs to this answer */
       if (owner !== null) {
         setNoteDraft(null)
         setNoteText('')
@@ -1534,6 +1534,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
    * captured one stand (ADR-0057). */
   function liveSelection(captured: Selection): Selection {
     return freshSelectionRef.current?.() ?? captured
+  }
+
+  /* A palette tap saves the range it shows and ends it on the spot. The
+   * answer's job is the row: an answer that deselected would land on whatever
+   * the owner has selected by then, and a bookmark saved a moment earlier
+   * emptied the range a pending read was about to open the palette on
+   * (ADR-0088). */
+  function endSelection() {
+    viewRef.current?.deselect()
+    setSelection(null)
+    selectionOpenRef.current = false
   }
 
   /* Each opening and closing of the note dialog claims it, so a response that
@@ -1811,6 +1822,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                   disabled={annotationPending}
                   onClick={() => {
                     const fresh = liveSelection(selection)
+                    endSelection()
                     void saveAnnotation({
                       kind: 'highlight',
                       cfi: fresh.cfi,
@@ -1826,10 +1838,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
                 type="button"
                 onClick={() => {
                   const fresh = liveSelection(selection)
-                  viewRef.current?.deselect()
                   openNoteDraft(fresh)
-                  setSelection(null)
-                  selectionOpenRef.current = false
+                  endSelection()
                 }}
                 disabled={annotationPending}
                 className="ml-1 inline-flex h-7 items-center gap-1 rounded-full px-2 text-meta text-ink-soft transition-colors duration-base hover:bg-wash hover:text-accent disabled:opacity-40"
