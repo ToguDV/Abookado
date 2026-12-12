@@ -418,6 +418,81 @@ test('a delete capture time is clamped and validated like every other capture', 
   await app.close()
 })
 
+/* The clamp is a bound on the server clock, not a cap on the row: it is spent
+ * once, when the create first lands. Re-clamping the same queued create raises
+ * its stamp with every retry, so a device more than 24 h ahead could outdate the
+ * tombstone its own create was floored against and the delete would come back
+ * (ADR-0082). */
+
+test('a clamped create keeps its first stamp, and its replay cannot outdate the tombstone', async () => {
+  const { app, db, cookieA, cookieB } = setup()
+  const book = await addBook(app, cookieA, 'Fast Clock Book')
+  const id = randomUUID()
+  /* two days ahead: past the 24 h skew, so the insert is clamped to the ceiling */
+  const createdAt = Date.now() + 2 * 86_400_000
+  const queued = { id, kind: 'highlight' as const, cfi: cfiOne, createdAt }
+
+  const before = Date.now()
+  assert.equal((await post(app, cookieA, book.id, queued)).statusCode, 201)
+  const after = Date.now()
+
+  const rowOf = () =>
+    db
+      .prepare('select created_at, deleted_at from annot where id = ? and book_id = ?')
+      .get(id, book.id) as { created_at: number; deleted_at: number | null }
+
+  const first = rowOf()
+  assert.ok(
+    first.created_at >= before + 86_400_000 && first.created_at <= after + 86_400_000,
+    `the create must be stored at the clamp, got ${first.created_at - before} ms ahead`,
+  )
+
+  /* the answer was lost, so the queue sends the same create again: the stored
+   * row answers, and the stamp it was given is the one it keeps */
+  const repeated = await post(app, cookieA, book.id, queued)
+  assert.equal(repeated.statusCode, 200)
+  assert.equal((repeated.json() as AnnotationResponse).annotation.createdAt, first.created_at)
+  assert.deepEqual(rowOf(), first, 'a replay does not move the stamp the row was given')
+
+  /* the other device deletes it, and the tombstone is floored one ms above
+   * that first stamp, as ADR-0040 requires: a tombstone postdates its row */
+  assert.equal((await remove(app, cookieB, book.id, id, Date.now())).statusCode, 204)
+  assert.equal(rowOf().deleted_at, first.created_at + 1)
+
+  /* a moment later the same replay reaches the server: the raw capture is still
+   * past the clamp, and re-clamping it would date the create above the
+   * tombstone. That is how a deleted highlight comes back, twice deleted. */
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const late = await post(app, cookieA, book.id, queued)
+  assert.equal(late.statusCode, 409, 'the replayed create outdated the tombstone it was floored against')
+  assert.deepEqual(late.json(), { error: 'deleted' })
+  assert.deepEqual(await listed(app, cookieA, book.id), [])
+  assert.deepEqual(await listed(app, cookieB, book.id), [])
+
+  /* the revival rule is not narrowed away: a create captured after a delete,
+   * from a clock the clamp trusts, is the same owner saying yes again */
+  const again = randomUUID()
+  assert.equal(
+    (await post(app, cookieA, book.id, { id: again, kind: 'note', cfi: cfiTwo })).statusCode,
+    201,
+  )
+  assert.equal((await remove(app, cookieB, book.id, again, Date.now())).statusCode, 204)
+  const revived = await post(app, cookieA, book.id, {
+    id: again,
+    kind: 'note',
+    cfi: cfiTwo,
+    createdAt: Date.now() + 1_000,
+  })
+  assert.equal(revived.statusCode, 201)
+  assert.equal((revived.json() as AnnotationResponse).annotation.id, again)
+  assert.deepEqual(
+    (await listed(app, cookieB, book.id)).map((annotation) => annotation.id),
+    [again],
+  )
+
+  await app.close()
+})
+
 /* An edit is the third kind of reader write, and it had no capture at all: a
  * note read from a panel that was opened before another device's change could
  * overwrite it, and the server clock on the row hid which one was newer
