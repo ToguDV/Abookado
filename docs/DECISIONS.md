@@ -4124,13 +4124,20 @@ SQLite: the tarball looks fine and the tail of the writes is gone, silently, at 
   `server/db.test.ts` so the level cannot drift back in silence.
 - **Shutdown folds the log back.** `closeDatabase` runs `wal_checkpoint(TRUNCATE)` before closing
   (skipped for `:memory:`, which has no log), so a stopped server leaves one complete
-  `library.db` and nothing to replay for the next boot.
+  `library.db` and nothing to replay for the next boot. The test holds a second connection open
+  across the close: SQLite folds the log back itself when the *last* connection goes, so without
+  that reader the test would pass on a bare `close()` and the checkpoint could be deleted unnoticed.
 - **A backup is a snapshot of the database plus the frozen files.** The README takes the database
   through SQLite's online backup API (`better-sqlite3`'s `db.backup`, already in the image) while
   the API keeps serving, then tars that file with `books/` and `covers/` — content-addressed and
   never rewritten in place, so they can be walked while the snapshot stands still. Stopping the
-  container and copying the three paths is the other safe shape. A restore is verified with
-  `pragma integrity_check`.
+  container and copying the three paths is the other safe shape, and it is complete only because
+  that stop was clean: a container that was killed or whose host lost power leaves its `-wal`
+  beside `library.db`, so it has to be started and stopped cleanly (which replays and folds that
+  log) before anything is copied. A restore is verified by reading the archive back: `gzip -t`
+  over the whole stream first (a transfer that stopped early fails there), then `pragma
+  integrity_check` on the database the tarball carries. The live database is never the thing
+  measured, or the check could not fail on a bad archive.
 
 **Consequences.**
 

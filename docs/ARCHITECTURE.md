@@ -266,7 +266,11 @@ Rules that are not optional:
   Shutdown folds the log back with `wal_checkpoint(TRUNCATE)`, and the README's backup takes a
   SQLite snapshot of the database beside the frozen `books/` and `covers/`, never a `tar` of the
   live volume — a WAL read at a different instant than its database is a stale log SQLite discards
-  (ADR-0074). `server/db.test.ts` pins the pragmas and the shutdown checkpoint.
+  (ADR-0074). A restore is checked by reading the archive back — `gzip -t` over the stream, then
+  `pragma integrity_check` over the database it holds — never the live database beside it, and
+  `server/db.test.ts` pins the pragmas plus the shutdown checkpoint: a second connection is held
+  open across the close, so the checkpoint and not the last-connection close is what that test
+  proves.
 
 ## Client (shipped)
 

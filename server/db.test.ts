@@ -328,6 +328,12 @@ test('openDatabase leaves the pragmas a durable commit needs', () => {
  * in the log until a checkpoint, and a copy of `library.db` taken while the
  * server runs carries none of them. `closeDatabase` folds them back before the
  * handle goes away (ADR-0074).
+ *
+ * The reader below is why the test means the checkpoint and not the close:
+ * SQLite checkpoints and deletes the log when the *last* connection goes, so a
+ * `closeDatabase` reduced to `db.close()` passes this test as long as it is
+ * alone. With a second connection still open, a bare close leaves every frame
+ * in the log and the copy carries no table at all.
  */
 test('closing a file database folds the log into it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'library-close-'))
@@ -344,6 +350,11 @@ test('closing a file database folds the log into it', () => {
   const log = `${path}-wal`
   assert.ok(statSync(log).size > 0, 'the commit is in the log, which a tar may miss')
 
+  /* a connection that outlives the close, so the log cannot be folded back as a
+   * side effect of being the last one out (ADR-0074) */
+  const reader = new Database(path, { readonly: true })
+  assert.equal(reader.pragma('journal_mode', { simple: true }), 'wal')
+
   closeDatabase(db)
 
   assert.equal(existsSync(log) ? statSync(log).size : 0, 0, 'nothing is left to replay')
@@ -351,6 +362,8 @@ test('closing a file database folds the log into it', () => {
   /* the copy a stopped server takes: the database file with nothing beside it */
   const snapshotPath = join(dir, 'snapshot.db')
   copyFileSync(path, snapshotPath)
+  reader.close()
+
   const snapshot = new Database(snapshotPath)
   const rows = snapshot.prepare('select title from book').all() as Array<{ title: string }>
   assert.deepEqual(rows, [{ title: 'Still Here' }], 'the copy carries the written row')

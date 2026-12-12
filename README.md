@@ -117,16 +117,34 @@ never rewritten in place, so they are safe to walk while that snapshot stands st
 # SQLite online backup API replaces a previous snapshot of the same name
 docker compose exec api node --input-type=commonjs -e "new (require('better-sqlite3'))('/data/library.db').backup('/data/backup.db').then(() => process.exit(0))"
 
+# the snapshot, beside the files that are frozen and safe to walk
 docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/library.tgz -C /data backup.db books covers
-docker compose exec api rm /data/backup.db
 
-# a restore is verified, not assumed: a truncated or mismatched copy fails here
-docker compose exec api node --input-type=commonjs -e "console.log(new (require('better-sqlite3'))('/data/library.db', { readonly: true }).pragma('integrity_check'))"
+# a restore is verified, not assumed. First the archive itself: the compressed
+# stream has to decompress whole, which a transfer that stopped early does not
+docker run --rm -v "$PWD":/backup alpine gzip -t /backup/library.tgz
+
+# then the database the archive carries: unpack it and let SQLite read that
+# copy, never the live database beside it, which would pass whatever the
+# archive holds
+docker compose exec api mkdir -p /tmp/restore
+docker compose cp ./library.tgz api:/tmp/restore/library.tgz
+docker compose exec api tar xzf /tmp/restore/library.tgz -C /tmp/restore backup.db
+docker compose exec api node --input-type=commonjs -e "console.log(new (require('better-sqlite3'))('/tmp/restore/backup.db', { readonly: true }).pragma('integrity_check'))"
+docker compose exec api rm -rf /tmp/restore
+
+# the snapshot itself is scratch: the archive is the backup
+docker compose exec api rm /data/backup.db
 ```
 
 Stopping the container is the other safe shape: shutdown checkpoints the log into `library.db`
-before the process exits, so the three paths can be copied as they lie.
+before the process exits, so the three paths can be copied as they lie. They are the whole library
+only because that stop was clean, though: a container that was killed, or whose host lost power,
+leaves `library.db-wal` behind and `library.db` on its own is then missing the tail of the writes.
+`docker compose start` replays that log; stop it again cleanly before copying — and if a
+`library.db-wal` is still there afterwards, the stop was not clean and the snapshot recipe above is
+the one to use.
 
 ```bash
 docker compose stop api
