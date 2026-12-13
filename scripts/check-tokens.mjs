@@ -28,7 +28,16 @@ const RULES = [
 ]
 
 /* stray hex in components: the palette lives in src/lib/palette.json */
-const HEX_IN_TSX = /#[0-9A-Fa-f]{6}\b/g
+const HEX_IN_TSX = /#[0-9A-Fa-f]{3,8}\b/g
+
+/*
+ * Reading themes are objects, like covers and spines: the preview a reader
+ * picks from must paint from the mode-invariant `--reader-*` tokens, never from
+ * a surface token `.dark` redefines, or the swatch shows a page the reader will
+ * not paint. A declaration is not a line rule, so the blocks are scanned whole.
+ */
+const READER_PREVIEW_BLOCK = /\.reader-preview-[a-z-]+\s*\{[^}]*\}/g
+const MODE_VARYING_TOKEN = /var\(--(?!reader-)/g
 
 /*
  * The Android client has its own file set and its own rules, because its
@@ -78,8 +87,24 @@ const files = TARGETS.flatMap((target) => {
 })
 
 const problems = []
+
+function checkReaderPreviews(file, source) {
+  for (const match of source.matchAll(READER_PREVIEW_BLOCK)) {
+    const offending = match[0].split('\n').find((line) => MODE_VARYING_TOKEN.test(line))
+    MODE_VARYING_TOKEN.lastIndex = 0
+    if (!offending) continue
+
+    const line = source.slice(0, match.index).split('\n').length
+    const selector = match[0].match(/\.reader-preview-[a-z-]+/)[0]
+    problems.push(
+      `${file.replace(ROOT, '')}:${line}  ${selector} paints from a mode-varying token → var(--reader-<theme>-bg/ink)\n    ${offending.trim()}`,
+    )
+  }
+}
+
 for (const file of files) {
-  const lines = readFileSync(file, 'utf8').split('\n')
+  const source = readFileSync(file, 'utf8')
+  const lines = source.split('\n')
   lines.forEach((line, index) => {
     for (const [pattern, message] of RULES) {
       if (pattern.test(line)) {
@@ -92,6 +117,8 @@ for (const file of files) {
       HEX_IN_TSX.lastIndex = 0
     }
   })
+
+  if (file.endsWith('.css')) checkReaderPreviews(file, source)
 }
 
 const mobileRoot = join(ROOT, MOBILE_TARGET)

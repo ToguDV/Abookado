@@ -274,17 +274,17 @@
    * in light and dark mode, so a night page stays a night page.
    */
   .reader-preview-paper {
-    background-color: rgb(var(--page));
-    color: rgb(var(--ink));
+    background-color: var(--reader-paper-bg);
+    color: var(--reader-paper-ink);
   }
 
   .reader-preview-sepia {
-    background-color: #f2e9d4;
-    color: #4a4433;
+    background-color: var(--reader-sepia-bg);
+    color: var(--reader-sepia-ink);
   }
 
   .reader-preview-night {
-    background-color: #1b211b;
-    color: #e5e7dd;
+    background-color: var(--reader-night-bg);
+    color: var(--reader-night-ink);
   }
 }
