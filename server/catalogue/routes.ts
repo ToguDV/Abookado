@@ -47,7 +47,7 @@ import {
   customCoverRelativePath,
   moveIntoPlace,
   removeFiles,
-  writeBytes,
+  replaceBytes,
   type Storage,
 } from './storage.ts'
 
@@ -255,7 +255,10 @@ export function registerBookRoutes(
 
       if (cover) {
         coverPath = coverRelativePath(digest, cover.extension)
-        await writeBytes(storage, coverPath, cover.data)
+        /* the path is content-addressed, so a second import of the same file names
+           this very cover: stage and rename, never truncate the jacket a row may
+           already be serving (ADR-0075) */
+        await replaceBytes(storage, coverPath, cover.data)
       }
 
       const book = insertBook(db, {
@@ -385,7 +388,10 @@ export function registerBookRoutes(
 
       const digest = createHash('sha256').update(cover.data).digest('hex')
       const path = customCoverRelativePath(bookHash, digest, cover.extension)
-      await writeBytes(storage, path, cover.data)
+      /* the same picture uploaded twice names one path, and a GET may be reading
+         it while this write lands: a rename replaces the whole jacket, an in-place
+         write serves a fragment of it (ADR-0075) */
+      await replaceBytes(storage, path, cover.data)
 
       const result = setOwnerCover(
         db,
@@ -473,8 +479,13 @@ export function registerBookRoutes(
       if (width === 'invalid') return reply.code(400).send({ error: 'invalid_request' })
 
       const etag = coverEtag(cover.tag, width ?? undefined)
+      /* The tag and the policy are one answer, on both branches. RFC 9111 lets a
+         `304`'s `Cache-Control` replace the stored one, so a revalidation that
+         carried only the tag would have the instance's hook fill `no-store` and
+         evict the jacket the ETag exists to keep (ADR-0020). */
+      reply.header('etag', etag).header('cache-control', 'private, max-age=86400')
       if (request.headers['if-none-match'] === etag) {
-        return reply.code(304).header('etag', etag).send()
+        return reply.code(304).send()
       }
 
       const rendition = width === null ? null : await coverRendition(storage, cover, width)
@@ -494,11 +505,7 @@ export function registerBookRoutes(
         return reply.code(404).send({ error: 'not_found' })
       }
 
-      return reply
-        .header('etag', etag)
-        .header('cache-control', 'private, max-age=86400')
-        .type(mime)
-        .send(data)
+      return reply.type(mime).send(data)
     },
   )
 }
