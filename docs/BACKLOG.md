@@ -32,13 +32,15 @@ specimen or two, **large** is an ADR before a line of code.
 What remains is not code an agent can write or verify from a Linux box. It is recorded here so
 none of it is mistaken for done:
 
-- **Cut releases by tag.** Done for v0.2.0, v0.3.0, v0.3.1 and v0.3.2: version bumped by PR
-  (#65, #69, #72, #75), tag pushed from the merged commit, and the three-OS matrix
-  published the deb, AppImage, dmg and exe with one `SHA256SUMS` (ADR-0056). v0.2.0's
-  first run failed every leg — the builder tried to publish itself and Vite could not
+- **Cut releases by tag.** Done for v0.2.0 through v0.9.1: version bumped by PR (#65, #69, #72,
+  #75, #80, #84, #100, #104, #106, #109, #111), tag pushed from the merged commit, and the
+  three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS` (ADR-0056).
+  v0.2.0's first run failed every leg — the builder tried to publish itself and Vite could not
   resolve a Windows path (#66) — and because nothing had published yet the tag was moved
-  to the fixed commit and re-pushed; v0.3.0, v0.3.1 and v0.3.2 published clean on the
-  first run. The next release repeats the same two steps.
+  to the fixed commit and re-pushed; v0.3.0, v0.3.1 and v0.3.2 published clean on the first run.
+  v0.4.0 was the first tag to run the `android` leg and that run failed; the tag moved to the CI
+  fix (#81) and passed, and every tag from v0.4.0 on carries the signed `.apk` and `.aab`. The
+  next release repeats the same two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
@@ -62,9 +64,6 @@ none of it is mistaken for done:
   and its passwords, in a second place outside this machine and outside the repo. If they are
   lost, no APK can ever update an installed one (ADR-0067). Done when a restore from the backup
   alone can sign a build — tested, not eyeballed.
-- **Cut the first tag with the `android` job.** v0.3.2's APK/AAB were built and signed locally;
-  the next `vX.Y.*` tag is the first run of `release.yml`'s android leg in CI. Watch it publish
-  the `.apk` and `.aab` into the release and into `SHA256SUMS` (ADR-0067).
 - **Run the APK on a real phone.** Install the signed APK on a physical Android device and walk
   setup → login → EPUB → highlight synced → PDF → dark mode, then the paths only a real device
   proves: long-press selection and the colour menu, dragging a highlight's handles, an offline

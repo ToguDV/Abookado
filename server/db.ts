@@ -114,8 +114,8 @@ export const MIGRATIONS = [
   `,
   /* 6 — an annotation's id is minted where the annotation is created, because
    * a highlight can be made with no network and needs an identity before it
-   * can be sent (ADR-0037). Existing rows get one in the rebuild; the shape of
-   * a v4 UUID is what the route validates, so they get a real one. */
+   * can be sent (ADR-0037). Existing rows get one in the rebuild; the UUID
+   * shape is what the route validates, so they get one of those. */
   `
   create table annot_next (
     id         text    primary key,

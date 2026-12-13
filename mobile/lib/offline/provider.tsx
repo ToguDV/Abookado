@@ -786,7 +786,11 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
         /* a create still waiting carries the patch instead of a second call */
         const queued = await store.getQueuedCreate(db, annotationId)
         if (queued !== null && queued.bookId === bookId) {
-          const patched = applyAnnotationPatch(queued.annotation, patch)
+          /* the edit's capture is the phone's clock, the same one a create
+             carries: a queued row with no stamp cannot be ordered against the
+             library's, so a newer device would lose to it (ADR-0078) */
+          const stamped = patch.updatedAt === undefined ? { ...patch, updatedAt: Date.now() } : patch
+          const patched = applyAnnotationPatch(queued.annotation, stamped)
           await store.commitAnnotationEdit(db, patched)
           await refreshBookAnnotations(bookId)
           /* the queue owns the row until it lands, so this is not a write the

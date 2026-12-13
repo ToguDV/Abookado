@@ -21,6 +21,7 @@
  * would store belong to the library being left (ADR-0073).
  */
 import type { SQLiteDatabase } from 'expo-sqlite'
+import type { ReaderAnnotation, UpdateAnnotationRequest } from '../../../shared/reader.ts'
 import type { ApiClient } from '../api.ts'
 import {
   captureOfProgress,
@@ -31,6 +32,7 @@ import {
   isSameStoreGeneration,
   type AnnotationFlushResult,
   type ProgressFlushResult,
+  type QueuedCreate,
   type QueueSender,
 } from './queue.ts'
 import type * as Store from './store.ts'
@@ -76,6 +78,44 @@ const EMPTY_PROGRESS: ProgressFlushResult = { sent: 0, dropped: [], unauthorized
 
 function isCurrent(options: FlushOptions): boolean {
   return isSameStoreGeneration(options.generation, options.currentGeneration())
+}
+
+/**
+ * The patch a lost create answer still owes: the words this phone queued
+ * against the row the library answered with.
+ *
+ * A create whose request reached the library and whose answer never came back
+ * (a request timeout, a process killed inside it) leaves the entry a create
+ * while the row is live on the library; the next replay is a POST of a live id,
+ * which `server/reader/repository.ts` answers with the stored — older — copy
+ * and updates nothing. Read as "nothing changed", the owner's edit made
+ * meanwhile is deleted with the entry and covered by that copy (ADR-0073).
+ *
+ * `null` when the queued copy is not newer than the row the answer carries: the
+ * create was stored as sent, so it costs one call, not two — the server's own
+ * note normalisation included. The patch carries the edit's capture, so the
+ * library's forward-only rule decides between this phone and a device that
+ * edited later, instead of last-write-wins.
+ */
+function createPatchFromAnswer(
+  queued: QueuedCreate,
+  stored: ReaderAnnotation,
+): UpdateAnnotationRequest | null {
+  /* `stored.capturedAt` is the capture of the write that produced the row the
+   * library answered with — this create, or another device's later edit. A
+   * queued copy that is not strictly newer is either the same row (the server
+   * trimmed the note, and the difference is its own normalisation) or content
+   * another device captured later, which must win (ADR-0040, ADR-0078). Only a
+   * copy this owner captured after that row is an edit still owed. */
+  if (queued.annotation.updatedAt <= (stored.capturedAt ?? 0)) return null
+
+  const patch: UpdateAnnotationRequest = { updatedAt: queued.annotation.updatedAt }
+  const note = queued.annotation.note ?? ''
+  /* `null` and an empty note are both the cleared one on the wire */
+  if (note !== (stored.note ?? '')) patch.note = note
+  if (queued.annotation.color !== stored.color) patch.color = queued.annotation.color
+  /* the capture alone is not an edit: the row already carries it */
+  return Object.keys(patch).length > 1 ? patch : null
 }
 
 function senderFor(api: ApiClient): QueueSender {
@@ -147,7 +187,15 @@ export async function flushQueuedAnnotations(
        * the create would answer with the older copy and leave the new text on
        * this phone, unsent and unmarked (ADR-0073). */
       const queued = await queues.getQueuedCreate(db, entry.id)
-      const patch = createPatchFromQueue(entry, queued)
+      /* A create whose answer was lost left a live row on the library and a
+       * create in this queue: the entry was never marked live, because the
+       * only place that does it is this hook. Its answer is therefore the
+       * *stored* copy, not the row that was sent, and the difference against
+       * the queued entry is the patch still owed — the edit the owner made
+       * meanwhile exists nowhere else (ADR-0073). */
+      const patch =
+        createPatchFromQueue(entry, queued) ??
+        (queued === null ? null : createPatchFromAnswer(queued, stored))
       if (patch === null) {
         /* no newer copy: this answer settles the entry */
         await queues.commitAnnotationSent(db, entry, stored)

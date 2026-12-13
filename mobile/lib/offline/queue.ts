@@ -237,7 +237,14 @@ export function optimisticAnnotation(
   }
 }
 
-/** A patch applied to a row whose create is still queued. */
+/**
+ * A patch applied to a row whose create is still queued.
+ *
+ * `updatedAt` is the time this owner captured the edit, and it travels with the
+ * entry: without it the copy the phone replays cannot be ordered against the row
+ * on the library, and a device that edited later would lose (ADR-0078). The
+ * caller passes it; an older call keeps the stamp the row already has.
+ */
 export function applyAnnotationPatch(
   annotation: ReaderAnnotation,
   patch: UpdateAnnotationRequest,
@@ -247,6 +254,7 @@ export function applyAnnotationPatch(
     /* `null` and an empty string both clear the note */
     ...(patch.note !== undefined ? { note: patch.note ? patch.note : null } : {}),
     ...(patch.color !== undefined ? { color: patch.color } : {}),
+    updatedAt: patch.updatedAt ?? annotation.updatedAt,
   }
 }
 
@@ -269,7 +277,11 @@ export function createPatchFromQueue(
   if (queued.annotation.color !== sent.annotation.color) {
     patch.color = queued.annotation.color
   }
-  return Object.keys(patch).length > 0 ? patch : null
+  if (Object.keys(patch).length === 0) return null
+  /* the capture of the copy being replayed: the server refuses a patch older
+   * than the row's own capture rather than overwrite a newer device (ADR-0078) */
+  patch.updatedAt = queued.annotation.updatedAt
+  return patch
 }
 
 /**
@@ -294,7 +306,11 @@ export function newerQueuedCreate(
  * not a difference against a snapshot nobody kept.
  */
 export function queuedCreatePatch(entry: QueuedCreate): UpdateAnnotationRequest {
-  return { note: entry.annotation.note ?? '', color: entry.annotation.color }
+  return {
+    note: entry.annotation.note ?? '',
+    color: entry.annotation.color,
+    updatedAt: entry.annotation.updatedAt,
+  }
 }
 
 /** The request a queued create is replayed with. */

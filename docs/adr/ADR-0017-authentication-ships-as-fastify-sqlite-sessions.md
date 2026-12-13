@@ -1,7 +1,8 @@
 # ADR-0017 — Authentication ships as Fastify + SQLite sessions
 
 **Status** Accepted · 2026-11-29 · the two-root arrangement is superseded by ADR-0027, the
-session TTL and the login throttle are narrowed by ADR-0041
+session TTL and the login throttle are narrowed by ADR-0041, and the CSRF justification is
+corrected by ADR-0092
 
 **Context.** ADR-0011 fixed the model — one credential, session in an `httpOnly` cookie, no
 registration — and ADR-0013 fixed Node/TS + SQLite. Neither said what verifies the credential,

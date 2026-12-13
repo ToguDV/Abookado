@@ -867,6 +867,28 @@ test('the annotation list is a page, and the cursor walks it exactly once', asyn
   await app.close()
 })
 
+test('an annotation created with a capture answers with it, so a queued edit can be ordered', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Capture Book')
+
+  /* the phone sends the day it made the highlight, not the day it synced */
+  const createdAt = Date.now() - 5_000
+  const created = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: { kind: 'note', cfi: 'epubcfi(/6/4!/4/2)', note: 'words', createdAt },
+  })
+  assert.equal(created.statusCode, 201)
+
+  /* the answer carries the row's content capture: it is what an edit still
+   * queued on this phone is compared against before it may overwrite the row
+   * another device captured later (ADR-0078) */
+  assert.equal((created.json() as AnnotationResponse).annotation.capturedAt, createdAt)
+
+  await app.close()
+})
+
 test('the annotation list payload carries every field, newest first', async () => {
   const { app, db, cookie } = setup()
   const book = await addBook(app, cookie, 'Field Book')

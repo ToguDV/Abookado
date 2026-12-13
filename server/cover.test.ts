@@ -4,7 +4,7 @@
  * promise that a cover already small enough is not touched at all.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -440,6 +440,68 @@ test('a cover write carrying the current version replaces the image it displaced
   assert.ok(existsSync(join(dir, stored.custom_cover_path)))
   assert.equal(existsSync(join(dir, displaced)), false, 'the image it replaced is gone')
   assert.deepEqual(storedCovers(dir), [basename(stored.custom_cover_path)])
+
+  await app.close()
+})
+
+test('rewriting a jacket swaps the file, so no reader sees a truncated one', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const first = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(first.statusCode, 200)
+  const path = coverWrite(db, book.id).custom_cover_path
+  assert.ok(path)
+  const before = statSync(join(dir, path)).ino
+
+  /* the same picture again: the bytes' own digest names the file, so this write
+     rewrites the path the row already names — the case two tabs, or a client
+     retrying a slow upload, produce on their own */
+  const second = await putCover(app, cookie, book.id, TINY_GIF, 1)
+  assert.equal(second.statusCode, 200)
+  const after = coverWrite(db, book.id).custom_cover_path
+  assert.equal(after, path, 'one picture, one path')
+
+  /* The consequence, not the mechanism: a rename swaps the directory entry, so a
+     GET that lands mid-write reads either the whole old jacket or the whole new
+     one. An in-place `writeFile` truncates the file a row already names first, so
+     the cover route answers a fragment for the length of the write, and a write
+     that dies leaves a truncated jacket nothing can reclaim: the row names it, so
+     `npm run gc` keeps it for ever (ADR-0075). */
+  const rewritten = statSync(join(dir, path)).ino
+  assert.notEqual(rewritten, before, `the rewrite truncated inode ${before} in place`)
+  assert.ok(readFileSync(join(dir, path)).equals(TINY_GIF), 'and the bytes are the whole picture')
+
+  await app.close()
+})
+
+test('a jacket whose file vanished answers a 404 nothing may cache', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const stored = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(stored.statusCode, 200)
+  const path = coverWrite(db, book.id).custom_cover_path
+  assert.ok(path)
+
+  /* the row names a file that is not there: a failed unlink, a restore, or the
+   * truncating write this route used to do. The read throws and the route
+   * answers 404. */
+  rmSync(join(dir, path))
+
+  const missing = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(missing.statusCode, 404)
+
+  /* a 404 is cacheable by default, so the tag and the jacket's 24-hour policy
+   * would turn one missing file into a day of "no cover" — and a client that
+   * stored it would revalidate to a `304`, told its error is still fresh. The
+   * instance's hook fills `no-store` because the route set no policy. */
+  assert.equal(missing.headers['etag'], undefined, 'an error carries no tag to revalidate')
+  assert.equal(missing.headers['cache-control'], 'no-store', 'an error is never cacheable')
 
   await app.close()
 })

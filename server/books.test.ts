@@ -204,6 +204,11 @@ test('imports an EPUB: metadata, subjects, cover and the file itself', async () 
     headers: { cookie, 'if-none-match': cover.headers.etag as string },
   })
   assert.equal(notModified.statusCode, 304)
+  /* A 304 carries its policy too. RFC 9111 lets the revalidation's `Cache-Control`
+     replace the stored one, so a `304` with only `etag` has the instance's hook fill
+     `no-store` — evicting the jacket the ETag exists to keep, one revalidation at a
+     time (ADR-0020). The tag and the policy are one answer, on both branches. */
+  assert.equal(notModified.headers['cache-control'], cover.headers['cache-control'])
 
   await app.close()
 })
@@ -263,6 +268,9 @@ test('the cover route renders the ladder and refuses any other width', async () 
     headers: { cookie, 'if-none-match': tags.get(smallest) as string },
   })
   assert.equal(fresh.statusCode, 304)
+  /* a rendition revalidates under the same policy as the jacket it derives from:
+     the `?w=` branch answers its `304` from the one place the tag is written */
+  assert.equal(fresh.headers['cache-control'], 'private, max-age=86400')
 
   for (const width of ['200', '100', '449', '192.5', 'wide']) {
     const refused = await app.inject({

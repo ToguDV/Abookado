@@ -23,7 +23,8 @@ import {
   updateAnnotation,
 } from './repository.ts'
 
-/** A v4 UUID: the client mints it, and the migration gives every old row one. */
+/** A UUID in the 36-character shape: the client mints it, and the migration
+ * gives every old row one. The version nibble is not checked (ADR-0037). */
 const ANNOTATION_ID = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 const bookParams = {

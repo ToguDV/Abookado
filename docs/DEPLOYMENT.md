@@ -24,9 +24,10 @@ docker compose logs -f api
   none of the browser's dependencies in the tree. It also serves the built client: `/` and
   `/components` come from `dist/` in the image, `/api` from Fastify, gzip from `@fastify/compress`
   (ADR-0049).
-- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
-  content-addressed `books/` and `covers/`. The database is in WAL mode, so it has its own backup
-  recipe below instead of a `tar` of the whole volume.
+- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus `books/`, addressed
+  by the digest of the bytes it holds, and `covers/`, one whole file per book replaced by rename.
+  The database is in WAL mode, so it has its own backup recipe below instead of a `tar` of the
+  whole volume.
 
 The port is **loopback** (`127.0.0.1:8787`) and the project's network has a stable name
 (`library`, or `LIBRARY_NETWORK`). That is not decoration: with `TRUST_PROXY=true` the address the
@@ -39,8 +40,9 @@ header.
 `library.db` and its `-wal` are one logical database: a `tar` of the running volume reads them at
 two different instants, and a restore whose log does not match the file it was archiving silently
 drops every write still in that log (ADR-0074). So the recipe copies the files that are frozen and
-asks SQLite for a snapshot of the one that is not — `books/` and `covers/` are content-addressed and
-never rewritten in place, so they are safe to walk while that snapshot stands still.
+asks SQLite for a snapshot of the one that is not — `books/` is content-addressed and never rewritten,
+and a cover is replaced by an atomic rename, so a walk sees the old jacket or the new one, never half
+of one (ADR-0075).
 
 ```bash
 # the database, from inside the container, while the API keeps serving; the
@@ -86,8 +88,9 @@ docker compose start api
 ### Restore
 
 The archive is the library: the database it carries, plus the `books/` and `covers/` the volume
-already holds. A restore replaces the database and keeps those files — they are content-addressed
-and never rewritten in place, so the ones on disk are the bytes the restored rows name.
+already holds. A restore replaces the database and keeps those files — a book's bytes are addressed
+by their own digest, and a cover is a whole file under a name that survives a rewrite — so the ones
+on disk are the bytes the restored rows name.
 
 ```bash
 # 1. nothing may be writing while the database is swapped
@@ -108,8 +111,8 @@ docker compose start api
 ```
 
 `books/` and `covers/` are not extracted on purpose: the volume's files stay as they are. Onto an
-empty volume, drop the member name to unpack them too — they are content-addressed, so restoring
-them beside the database is the same bytes rather than a merge.
+empty volume, drop the member name to unpack them too — a book is named by the digest of its own
+bytes, so restoring them beside the database is the same bytes rather than a merge.
 
 Then verify: `docker compose ps` healthy (the image's own healthcheck), `/api/health` answering, and
 one book open — its shelf entry and its pages come from the restored database, its bytes from the
@@ -159,11 +162,20 @@ networks:
 Then set `COOKIE_SECURE=true` in `.env` and `docker compose up -d`; `TRUST_PROXY` is already `true`
 in the compose.
 
-One line in *Advanced → Custom Nginx Configuration* is worth carrying:
+Two lines in *Advanced → Custom Nginx Configuration* are worth carrying:
 
 ```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;  # append the peer, never prepend
 proxy_request_buffering off;   # stream to the container instead of spooling 200 MB to disk
 ```
+
+The first is not an optimisation. With `TRUST_PROXY=true` the login throttle counts the **last**
+entry of `X-Forwarded-For` — the address the proxy appended — so a config that prepends the
+client's own value ahead of it lets the client pick its own throttle key. NPM's default appends;
+a hand-written file has to say so. Two consequences worth knowing: two proxies in front share one
+budget, because the last entry is the inner proxy (fail-closed — the spent budget still admits one
+attempt every ninety seconds, ADR-0048), and a proxy that sets no header at all makes every client
+share the proxy's address, so the throttle stops telling clients apart.
 
 The body-size limit is usually fine already: NPM ships `client_max_body_size 2000m` in its `http`
 block. Plain nginx defaults to 1 MB, and then an import answers `413` from the proxy before the API

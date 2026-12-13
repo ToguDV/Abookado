@@ -14,7 +14,7 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 | --- | --- | --- |
 | `POST /api/auth/login` | sets `library_session` | `200` + user, `401` generic, `429` with `Retry-After` |
 | `POST /api/auth/logout` | clears it | `204`, deletes the row |
-| `GET /api/auth/me` | requires it | `200` + user, `401` |
+| `GET /api/auth/me` | cookie or bearer | `200` + user, `401` |
 | `POST /api/auth/device` | username/password (throttled like login) | `201` + `{ token, device }` once; only the hash is stored |
 | `GET /api/auth/devices` | cookie or bearer | the owner's live devices (no hashes) |
 | `DELETE /api/auth/devices/:id` | cookie or bearer | `204`; revokes that device (idempotent) |
@@ -33,8 +33,9 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
   attempt and the table is capped, so a distributed burst cannot grow it without bound. A spent
   budget still admits one attempt every ninety seconds (the window over the limit), so a shared
   address cannot lock the owner out of their own library while an attacker buys nothing (ADR-0048).
-- **CSRF:** no token. The cookie is `SameSite=Lax` and every mutating route only accepts
-  `application/json`, which a cross-site form cannot send without a preflight we never allow.
+- **CSRF:** no token. `SameSite=Lax` withholds the cookie from a cross-site POST, which is the
+  whole control: the two multipart routes (upload, cover) do take the one body a cross-site form
+  sends with no preflight, and they arrive without the cookie (ADR-0092).
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
 - **Device tokens (Android):** `POST /api/auth/device` verifies the same credential and mints a
   `ldt_` token (32 random bytes, base64url); the database keeps only its SHA-256, as with the
@@ -71,7 +72,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | Route | Does |
 | --- | --- |
 | `POST /api/books` | multipart `file`: stream, hash, detect, import, dedup |
-| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60 by default, at most 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet (ADR-0039) |
+| `GET /api/books` | one page of summaries, newest first: `q`, `format`, `genre`, `needsReview`, `sort`, keyset `cursor`, `limit` (60 by default, at most 200); answers `nextCursor`, `total`, `totalBytes` and the genre facet — for `sort=reading`, the rail's own length, its own bytes and an empty facet (ADR-0039) |
 | `GET /api/books/:id` | detail, including `originalName` and `language` |
 | `PATCH /api/books/:id` | `title`, `authors[]`, `subjects[]`, `genres[]`; replaces lists |
 | `DELETE /api/books/:id` | row, bytes and both covers, then prunes shared rows |
@@ -103,7 +104,8 @@ curl -b cookies.txt -X PATCH -H 'content-type: application/json' \
 and genres), `format`, `genre`, `needsReview`, `sort` (`added` or `reading`), an opaque keyset
 `cursor` and `limit` (60 by default, at most 200: more is a `400`). The response carries
 `nextCursor`, `total`, `totalBytes` and the genres the library holds, so the shelf can say how big
-the library is without downloading it (ADR-0039).
+the library is without downloading it — except `sort=reading`, whose plank answers its own length
+and an empty facet rather than pay for the library-wide count and distinct (ADR-0039).
 
 ### Uploads, covers and files
 
@@ -209,7 +211,8 @@ curl -b cookies.txt -X POST -H 'content-type: application/json' \
 # 201 {"annotation":{…}} · 200 with the stored row when that id is already there
 # 404 {"error":"not_found"} when the book does not exist
 # 409 {"error":"deleted"} when the id is a tombstone newer than this create (ADR-0040)
-# 400 {"error":"invalid_request"} for an empty `cfi` or an id that is not a lowercase v4 UUID
+# 400 {"error":"invalid_request"} for an empty `cfi` or an id that is not lowercase hex in
+# the UUID shape, any version (ADR-0037)
 ```
 
 The `id` is the client's (ADR-0037), which is what makes the create idempotent: a queued highlight

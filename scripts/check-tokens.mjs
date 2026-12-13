@@ -27,8 +27,29 @@ const RULES = [
   [/\baspect-\[/g, 'arbitrary aspect-ratio → aspect-paper / aspect-cover'],
 ]
 
-/* stray hex in components: the palette lives in src/lib/palette.json */
-const HEX_IN_TSX = /#[0-9A-Fa-f]{6}\b/g
+/*
+ * Stray colour in components: the palette lives in src/lib/palette.json, and a
+ * `.tsx` takes its colours from the tokens. A `#` and three to eight hex
+ * characters is not enough to call a colour — `href="#add"`, an SVG
+ * `url(#fade)` and a `#1234` in a comment all look like one and none of them is
+ * a colour — so the literal has to stand where a colour goes, next to a
+ * property that paints one.
+ */
+const HEX_IN_COLOUR =
+  /(?:color|background(?:-?color|-?image)?|border(?:-?\w+)?|fill|stroke|box-?shadow|text-?shadow|caret-?color|stop-?color|flood-?color)\s*[:=][^;\n]*?(?<!url\()#[0-9A-Fa-f]{3,8}\b/g
+
+/*
+ * Reading themes are objects, like covers and spines: the preview a reader
+ * picks from must paint from the mode-invariant `--reader-*` tokens, never from
+ * a surface token `.dark` redefines, or the swatch shows a page the reader will
+ * not paint. A declaration is not a line rule, so the blocks are scanned whole —
+ * and only the properties that paint, because a focus ring on a preview is not
+ * the preview's colour.
+ */
+const PREVIEW_SELECTOR = /\.reader-preview-[a-z-]+/
+const PREVIEW_PROPERTY = /(?:color|background(?:-?color|-?image)?|border(?:-\w+)?|fill|stroke|box-?shadow)/
+const PREVIEW_DECLARATION = /(?:^|;)\s*([a-z-]+)\s*:([^;}]*)/g
+const MODE_VARYING_TOKEN = /var\(--(?!reader-)/
 
 /*
  * The Android client has its own file set and its own rules, because its
@@ -78,8 +99,31 @@ const files = TARGETS.flatMap((target) => {
 })
 
 const problems = []
+
+/** Every declaration in a block whose selector list names a reading-theme preview. */
+function checkReaderPreviews(file, source) {
+  for (const block of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!PREVIEW_SELECTOR.test(block[1])) continue
+
+    const selector = block[1].match(PREVIEW_SELECTOR)[0]
+    const bodyStart = block.index + block[1].length + 1
+
+    for (const declaration of block[2].matchAll(PREVIEW_DECLARATION)) {
+      const [, property, value] = declaration
+      if (!PREVIEW_PROPERTY.test(property)) continue
+      if (!MODE_VARYING_TOKEN.test(value)) continue
+
+      const line = source.slice(0, bodyStart + declaration.index).split('\n').length
+      problems.push(
+        `${file.replace(ROOT, '')}:${line}  ${selector} paints ${property} from a mode-varying token → var(--reader-<theme>-bg/ink)\n    ${property}: ${value.trim()}`,
+      )
+    }
+  }
+}
+
 for (const file of files) {
-  const lines = readFileSync(file, 'utf8').split('\n')
+  const source = readFileSync(file, 'utf8')
+  const lines = source.split('\n')
   lines.forEach((line, index) => {
     for (const [pattern, message] of RULES) {
       if (pattern.test(line)) {
@@ -87,11 +131,13 @@ for (const file of files) {
       }
       pattern.lastIndex = 0
     }
-    if (file.endsWith('.tsx') && HEX_IN_TSX.test(line)) {
-      problems.push(`${file.replace(ROOT, '')}:${index + 1}  inline hex → src/lib/palette.json\n    ${line.trim()}`)
-      HEX_IN_TSX.lastIndex = 0
+    if (file.endsWith('.tsx') && HEX_IN_COLOUR.test(line)) {
+      problems.push(`${file.replace(ROOT, '')}:${index + 1}  inline hex colour → src/lib/palette.json\n    ${line.trim()}`)
+      HEX_IN_COLOUR.lastIndex = 0
     }
   })
+
+  if (file.endsWith('.css')) checkReaderPreviews(file, source)
 }
 
 const mobileRoot = join(ROOT, MOBILE_TARGET)

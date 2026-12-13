@@ -4,7 +4,7 @@
  *
  *   node scripts/check-docs.mjs
  *
- * Six rules, each one a sentence the repository already states in prose:
+ * Seven rules, each one a sentence the repository already states in prose:
  *
  *   1. `docs/DECISIONS.md` is the index over `docs/adr/`: one row per file, one file
  *      per row, contiguous numbers from 0001 with no gap and no duplicate, every file
@@ -22,6 +22,10 @@
  *      listed in `INTERNAL` below with the reason a contributor does not run it.
  *   5. No document outgrows its budget (`BUDGETS` below).
  *   6. A fact with one home is not restated in a second file (`ONE_HOME` below).
+ *   7. A document's claim about the code is checked against the code, in nine
+ *      checks: the CI jobs run the suites and projects they say they run, the wire
+ *      contract's sentences hold for every route that exists, and a retired
+ *      mechanism is not described as a live one.
  *
  * Deliberately dependency-free — `node:` imports only — because the `docs` CI job runs
  * it without `npm ci`. It is not part of `npm run build`: the build job runs on code
@@ -431,6 +435,310 @@ for (const { probe, home, fact } of ONE_HOME) {
       'one-home',
       `${fact} — ${probe} is restated here; its home is ${home}`,
     )
+}
+
+// ---------------------------------------------------------------------------
+// 7. A claim about the code is checked against the code
+// ---------------------------------------------------------------------------
+
+/**
+ * Nine checks, each one a sentence this repository states and a place the code
+ * answers it. A rule here is a canary, not a proof: it reads the shape of the
+ * sentence it knows, so a paraphrase escapes it. Two things are deliberately
+ * avoided, because a guard that cries wolf gets switched off:
+ *
+ *   - no rule greps for the *absence* of an exact phrase. It locates the
+ *     paragraph that carries the claim and asks what that paragraph says, so a
+ *     re-wrap, a synonym or a rewrite in another order still reads.
+ *   - a rule that cannot find what it checks fails loudly at `checks++`'s
+ *     expense (the count drops, the message says what went missing) rather
+ *     than passing quietly. A rule that silently cannot fail guards nothing.
+ */
+
+const ciFile = '.github/workflows/ci.yml'
+const workflowFiles = walk('.github/workflows', (path) => /\.ya?ml$/.test(path))
+const workflowText = workflowFiles.map(read).join('\n')
+const packageJson = JSON.parse(read('package.json'))
+const apiText = read('docs/API.md')
+const architectureText = read('docs/ARCHITECTURE.md')
+
+/** The paragraph around `index`, delimited by blank lines. */
+function paragraphAt(text, index) {
+  const start = text.lastIndexOf('\n\n', index) + 1
+  const end = text.indexOf('\n\n', index)
+  return text.slice(start, end === -1 ? text.length : end)
+}
+
+/** The hunk every registered route that accepts a multipart body sits in. */
+const multipartFiles = SOURCE_ROOTS.flatMap((dir) =>
+  walk(dir, (path) => (path.endsWith('.ts') || path.endsWith('.tsx')) && !path.endsWith('.test.ts')),
+).filter((path) => read(path).includes('isMultipart()'))
+
+// 7a. Every project the documented gate typechecks is typechecked somewhere in
+// CI. `npm run build` is `check:tokens && typecheck && vite build`; a job that
+// claims to be that gate has to run every project the script names, including
+// the default one (`tsc --noEmit`, which has no `-p` to match).
+{
+  const typecheck = packageJson.scripts.typecheck ?? ''
+  const projects = [...new Set([...typecheck.matchAll(/\btsconfig[\w.-]*\.json\b/g)].map((match) => match[0]))]
+
+  if (!/^tsc --noEmit$|tsc --noEmit(?: &&|$)/.test(typecheck.trim())) checks++
+  else if (/tsc\s+--noEmit/.test(workflowText)) checks++
+  else
+    fail(
+      ciFile,
+      0,
+      'ci-typecheck',
+      "package.json's typecheck runs `tsc --noEmit` (the default project); no workflow does",
+    )
+
+  for (const project of projects) {
+    if (workflowText.includes(project)) checks++
+    else
+      fail(
+        ciFile,
+        0,
+        'ci-typecheck',
+        `package.json's typecheck runs \`tsc -p ${project}\`; no workflow names it, so the build gate is green here and red on main`,
+      )
+  }
+}
+
+// 7b. The `code` filter starts the browser suite, so it has to match the suite's
+// own inputs and an ordinary file in each tree the documentation lists — a
+// filter narrowed to the four names a test happens to check would satisfy a
+// shorter rule. And the jobs have to be wired to that filter at all.
+{
+  const ciLines = read(ciFile).split('\n')
+  const from = ciLines.findIndex((line) => line.trim() === 'code=false')
+  const group = (() => {
+    if (from === -1) return null
+    for (const line of ciLines.slice(from + 1)) {
+      const trimmed = line.trim()
+      if (trimmed.startsWith('#')) continue
+      const match = /grep -Eq '([^']+)'/.exec(trimmed)
+      if (match) return match[1]
+      if (/^code=true/.test(trimmed)) return null
+    }
+    return null
+  })()
+
+  const SUITE_INPUTS = [
+    'e2e/app.spec.ts',
+    'e2e/env.ts',
+    'playwright.config.ts',
+    'src/components/Shelf.tsx',
+    'app/screens/LibraryScreen.tsx',
+    'server/app.ts',
+    'shared/books.ts',
+  ]
+
+  if (!group) {
+    fail(ciFile, 0, 'ci-filter', 'the `code` filter could not be read, so nothing can check what starts the browser suite')
+  } else {
+    let pattern = null
+    try {
+      pattern = new RegExp(group)
+      checks++
+    } catch {
+      fail(ciFile, 0, 'ci-filter', `the code filter is not a regex: ${group}`)
+    }
+    if (pattern) {
+      for (const input of SUITE_INPUTS) {
+        if (pattern.test(input)) checks++
+        else
+          fail(
+            ciFile,
+            0,
+            'ci-filter',
+            `${input} starts neither \`build\` nor \`smoke\`: the \`code\` filter does not match it, and it is an input of a suite CI is meant to run`,
+          )
+      }
+    }
+  }
+
+  /* the filter is only worth reading if the job is wired to it */
+  const smokeAt = ciLines.findIndex((line) => line.trim() === 'smoke:')
+  const smokeJob = smokeAt === -1 ? '' : ciLines.slice(smokeAt, smokeAt + 12).join('\n')
+  if (/^\s*if:\s*needs\.changes\.outputs\.code\s*==\s*'true'/m.test(smokeJob)) checks++
+  else
+    fail(
+      ciFile,
+      0,
+      'ci-filter',
+      'the `smoke` job is not gated on the `code` filter, so the suite that filter selects never runs',
+    )
+}
+
+// 7c. The auth table is what a third client codes against: `me` answers whoever
+// authenticated — the cookie or a device token — so the row has to say both, in
+// any spelling the document uses for them.
+{
+  const row = /^\|\s*`?GET \/api\/auth\/me`?\s*\|.*$/m.exec(apiText)
+  if (!row) fail('docs/API.md', 0, 'api-auth-me', 'the auth table has no `GET /api/auth/me` row')
+  else if (/bearer|ldt_/i.test(row[0])) checks++
+  else
+    fail(
+      'docs/API.md',
+      lineAt(apiText, row.index),
+      'api-auth-me',
+      `the \`GET /api/auth/me\` row says ${JSON.stringify(row[0].trim())}; the route answers \`request.device ?? request.session\`, so a device token opens it — the row must name it, as the two \`devices\` rows do`,
+    )
+}
+
+// 7d. The CSRF paragraph gives the reason the API carries no token. While any
+// route accepts a multipart body — the one a cross-site form sends without a
+// preflight — that paragraph has to name the exception, or it argues from a
+// protection the route does not have.
+{
+  if (multipartFiles.length === 0) checks++
+  else {
+    for (const [doc, text] of [
+      ['docs/API.md', apiText],
+      ['docs/ARCHITECTURE.md', architectureText],
+    ]) {
+      const at = text.indexOf('CSRF')
+      if (at === -1) {
+        fail(doc, 0, 'api-csrf', `no CSRF paragraph is left, while ${multipartFiles.length} route file(s) accept multipart — the document no longer says what stops a cross-site write`)
+        continue
+      }
+      const paragraph = paragraphAt(text, at)
+      if (/multipart/i.test(paragraph)) checks++
+      else
+        fail(
+          doc,
+          lineAt(text, at),
+          'api-csrf',
+          `${multipartFiles.join(', ')} accept multipart, the body a cross-site form sends without a preflight — the CSRF paragraph must name that exception and say \`SameSite=Lax\` is what withholds the cookie`,
+        )
+    }
+  }
+}
+
+// 7e. The catalogue page's promise about `total`, `totalBytes` and the facet
+// needs its `sort=reading` exception; the rail answers its own length and an
+// empty facet rather than pay for the library-wide count (ADR-0039).
+{
+  const promise = 'the genres the library holds'
+  const index = apiText.indexOf(promise)
+  if (index === -1) checks++
+  /* a window, not a paragraph: re-wrapping prose must not red the build */
+  else if (/sort=reading/.test(apiText.slice(index, index + 800))) checks++
+  else
+    fail(
+      'docs/API.md',
+      lineAt(apiText, index),
+      'api-genre',
+      'the promise about the genres and the totals is unconditional here; `sort=reading` answers its own length and an empty facet (ADR-0039) — name the exception',
+    )
+}
+
+// 7f. The backlog records the state of the tree. The release record is the
+// sentence a per-release ritual updates, so it must reach the version in
+// package.json; a record that stops short is a release nobody wrote down.
+{
+  const { version } = packageJson
+  const backlog = read('docs/BACKLOG.md')
+  const manual = /## Manual — needs the owner's hand\n([\s\S]*?)(?=\n## )/.exec(backlog)
+  if (!manual) checks++
+  else if (manual[1].includes(`through v${version}`)) checks++
+  else
+    fail(
+      'docs/BACKLOG.md',
+      lineAt(backlog, manual.index),
+      'backlog-release',
+      `the release record must read "through v${version}", the version in package.json — a record that stops short is a completed release listed as outstanding`,
+    )
+}
+
+// 7g. `books/` is addressed by the bytes' digest; a cover is addressed by the
+// book's, so its bytes change under a fixed name and the backup recipe's
+// premise must not attach content-addressing to both directories.
+{
+  const deployment = read('docs/DEPLOYMENT.md')
+  const lines = deployment.split('\n')
+  let flagged = 0
+  lines.forEach((line, index) => {
+    if (!/content-addressed/i.test(line) || !/covers\//.test(line)) return
+    /* a sentence may say what is true — that only books are content-addressed */
+    if (/\b(?:only|not|unlike|whereas)\b/i.test(line)) return
+    flagged++
+    fail(
+      'docs/DEPLOYMENT.md',
+      index + 1,
+      'deploy-covers',
+      'a cover is named by the book hash, not by its own bytes, so `covers/` is not content-addressed; the backup recipe leans on that word',
+    )
+  })
+  if (flagged === 0) checks++
+}
+
+// 7h. An annotation id is the client's, validated by shape (ADR-0037). A 400
+// documented as a version check the route does not perform is a rejection a
+// client cannot rely on.
+{
+  const routes = read('server/reader/routes.ts')
+  const pattern = /const ANNOTATION_ID = '([^']+)'/.exec(routes)?.[1] ?? ''
+  const checksVersion = /-4\[0-9a-f\]\{3\}-/i.test(pattern)
+  if (checksVersion) checks++
+  else {
+    let flagged = 0
+    apiText.split('\n').forEach((line, index) => {
+      if (!/invalid_request/.test(line) || !/\bv4\b/.test(line)) return
+      flagged++
+      fail(
+        'docs/API.md',
+        index + 1,
+        'api-annotation-id',
+        `the route validates the UUID's shape, not its version (${pattern}), so a "v4" rejection is one a client cannot rely on`,
+      )
+    })
+    if (flagged === 0) checks++
+
+    /* The definition has a second home, and it is the binding one: the paragraph
+     * that spells the pattern out has to say the check is on the shape. Naming
+     * the version there is the same false promise in a louder place. */
+    const conventionsPath = 'docs/CONVENTIONS.md'
+    const conventions = read(conventionsPath)
+    const shape = conventions.indexOf('^[0-9a-f]{8}-')
+    if (shape === -1) {
+      fail(conventionsPath, 0, 'api-annotation-id', 'the annotation id pattern is no longer defined anywhere, so nothing says what the route accepts')
+    } else if (/\bshape\b/i.test(paragraphAt(conventions, shape))) checks++
+    else
+      fail(
+        conventionsPath,
+        lineAt(conventions, shape),
+        'api-annotation-id',
+        `the route validates the UUID's shape, not its version (${pattern}) — this paragraph states the pattern, so it must say the check is on the shape`,
+      )
+  }
+}
+
+// 7i. The PWA was retired (ADR-0064): a comment in the web client or the shell
+// that still sells the worker as what makes an offline open possible describes a
+// capability this client does not have. `mobile/` is excluded on purpose — that
+// client's offline store is real, so the sentence is true there (ADR-0065).
+{
+  const stale = ['a saved book still opens while the server is down', 'the worker is what makes']
+  const webRoots = ['src', 'app', 'desktop', 'electron', 'shared']
+  let found = 0
+  for (const dir of webRoots) {
+    for (const path of walk(dir, (candidate) => /\.(ts|tsx)$/.test(candidate))) {
+      const text = read(path)
+      for (const phrase of stale) {
+        const at = text.indexOf(phrase)
+        if (at === -1) continue
+        found++
+        fail(
+          path,
+          lineAt(text, at),
+          'source-worker',
+          `"${phrase}" describes the service worker ADR-0064 retired — the web client is online-only, and this comment is the reason a reader believes otherwise`,
+        )
+      }
+    }
+  }
+  if (found === 0) checks++
 }
 
 // ---------------------------------------------------------------------------

@@ -73,6 +73,9 @@ function toAnnotation(row: AnnotationRow): ReaderAnnotation {
     color: row.color,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    /* only a row written with a capture carries one: an older row has none, and
+     * a client treats absence as "cannot order me", not as zero */
+    ...(row.captured_at !== null ? { capturedAt: row.captured_at } : {}),
   }
 }
 

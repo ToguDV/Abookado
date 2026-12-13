@@ -1,6 +1,48 @@
 import type { Db } from '../db.ts'
 
 /**
+ * The address the login throttle counts.
+ *
+ * A client writes `X-Forwarded-For` itself and a proxy appends to it, so the
+ * leftmost entry — what Fastify's `request.ip` is under `trustProxy: true` — is
+ * a value the attacker chooses: rotating it would buy a fresh budget per guess,
+ * and every guess is one scrypt call on a one-core box. The rightmost entry is
+ * the one a proxy appended: the peer it saw. Both documented deployments put
+ * exactly one proxy in front of the API (nginx or NPM Proxy Manager talking to
+ * the container, a host proxy talking to `127.0.0.1:8787`), so the rightmost
+ * entry is that peer.
+ *
+ * With `trustProxy: false` there is no proxy whose word to take, so the socket
+ * address is the key and the header is ignored entirely.
+ */
+export function clientAddress(
+  request: { ip: string; headers: Record<string, string | string[] | undefined> },
+  trustProxy: boolean,
+): string {
+  if (!trustProxy) return request.ip
+
+  const raw = request.headers['x-forwarded-for']
+  const header = Array.isArray(raw) ? raw.join(',') : raw
+  if (!header) return request.ip
+
+  const entries = header
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+  const last = entries[entries.length - 1]
+  if (last === undefined) return request.ip
+
+  /* an IPv6 address with its port: `[2001:db8::1]` or `[2001:db8::1]:443` */
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(last)
+  if (bracketed) return bracketed[1]
+
+  /* a bare IPv4 with a port, `203.0.113.9:443`; an unbracketed IPv6 has more
+     than one colon and no port, so this pattern cannot swallow one */
+  const withPort = /^([^:]+):\d+$/.exec(last)
+  return withPort ? withPort[1] : last
+}
+
+/**
  * Rows the table may hold before a sweep drops the failures closest to expiry.
  * The in-memory `Map` this table replaced pruned itself above a thousand keys,
  * and a distributed burst writes one row per address on an unauthenticated
