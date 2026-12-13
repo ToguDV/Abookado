@@ -131,6 +131,15 @@ export type ReaderAnnotation = {
   color: AnnotationColor
   createdAt: number
   updatedAt: number
+  /**
+   * The client's capture time of the write that last replaced this row's
+   * content, when it carried one — a create's `createdAt` or an edit's
+   * `updatedAt`. It orders a queued edit against the row it would overwrite:
+   * a device whose capture is older than this one adopts the row instead of
+   * sending its copy (ADR-0078). Absent on a row written before the capture was
+   * read back.
+   */
+  capturedAt?: number
 }
 
 export type AnnotationListResponse = {

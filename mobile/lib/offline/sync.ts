@@ -91,23 +91,31 @@ function isCurrent(options: FlushOptions): boolean {
  * and updates nothing. Read as "nothing changed", the owner's edit made
  * meanwhile is deleted with the entry and covered by that copy (ADR-0073).
  *
- * `null` when the answer is the row that was sent, so a create the library
- * stored as sent costs one call, not two. A note the server trimmed reads as a
- * difference once: the PATCH settles on the same pass, because
- * `commitAnnotationSent` compares the sent entry with the unchanged queued one,
- * and the patch carries no `updatedAt`, so it wins last-write-wins — the same
- * exposure the live path already accepts.
+ * `null` when the queued copy is not newer than the row the answer carries: the
+ * create was stored as sent, so it costs one call, not two — the server's own
+ * note normalisation included. The patch carries the edit's capture, so the
+ * library's forward-only rule decides between this phone and a device that
+ * edited later, instead of last-write-wins.
  */
 function createPatchFromAnswer(
   queued: QueuedCreate,
   stored: ReaderAnnotation,
 ): UpdateAnnotationRequest | null {
-  const patch: UpdateAnnotationRequest = {}
+  /* `stored.capturedAt` is the capture of the write that produced the row the
+   * library answered with — this create, or another device's later edit. A
+   * queued copy that is not strictly newer is either the same row (the server
+   * trimmed the note, and the difference is its own normalisation) or content
+   * another device captured later, which must win (ADR-0040, ADR-0078). Only a
+   * copy this owner captured after that row is an edit still owed. */
+  if (queued.annotation.updatedAt <= (stored.capturedAt ?? 0)) return null
+
+  const patch: UpdateAnnotationRequest = { updatedAt: queued.annotation.updatedAt }
   const note = queued.annotation.note ?? ''
   /* `null` and an empty note are both the cleared one on the wire */
   if (note !== (stored.note ?? '')) patch.note = note
   if (queued.annotation.color !== stored.color) patch.color = queued.annotation.color
-  return Object.keys(patch).length > 0 ? patch : null
+  /* the capture alone is not an edit: the row already carries it */
+  return Object.keys(patch).length > 1 ? patch : null
 }
 
 function senderFor(api: ApiClient): QueueSender {

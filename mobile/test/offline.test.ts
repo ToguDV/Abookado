@@ -851,20 +851,21 @@ test('a create edited while its request was in flight answers with the whole rev
   /* an entry that is already gone has nothing left to compare */
   assert.equal(createPatchFromQueue(sent, null), null)
 
-  /* the note is the newest word and must go out, not be deleted */
+  /* the note is the newest word and must go out, not be deleted — with the
+   * capture it was made at, so the library can order it (ADR-0078) */
   const renoted = queuedCreate(annotation('a', 100, { note: 'second', color: 'moss' }))
-  assert.deepEqual(createPatchFromQueue(sent, renoted), { note: 'second' })
+  assert.deepEqual(createPatchFromQueue(sent, renoted), { note: 'second', updatedAt: 100 })
 
   /* a cleared note is a clear on the wire, not `null` */
   const cleared = queuedCreate(annotation('a', 100, { note: null, color: 'moss' }))
-  assert.deepEqual(createPatchFromQueue(sent, cleared), { note: '' })
+  assert.deepEqual(createPatchFromQueue(sent, cleared), { note: '', updatedAt: 100 })
 
   /* the colour patch travels beside the note, or on its own */
   const recoloured = queuedCreate(annotation('a', 100, { note: 'first', color: 'opal' }))
-  assert.deepEqual(createPatchFromQueue(sent, recoloured), { color: 'opal' })
+  assert.deepEqual(createPatchFromQueue(sent, recoloured), { color: 'opal', updatedAt: 100 })
   assert.deepEqual(
     createPatchFromQueue(sent, queuedCreate(annotation('a', 100, { note: 'third', color: 'opal' }))),
-    { note: 'third', color: 'opal' },
+    { note: 'third', color: 'opal', updatedAt: 100 },
   )
 })
 
@@ -1297,28 +1298,86 @@ test('a create whose answer was lost replays as a patch and keeps the edit made 
    * the entry stayed a create; the owner then edited the note to 'second'
    * through *Edit note*, which writes the queue entry and nothing else */
   const state = fakeStoreState({
-    creates: [queuedCreate(annotation('a', 100, { note: 'second' }))],
+    creates: [queuedCreate(annotation('a', 100, { note: 'second', updatedAt: 200 }))],
   })
   const calls: string[] = []
   /* the library still holds the row that first POST made: a POST of a live id
-   * answers with the stored copy and updates nothing */
+   * answers with the stored copy and updates nothing. Its capture is the
+   * create's, 100 — older than the edit's 200. */
   const api = fakeApi(calls, {
     createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
       calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
       return annotation(request.id ?? 'minted', request.createdAt ?? 0, {
         bookId,
         note: 'first',
+        capturedAt: 100,
       })
     },
   })
 
   await flushAllQueues(fakeStore(state), NO_DB, api)
 
-  /* the difference against the answer is the patch this entry still owes: read
-   * as "nothing changed", it settles the entry and puts the stale words back
-   * over the owner's, which exist nowhere else (ADR-0073) */
+  /* the queued copy is newer than the row the answer carries, so the difference
+   * is the patch this entry still owes: read as "nothing changed", it settles
+   * the entry and puts the stale words back over the owner's, which exist
+   * nowhere else (ADR-0073) */
   assert.deepEqual(calls, ['create:1:a', 'patch:1:a:second'])
   assert.equal(state.rows.get('a')?.note, 'second')
+  assert.deepEqual(state.creates, [])
+})
+
+test('a note the library normalised is not a second write', async () => {
+  /* the phone trims the ends of a note; the library cleans every line. The
+   * answer therefore differs from the queued copy without anybody editing — and
+   * a patch for it would write the same words back, once per create */
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'a line  ' }))],
+  })
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, {
+        bookId,
+        note: 'a line',
+        capturedAt: 100,
+      })
+    },
+  })
+
+  await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  assert.deepEqual(calls, ['create:1:a'])
+  assert.equal(state.rows.get('a')?.note, 'a line')
+  assert.deepEqual(state.creates, [])
+})
+
+test('an edit another device captured later is not overwritten', async () => {
+  /* the answer carries a row a device captured at 300; this phone's copy was
+   * captured at 100, so its words are the older ones and the library's win
+   * (ADR-0040). Sending them would also leave this row's capture describing
+   * text it no longer holds (ADR-0078). */
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'the phone note', color: 'opal' }))],
+  })
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, {
+        bookId,
+        note: 'the desktop note',
+        color: 'sage',
+        capturedAt: 300,
+      })
+    },
+  })
+
+  await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  assert.deepEqual(calls, ['create:1:a'])
+  assert.equal(state.rows.get('a')?.note, 'the desktop note')
+  assert.equal(state.rows.get('a')?.color, 'sage')
   assert.deepEqual(state.creates, [])
 })
 
@@ -1380,5 +1439,7 @@ test('a newer copy is kept as the patch it is, so no replay can drop it', () => 
    * would answer with the stored copy */
   const newer = queuedCreate(annotation('a', 100, { note: 'second' }), true)
   assert.equal(newerQueuedCreate(sent, newer), newer)
-  assert.deepEqual(queuedCreatePatch(newer), { note: 'second', color: 'moss' })
+  /* the capture travels with the patch: it is what lets the library refuse an
+   * older copy instead of overwriting a device that edited later (ADR-0078) */
+  assert.deepEqual(queuedCreatePatch(newer), { note: 'second', color: 'moss', updatedAt: 100 })
 })
