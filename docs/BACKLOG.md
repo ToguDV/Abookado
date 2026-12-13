@@ -31,8 +31,8 @@ specimen or two, **large** is an ADR before a line of code.
 What remains is not code an agent can write or verify from a Linux box. It is recorded here so
 none of it is mistaken for done:
 
-- **Cut releases by tag.** Done for v0.2.0 through v0.9.1: version bumped by PR (#65, #69, #72,
-  #75, #80, #84, #100, #104, #106, #109, #111), tag pushed from the merged commit, and the
+- **Cut releases by tag.** Done for v0.2.0 through v0.9.2: version bumped by PR (#65, #69, #72,
+  #75, #80, #84, #100, #104, #106, #109, #111, #114), tag pushed from the merged commit, and the
   three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS` (ADR-0056).
   v0.2.0's first run failed every leg — the builder tried to publish itself and Vite could not
   resolve a Windows path (#66) — and because nothing had published yet the tag was moved
