@@ -254,6 +254,9 @@ measurements; these are the rules an agent breaks by not knowing them.
 - **A book opens at the library's row, and opening writes nothing.** Both readers read the saved
   position first, and a programmatic resume (or the engine's opening relocate) is not a capture the
   owner made: the first write is a real move (ADR-0072; on the phone `openingVerdict`, ADR-0085).
+- **A drag is not a page turn.** While the phone holds a text selection the engine reports the
+  viewport moving under the handle as a new locator; it is neither followed nor captured, and the
+  selection is tracked in a ref so a drag renders nothing (ADR-0091).
 - **A stored row is one dialect; never interpret one engine's position string as the other's.**
   The dialect, the columns and how a resume crosses engines are `docs/ARCHITECTURE.md` § The reader
   (ADR-0066, ADR-0084, ADR-0086, ADR-0087, ADR-0089).
