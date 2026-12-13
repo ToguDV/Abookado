@@ -18,6 +18,7 @@ type ProgressRow = {
   fraction: number
   section: number
   href: string | null
+  chapter_fraction: number | null
   updated_at: number
   captured_at: number | null
 }
@@ -51,6 +52,10 @@ function toProgress(row: ProgressRow): ReadingProgress {
     /* only a row that names a chapter carries the field: an absent href is not
      * an empty one, and a reader treats absence as "use the ordinal" (ADR-0087) */
     ...(row.href !== null ? { href: row.href } : {}),
+    /* the same for the place inside that chapter: NULL is "this writer measured
+     * none", not zero — a zero is the chapter's first page and would be believed
+     * (ADR-0089) */
+    ...(row.chapter_fraction !== null ? { chapterFraction: row.chapter_fraction } : {}),
     updatedAt: row.updated_at,
     ...(row.captured_at !== null ? { capturedAt: row.captured_at } : {}),
   }
@@ -78,7 +83,7 @@ export function bookExists(db: Db, bookId: number): boolean {
 export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   const row = db
     .prepare(
-      'select book_id, cfi, dialect, fraction, section, href, updated_at, captured_at from progress where book_id = ?',
+      'select book_id, cfi, dialect, fraction, section, href, chapter_fraction, updated_at, captured_at from progress where book_id = ?',
     )
     .get(bookId) as ProgressRow | undefined
 
@@ -130,14 +135,15 @@ export function saveProgress(
 
   const result = db
     .prepare(
-      `insert into progress (book_id, cfi, dialect, fraction, section, href, updated_at, captured_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into progress (book_id, cfi, dialect, fraction, section, href, chapter_fraction, updated_at, captured_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(book_id) do update set
          cfi = excluded.cfi,
          dialect = excluded.dialect,
          fraction = excluded.fraction,
          section = excluded.section,
          href = excluded.href,
+         chapter_fraction = excluded.chapter_fraction,
          updated_at = excluded.updated_at,
          captured_at = excluded.captured_at
        where excluded.captured_at is null
@@ -147,7 +153,10 @@ export function saveProgress(
     /* an omitted dialect is a CFI: that is what every client before the
      * column existed wrote, and what the column's default says too. An omitted
      * href writes NULL — which is how an old client's winning write clears a
-     * stale one instead of leaving it naming a chapter the row left (ADR-0087) */
+     * stale one instead of leaving it naming a chapter the row left (ADR-0087).
+     * `chapterFraction` follows the same rule: a win that carries none clears a
+     * stale place rather than keeping a page this position no longer sits on
+     * (ADR-0089) */
     .run(
       bookId,
       input.cfi,
@@ -155,6 +164,7 @@ export function saveProgress(
       input.fraction,
       input.section,
       input.href ?? null,
+      input.chapterFraction ?? null,
       now,
       capturedAt,
     )

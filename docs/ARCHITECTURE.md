@@ -143,13 +143,15 @@ surface, not the publisher's details.
   places a locator row by its chapter and paints the ones whose selected text it can find
   (deriving a CFI in memory); Android places a CFI row by the spine item its `/6/N` step names and
   jumps to the passage by searching for its excerpt inside that chapter, without painting it.
-  What converges across the engines is `fraction`/`section`, capture time and the excerpt: the web
-  reopens a locator progress in the chapter its href names, placed by the locator's own
-  `progression` (ADR-0086), and the phone opens a CFI progress in the chapter `section` names, the
-  fraction only placing the page inside it — the engines weigh a book on different scales
-  (ADR-0066, ADR-0072, ADR-0084). A row also carries `href`, the resource of its chapter in the
-  writer's own form, which both readers match as a resource so the derived `section` is not the
-  only witness (ADR-0087).
+  What converges across the engines is `fraction`/`section`, the place inside the chapter, capture
+  time and the excerpt: the web reopens a locator progress in the chapter its href names, placed by
+  the locator's own `progression` (ADR-0086), and the phone opens a CFI progress in the chapter
+  `section` names or `href` matches, placed inside it by the same measure — `chapterFraction`, the
+  fraction of the chapter's own resource, which is the only page scale the two engines compute the
+  same way. The whole-book `fraction` names the chapter at best: the engines weigh a book on
+  different scales (ADR-0066, ADR-0072, ADR-0084, ADR-0089). A row also carries `href`, the
+  resource of its chapter in the writer's own form, which both readers match as a resource so the
+  derived `section` is not the only witness (ADR-0087).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -215,8 +217,8 @@ Upload, import, browse, edit and delete — all behind the session.
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one; `?coverVersion=` is the precondition, `409 cover_conflict` when it moved (ADR-0044, ADR-0080) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
-| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072) and the chapter's resource as `href` when the row names one (ADR-0087) |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`, `href` (the chapter's resource, cleared by a winning write that omits it); forward-only on `captured_at`; answers the stored row and `applied` |
+| `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072), the chapter's resource as `href` when the row names one (ADR-0087), and the place inside that chapter as `chapterFraction` when the writer measured one (ADR-0089) |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`, `href` (the chapter's resource) and `chapterFraction` (the place inside it), the last two cleared by a winning write that omits them; forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
@@ -337,8 +339,9 @@ true of it; offline reading is Android's section, not this one's.
   tombstone carrying the moment it was captured, so a queued create replayed afterwards cannot
   resurrect what the other device removed. Neither difference reaches the client as a conflict
   prompt: the server orders the writes and the next list read is the merge (ADR-0040, ADR-0072).
-  Across engines the position string itself does not converge — only `fraction`/`section` and
-  capture time do (ADR-0066, gap 6).
+  Across engines the position string itself does not converge — only `fraction`/`section`, the
+  chapter's own fraction and capture time do, and the two engines weigh a book differently, so the
+  page inside a chapter rides on `chapterFraction` (ADR-0066, ADR-0089, gap 6).
 
 ## Android app (shipped)
 
@@ -478,7 +481,9 @@ tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id
 progress      book_id (pk), cfi, dialect ('cfi'|'locator', default 'cfi'), fraction,
               section, href (the chapter's resource, in the writer's own form; NULL when
-                the writer carried none), updated_at, captured_at
+                the writer carried none),
+              chapter_fraction (the place inside that chapter, 0-1; NULL when the writer
+                measured none — a PDF, an older client), updated_at, captured_at
 annot         id (uuid: the client mints it, the server mints one for an older shell),
               book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
               excerpt, note, color,
@@ -623,7 +628,7 @@ this list by number.
    PDF text layer and proves it survives a reload and a zoom, checks that the position comes
    back, proves a padded PDF opens by ranges and that a closed open stops asking, and proves two
    devices converge on one position and one annotation set (convergence, not an exact resume —
-   gap 8). Android has its own suite (`mobile/test/`, 43 tests) over the pure queue, dialect and
+   gap 8). Android has its own suite (`mobile/test/`, 115 tests) over the pure queue, dialect and
    settings rules, plus CI's `assembleDebug`. No emulator or device runs in either suite today:
    locally an emulator is banned on this PC outright — the local proof is the types, the Node
    suite and the compile, and the app runs on a physical device instead — while a GitHub runner
@@ -684,4 +689,7 @@ this list by number.
    the reader stopped: the restore is a page before the fraction the readout showed, so
    turning back or re-saving on reopen can recapture the earlier position (pre-existing, on
    the web reader). The two-device e2e therefore proves convergence at the end of the
-   exchange, not an exact match on open.
+   exchange, not an exact match on open. The *other* half of "the same page" — a resume across
+   engines — is no longer a gap: a position carries `chapterFraction`, the place inside its
+   chapter, and `mobile/test/reader.cross-engine.test.ts` reproduces the owner's report from a
+   real book's measured spine and pins the page it now lands on (ADR-0089).

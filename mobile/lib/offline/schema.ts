@@ -11,7 +11,9 @@
  *   the exposed `updatedAt`: for an optimistic local write it is the
  *   client's capture time, for a server row it is the server's clock.
  *   `href` is the chapter's resource as the writer had it, so a row adopted
- *   from the library keeps the chapter it names (ADR-0087).
+ *   from the library keeps the chapter it names, and `chapter_fraction` the
+ *   place inside that chapter, which is the only page scale the two engines
+ *   share (ADR-0087, ADR-0089).
  * - `annotation` — every annotation row this phone knows. `pending` marks a
  *   create the server has not accepted yet; a `deleted_at` stamp would be a
  *   tombstone rows this phone has not been told about, kept for symmetry
@@ -125,7 +127,14 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   if (!(await hasColumn(db, 'position', 'href'))) {
     await db.execAsync('ALTER TABLE position ADD COLUMN href TEXT')
   }
-  await db.execAsync('PRAGMA user_version=4;')
+  /* Schema 5 (ADR-0089): a position carries where inside that chapter it sits,
+   * the one page scale both engines measure the same way — the whole-book
+   * `fraction` has drifted from the other client's by the time a chapter is
+   * reached. A database created before this column gets it here. */
+  if (!(await hasColumn(db, 'position', 'chapter_fraction'))) {
+    await db.execAsync('ALTER TABLE position ADD COLUMN chapter_fraction REAL')
+  }
+  await db.execAsync('PRAGMA user_version=5;')
 }
 
 async function hasColumn(

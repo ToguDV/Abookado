@@ -2010,6 +2010,124 @@ test("a locator's chapter comes from its href, never from the fraction", () => {
   expect(
     locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { totalProgression: 0.9 } }, ids, 0),
   ).toEqual({ index: 1, anchor: 0 })
+
+  /* the place can also travel beside the position instead of inside it
+   * (ADR-0089): the row's `chapterFraction` answers when the locator carries no
+   * progression of its own… */
+  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, 0.62)).toEqual({
+    index: 1,
+    anchor: 0.62,
+  })
+  /* …and the locator's own progression wins when both are there, because it is
+   * the engine that will read it */
+  expect(
+    locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { progression: 0.4 } }, ids, 0, 0.9),
+  ).toEqual({ index: 1, anchor: 0.4 })
+  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, 1.8)).toEqual({
+    index: 1,
+    anchor: 1,
+  })
+  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, Number.NaN)).toEqual({
+    index: 1,
+    anchor: 0,
+  })
+})
+
+/**
+ * The page a write has to carry for the phone, measured on the chapter instead
+ * of the book (ADR-0089). `fraction` is foliate's whole-book measure and the two
+ * engines disagree about it — by chapter 19 of a real book the drift is wider
+ * than the chapter — so a resume that only had that number landed at the top of
+ * the chapter the owner was reading.
+ *
+ * The numbers are what tell the two apart here: the third chapter of the
+ * fixture starts two thirds into the book, so one page into it is a large
+ * whole-book fraction and a small one inside the chapter.
+ */
+test('the position the web writes carries the place inside its chapter', async ({ page }) => {
+  const title = `Smoke Chapter Fraction ${randomUUID()}`
+
+  await signIn(page)
+  await importBook(page, 'smoke-chapter-fraction.epub', buildReadableEpub({ title }))
+
+  const catalogue = (await (await page.request.get('/api/books')).json()) as {
+    books: Array<{ id: number; title: string }>
+  }
+  const book = catalogue.books.find((candidate) => candidate.title === title)
+  expect(book).toBeTruthy()
+
+  /* open on chapter three at its start, the way the phone's row names it */
+  const locator = JSON.stringify({
+    href: 'text/ch3.xhtml',
+    type: 'application/xhtml+xml',
+    locations: { position: 90, progression: 0, totalProgression: 0.9 },
+  })
+  const seeded = await page.request.put(`/api/books/${book!.id}/progress`, {
+    data: {
+      cfi: locator,
+      dialect: 'locator',
+      fraction: 0.66,
+      section: 2,
+      href: 'OEBPS/text/ch3.xhtml',
+      updatedAt: Date.now(),
+    },
+  })
+  expect(seeded.ok()).toBe(true)
+
+  const writes: Array<{
+    fraction: number
+    section: number
+    chapterFraction?: number
+  }> = []
+  await page.route('**/api/books/*/progress', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    writes.push(route.request().postDataJSON())
+    return route.continue()
+  })
+
+  await openReader(page, title)
+  await expect
+    .poll(async () => {
+      const frame = await visibleBookFrame(page).catch(() => null)
+      return frame ? await frame.locator('h1').innerText().catch(() => '') : ''
+    })
+    .toBe('Chapter 3')
+
+  await page.getByRole('button', { name: 'Next location' }).click()
+
+  /* the turned page, not the resume's own landing: the reader may also write the
+   * place it opened on, which is the chapter's first page and has no fraction to
+   * separate from zero */
+  await expect
+    .poll(() => writes.filter((write) => (write.chapterFraction ?? 0) > 0).length)
+    .toBeGreaterThan(0)
+  const turned = writes.filter((write) => (write.chapterFraction ?? 0) > 0).at(-1)
+
+  /* one page into the third chapter: the whole-book number barely moves, and
+   * the chapter's own fraction is what the phone needs to land here. Chapter
+   * three starts two thirds of the way into this book, so a number below that is
+   * a place in the chapter and not a copy of the whole-book one */
+  expect(turned?.section).toBe(2)
+  expect(turned?.fraction).toBeGreaterThan(0.6)
+  expect(turned?.chapterFraction ?? -1).toBeGreaterThan(0)
+  expect(turned?.chapterFraction ?? 2).toBeLessThan(turned?.fraction ?? 0)
+
+  /* every write is a fraction of a chapter, and every one is inside it */
+  for (const write of writes) {
+    expect(typeof write.chapterFraction).toBe('number')
+    expect(write.chapterFraction ?? -1).toBeGreaterThanOrEqual(0)
+    expect(write.chapterFraction ?? 2).toBeLessThanOrEqual(1)
+  }
+
+  /* and the row the library stores carries it back */
+  const stored = (await (
+    await page.request.get(`/api/books/${book!.id}/progress`)
+  ).json()) as { progress: { chapterFraction?: number } | null }
+  await expect.poll(() => typeof stored.progress?.chapterFraction).toBe('number')
+
+  await page.unroute('**/api/books/*/progress')
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })
 
 /**

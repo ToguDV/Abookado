@@ -106,6 +106,7 @@ import {
   annotationLocator,
   bookmarkAtLocator,
   buildDecorations,
+  chapterFractionForLocator,
   clampReaderSettings,
   defaultReaderSettings,
   excerptForSelection,
@@ -529,6 +530,9 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
    * path against this engine's absolute one, which is why it is matched as a
    * resource and beats the derived ordinal (ADR-0087) */
   const resumeHrefRef = useRef<string | undefined>(undefined)
+  /* the place inside that chapter, on the one scale both engines measure the
+   * same way: without it the resume lands at the chapter's start (ADR-0089) */
+  const resumeChapterFractionRef = useRef<number | undefined>(undefined)
   /* when the open stops waiting for the engine to land its resume */
   const openDeadlineRef = useRef(0)
   /* the book's start: the publication's first position, or the first key */
@@ -621,6 +625,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     resumeFractionRef.current = undefined
     resumeSectionRef.current = undefined
     resumeHrefRef.current = undefined
+    resumeChapterFractionRef.current = undefined
     progressCaptureRef.current = 0
     openingKeysRef.current.clear()
 
@@ -681,6 +686,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           resumeSectionRef.current = saved.section
           resumeFractionRef.current = saved.fraction
           resumeHrefRef.current = saved.href
+          resumeChapterFractionRef.current = saved.chapterFraction
         }
 
         const uri = await offlineRef.current.openFile(bookRef.current)
@@ -778,6 +784,12 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
 
       const capture = Math.max(Date.now(), progressCaptureRef.current + 1)
       progressCaptureRef.current = capture
+      /* the place inside the chapter, on the scale the other engine measures the
+       * same way: what a desktop needs to reopen this page instead of the
+       * chapter's start (ADR-0089). A PDF has no chapter to be a fraction of —
+       * its `section` is already the page */
+      const chapterFraction =
+        bookRef.current.format === 'pdf' ? undefined : chapterFractionForLocator(locator)
       pendingProgressRef.current = {
         cfi: serializeLocator(locator),
         dialect: 'locator',
@@ -791,6 +803,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
          * is derived from the positions list and shifts when that list skips a
          * spine item, while the resource cannot (ADR-0087) */
         href: hrefWithoutFragment(locator.href),
+        ...(chapterFraction !== undefined ? { chapterFraction } : {}),
         updatedAt: capture,
       }
 
@@ -838,12 +851,14 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
             section: resumeSectionRef.current ?? Number.NaN,
             fraction: resumeFractionRef.current,
             href: resumeHrefRef.current,
+            chapterFraction: resumeChapterFractionRef.current,
           },
           bookRef.current.format,
         )
         resumeSectionRef.current = undefined
         resumeFractionRef.current = undefined
         resumeHrefRef.current = undefined
+        resumeChapterFractionRef.current = undefined
         if (target !== undefined) {
           resumeTargetRef.current = target
           viewRef.current?.goTo(target)

@@ -307,9 +307,12 @@ A component is not done until all five steps are in:
   default, `'locator'`; migration 15): the web writes CFIs, Android writes Readium locators as
   JSON in the `cfi` column. Neither client interprets the other's string as a position: the web
   reopens a locator progress in the chapter its href names, placed by the locator's own
-  `progression` (ADR-0086), and the phone opens a CFI progress in the chapter its `section` names,
-  the fraction only placing the page inside it — the two engines weigh a book differently
-  (ADR-0084). For annotations each reads what it can — a locator is listed and
+  `progression` (ADR-0086), and the phone opens a CFI progress in the chapter its `section` names
+  or its `href` matches, placed inside it by `chapterFraction` — the fraction of the chapter's own
+  resource, the only page scale both engines compute the same way. The whole-book `fraction`
+  names the chapter at best: the two engines weigh a book differently and by a given chapter the
+  drift can be wider than the chapter itself (ADR-0084). For annotations each reads what it can —
+  a locator is listed and
   **painted on the web** by finding its selected text in its section and deriving a CFI in memory
   (`app/lib/reader/locator.ts`), and a CFI is **placed on the phone** by the spine item its
   `/6/N` step names, jumping to the passage by searching for its excerpt in that chapter
@@ -318,7 +321,9 @@ A component is not done until all five steps are in:
   `fraction`/`section`, capture time and the excerpt, not on the position string (ADR-0066,
   ADR-0072). A position also carries `href`, the resource of the chapter it sits in, written in
   each client's own form and matched as a resource because the serial `section` is a derived
-  ordinal (ADR-0087).
+  ordinal (ADR-0087), and `chapterFraction`, the place inside that chapter — foliate's
+  fraction-in-section, Readium's `locations.progression` — which is what puts the other device on
+  the page instead of at the chapter's start (ADR-0089).
 - **Android reads through Readium, natively.** `react-native-readium` 5.3.0 (Readium Kotlin
   3.3.0 + pdfium, Nitro modules) behind `mobile/reader/`; `mobile/android/` is `expo prebuild`
   output — gitignored, regenerated, never hand-edited or committed. EPUB selection is native

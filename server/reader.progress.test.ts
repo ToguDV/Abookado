@@ -454,3 +454,95 @@ test('a chapter resource past the column cap is a client error', async () => {
 
   await app.close()
 })
+
+test('a position carries where inside its chapter it sits, and only a winning write replaces it', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Chapter Fraction Book')
+
+  /* the writer says how far into the chapter's own resource its page sits — the
+   * one page scale the two engines measure the same way (ADR-0089) */
+  const saved = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.5,
+    section: 18,
+    href: 'OEBPS/Text/1912.xhtml',
+    chapterFraction: 0.2371,
+    updatedAt: 1_000,
+  })
+  assert.equal(saved.applied, true)
+  assert.equal(saved.progress?.chapterFraction, 0.2371)
+
+  /* the row carries it, not only the answer to the write that set it */
+  const loaded = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+  })
+  assert.equal((loaded.json() as ProgressResponse).progress?.chapterFraction, 0.2371)
+
+  /* a late capture is refused and the stored page stays stored: a write that did
+   * not set the position does not get to place a page inside the chapter */
+  const refused = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/2!/4/2)',
+    fraction: 0.1,
+    section: 0,
+    chapterFraction: 0.9,
+    updatedAt: 999,
+  })
+  assert.equal(refused.applied, false)
+  assert.equal(refused.progress?.chapterFraction, 0.2371)
+
+  /* a winning write that carries none clears it: a stale page inside a chapter
+   * the row has left would be believed, and a chapter's first page is a real
+   * place, so absence and zero cannot be conflated */
+  const cleared = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/8!/4/2)',
+    fraction: 0.7,
+    section: 20,
+    updatedAt: 2_000,
+  })
+  assert.equal(cleared.applied, true)
+  assert.equal(cleared.progress?.chapterFraction, undefined)
+  assert.equal(cleared.progress?.section, 20)
+
+  /* zero is a fraction, not an absence: the chapter's first page is a place */
+  const first = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.2,
+    section: 21,
+    chapterFraction: 0,
+    updatedAt: 3_000,
+  })
+  assert.equal(first.progress?.chapterFraction, 0)
+
+  await app.close()
+})
+
+test('a chapter fraction outside 0–1 is a client error', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Fraction Range Book')
+
+  for (const chapterFraction of [-0.01, 1.01, 4]) {
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/books/${book.id}/progress`,
+      headers: { cookie },
+      payload: { cfi, fraction: 0.1, section: 0, chapterFraction },
+    })
+    assert.equal(response.statusCode, 400, `${chapterFraction}`)
+  }
+
+  /* both ends are places inside the chapter */
+  for (const chapterFraction of [0, 1]) {
+    const atEdge = await put(app, cookie, book.id, {
+      cfi,
+      fraction: 0.1,
+      section: 0,
+      chapterFraction,
+      updatedAt: 10 + chapterFraction,
+    })
+    assert.equal(atEdge.progress?.chapterFraction, chapterFraction)
+  }
+
+  await app.close()
+})

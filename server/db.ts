@@ -394,6 +394,17 @@ export const MIGRATIONS = [
   `
   alter table progress add column href text;
   `,
+  /* 18 — a position carries where inside its chapter it sits (ADR-0089).
+   * `fraction` is a whole-book measure and the two engines weigh a book
+   * differently, so by a given chapter the totals have drifted apart and a page
+   * inside it is unrecoverable from that column. `chapter_fraction` measures the
+   * one resource both engines can agree on: foliate's fraction-in-section, and
+   * Readium's `locations.progression`, which are the same text measured the same
+   * way. NULL means the writer measured none — a PDF, whose section is the page,
+   * a client older than the column, or a winning write that omits it. */
+  `
+  alter table progress add column chapter_fraction real;
+  `,
 ]
 
 export function openDatabase(path: string): Db {
