@@ -13,15 +13,13 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason | Done when |
 | --- | --- | --- | --- | --- |
-| 5 | Make PDFs annotable on Android (gap 5) | large | The phone reads PDFs read-only; highlights and notes are desktop-only there. | A selection in a PDF on Android creates a highlight that paints after reload, syncs to the server, and shows in the annotations list; the read-only notice is gone because it is no longer true. |
-| 6 | Converge annotations across engines (gap 6) | large | A web CFI highlight is listed but unpainted on the phone; a locator highlight is painted on the web by its selected text, so one direction is done. | A highlight made on either client is painted at the same passage on the other, proven by a test in each direction. |
+| 5 | Make PDFs annotable on Android (gap 5) | large | The phone reads PDFs read-only; highlights and notes are desktop-only there, and its PDF navigator paints no decoration. | A selection in a PDF on Android creates a highlight that paints after reload, syncs to the server, and shows in the annotations list; the read-only notice is gone because it is no longer true, and a desktop PDF highlight paints there too. |
 | 7 | Read AZW3 on Android (gap 7) | medium | AZW3 answers *can only be read on the desktop app* in the Android reader route. | An AZW3 book opens in the Android reader, turns pages and saves progress; the desktop-only message is removed because the route no longer needs it. |
 | 8 | Resume a paginated EPUB at the exact position (gap 8) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-device e2e asserts the exact resume, not only end-of-exchange convergence. |
 
-Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 6 each change a decision in
-ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`); item 6's web half shipped as
-ADR-0072, its labelling and jumpable half as ADR-0083, and painting a desktop CFI on the phone is
-what remains.
+Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 7 each change a decision in
+ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`). Item 6 shipped as ADR-0072 and
+ADR-0076 on the web, ADR-0083 for placement and the jump, and ADR-0090 for the phone's paint.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.

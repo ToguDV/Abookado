@@ -120,3 +120,4 @@ decision gets the next number and a new file, then a row here.
 | [ADR-0087](./adr/ADR-0087-a-position-carries-the-chapter-it.md) | 2026-12-12 | Accepted | A position carries the chapter it sits in, and an ordinal is not the chapter |
 | [ADR-0088](./adr/ADR-0088-a-saves-answer-never-ends.md) | 2026-12-15 | Accepted | A save's answer never ends the selection the tap did not make |
 | [ADR-0089](./adr/ADR-0089-a-chapters-own-fraction.md) | 2026-12-12 | Accepted | A chapter's own fraction is the only page scale two engines share |
+| [ADR-0090](./adr/ADR-0090-a-cfi-is-painted-by-its-excerpt.md) | 2026-12-13 | Accepted | A CFI is painted by its excerpt, anchored to its chapter |

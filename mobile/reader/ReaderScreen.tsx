@@ -23,9 +23,10 @@
  * Highlights and notes are the selection menu's: five actions, coloured from
  * the brand palette, painted as one `annotations` decoration group. A row the
  * web reader wrote carries a CFI, which is another engine's coordinates: it is
- * listed with its chapter, and jumping to it searches for its excerpt inside
- * that chapter before falling back to its start (ADR-0083). A PDF's navigator
- * is not selectable on Android (`capabilities.selection` is false for it), so a
+ * painted at its excerpt in the chapter its spine item names (ADR-0090), listed
+ * with that chapter, and jumping to it searches for the excerpt inside the
+ * chapter before falling back to its start (ADR-0083). A PDF's navigator is
+ * not selectable on Android (`capabilities.selection` is false for it), so a
  * PDF gets no selection menu and a persistent sentence saying why.
  */
 import {
@@ -559,11 +560,12 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     )
     .join('|')
   const decorations = useMemo(
-    () => buildDecorations(annotations),
+    () => buildDecorations(annotations, positions, book.format),
     // The signature above is the change signal; the rows it summarises
-    // are only re-read when it changes.
+    // are only re-read when it changes, and the positions only arrive
+    // once, on publication ready.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [annotationsSignature],
+    [annotationsSignature, positions, book.format],
   )
 
   const preferences = useMemo(

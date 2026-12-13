@@ -8,6 +8,9 @@
  * CFI means anything here — the spine item it names, which is the chapter
  * both engines call `section` (ADR-0066, ADR-0083). The rest of the string is
  * character offsets inside another engine's layout and is never interpreted.
+ * That is enough to list the row, jump to its chapter and paint it: Readium
+ * anchors a decoration by its `text.highlight` inside the resource its `href`
+ * names, so the chapter and the excerpt are a complete anchor (ADR-0090).
  *
  * Two measured facts about react-native-readium 5.3.0 (Readium 3.3.0)
  * shape this file:
@@ -784,15 +787,54 @@ export function bookmarkAtLocator(
 /* ------------------------------------------------------------ decorations -- */
 
 /**
- * The decorations to paint: one `annotations` group holding this dialect's
- * highlights and notes. Bookmarks are listed, never painted, and a row made by
- * the other engine is skipped whatever its kind — its position is a CFI, and
- * Readium could not place it without searching for its excerpt (ADR-0083).
+ * The locator a row is painted at, or `null` when this copy cannot paint it.
+ *
+ * A locator row is its own place. A CFI row's offsets describe foliate's DOM
+ * and are never read here (ADR-0066, ADR-0083), but a decoration does not need
+ * them: Readium resolves a decoration's locator from its `text.highlight` with
+ * a quote anchor inside the resource the `href` names, so the chapter the CFI's
+ * spine item names and the excerpt are a complete anchor (ADR-0090). A PDF is
+ * not a text surface on this platform, so a desktop PDF row has no quote to
+ * anchor to and stays listed and unpainted (gap 5, gap 6).
  */
-export function buildDecorations(annotations: ReaderAnnotation[]): DecorationGroup[] {
+export function decorationLocatorFor(
+  annotation: ReaderAnnotation,
+  positions: Locator[],
+  format: BookFormat,
+): Locator | null {
+  const own = locatorForAnnotation(annotation)
+  if (own !== null) return own
+  if (format === 'pdf') return null
+
+  const excerpt = annotation.excerpt?.trim()
+  if (excerpt === undefined || excerpt.length === 0) return null
+  const chapter = locatorForCfi(annotation.cfi, positions, format)
+  if (chapter === null) return null
+
+  /* the engine matches a decoration's href against the served resource, so the
+   * fragment is not part of the identity (positions carry it without one) */
+  return {
+    href: hrefWithoutFragment(chapter.href),
+    type: chapter.type ?? fallbackLocatorType(format),
+    text: { highlight: excerpt },
+  }
+}
+
+/**
+ * The decorations to paint: one `annotations` group holding every highlight and
+ * note this copy can anchor — this dialect's own locators and the other
+ * engine's CFIs by their chapter and excerpt (ADR-0090). Bookmarks are listed,
+ * never painted, and a row with no excerpt or no chapter this book has is
+ * skipped rather than painted at a guess.
+ */
+export function buildDecorations(
+  annotations: ReaderAnnotation[],
+  positions: Locator[],
+  format: BookFormat,
+): DecorationGroup[] {
   const decorations = annotations.flatMap((annotation) => {
     if (annotation.kind === 'bookmark') return []
-    const locator = locatorForAnnotation(annotation)
+    const locator = decorationLocatorFor(annotation, positions, format)
     if (locator === null) return []
     return [
       {
