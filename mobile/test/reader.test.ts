@@ -27,6 +27,7 @@ import {
   sectionForLocator,
   sectionIndexForLocator,
   serializeLocator,
+  selectionActive,
   selectionDraftForAction,
   type OpeningClock,
   type OpeningState,
@@ -782,6 +783,8 @@ function openState(overrides: Partial<OpeningState> = {}): OpeningState {
     lastWrittenKey: null,
     startKey: null,
     ...overrides,
+    /* no selection is being dragged unless a test says so (ADR-0091) */
+    selecting: overrides.selecting ?? false,
   }
 }
 
@@ -920,6 +923,52 @@ test("the book's start is never a capture before the first write", () => {
   /* and the start again, long after the deadline, with nothing written yet */
   const late = openingVerdict(state, start, at(OPEN_DEADLINE + 5_000))
   assert.equal(late.write, false)
+})
+
+test('a drag is not a page turn: a report while a text selection is open moves nothing', () => {
+  /* Readium paginates a resource as a strip of CSS columns and turns the page
+     by scrolling the web view, so the viewport moving under a dragged selection
+     handle is reported as a new locator. It is not a move the owner made: the
+     reader keeps its place, writes nothing, and the drag cannot date a position
+     as the newest one across devices (ADR-0091). */
+  const state = openState({
+    armed: true,
+    lastWrittenKey: 'ch1.xhtml#p4',
+    startKey: 'ch1.xhtml#p1',
+    selecting: true,
+  })
+
+  const dragging = openingVerdict(
+    state,
+    markForLocator(locator('ch1.xhtml', 5)),
+    at(OPENED_AT + 9_000),
+  )
+  assert.equal(dragging.reason, 'selecting')
+  assert.equal(dragging.write, false)
+  assert.equal(dragging.remember, false)
+  /* and the screen does not repaint its position chrome either: following the
+     report is what made the reader stutter under the drag */
+  assert.equal(dragging.follow, false)
+
+  /* the rule is the selection's, not the place's: once it is cleared the same
+     report is the owner's next move again */
+  const cleared = openingVerdict(
+    { ...state, selecting: false },
+    markForLocator(locator('ch1.xhtml', 5)),
+    at(OPENED_AT + 9_000),
+  )
+  assert.equal(cleared.reason, 'capture')
+  assert.equal(cleared.write, true)
+  assert.equal(cleared.follow, true)
+})
+
+test('a selection is active only while it has words, and a cleared report ends it', () => {
+  assert.equal(selectionActive({ selectedText: 'passage', locator: locator('ch1.xhtml', 3) }), true)
+  /* the library reports the clear as an event whose locator and words are gone */
+  assert.equal(selectionActive({}), false)
+  assert.equal(selectionActive({ selectedText: '', locator: locator('ch1.xhtml', 3) }), false)
+  /* a whitespace-only selection is a tap that found no words */
+  assert.equal(selectionActive({ selectedText: '   ', locator: locator('ch1.xhtml', 3) }), false)
 })
 
 test('a selection-shaped mark carries no position and does not throw', () => {

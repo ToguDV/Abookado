@@ -28,6 +28,7 @@ import type {
   Locator,
   Preferences,
   SelectionAction,
+  SelectionEvent,
 } from 'react-native-readium'
 import type { BookFormat } from '../../shared/books.ts'
 import type {
@@ -625,6 +626,20 @@ export function markForLocator(locator: Locator): LocatorMark {
 }
 
 /**
+ * Whether a reported selection means the owner is holding words right now.
+ *
+ * `onSelectionChange` reports the selection as it exists, and reports the clear
+ * as an event that has neither a locator nor words, so this is the whole state
+ * the capture rule needs (ADR-0091). The excerpt is read from `selectedText`
+ * or from the locator's own highlight, because the two arrive together but
+ * only one of them is guaranteed.
+ */
+export function selectionActive(event: SelectionEvent): boolean {
+  const words = event.selectedText ?? event.locator?.text?.highlight ?? ''
+  return words.trim().length > 0
+}
+
+/**
  * Where an open stands, as `ReaderScreen` holds it in its refs. An opening is
  * not a capture: the engine lays the book out, travels to a saved position,
  * and repaints a place it already reported, and none of that is a move the
@@ -645,6 +660,15 @@ export type OpeningState = {
   lastWrittenKey: string | null
   /** the book's start: the publication's first position, or the first key */
   startKey: string | null
+  /**
+   * the owner has words selected right now (ADR-0091)
+   *
+   * Readium turns a page by scrolling the web view, and a paginated resource is
+   * a strip of CSS columns, so a drag that shifts the viewport is reported as a
+   * new locator — the same event a page turn produces. It is the selection's
+   * event, not the reader's.
+   */
+  selecting: boolean
 }
 
 /** When an open stops waiting for the engine to land its resume. */
@@ -655,21 +679,61 @@ export type OpeningClock = {
 
 /**
  * What one reported place answers. Only `write` is a capture: `arm` accepts
- * moves from here on and `remember` records the place as accounted for, so the
- * same report arriving again is a repaint rather than a move (ADR-0085).
+ * moves from here on, `remember` records the place as accounted for, so the
+ * same report arriving again is a repaint rather than a move (ADR-0085), and
+ * `follow` is whether the reader's own chrome may move to it at all (ADR-0091).
  */
 export type OpeningVerdict = {
-  readonly reason: 'opening' | 'resumed' | 'armed' | 'repeat' | 'capture'
+  readonly reason: 'opening' | 'resumed' | 'armed' | 'repeat' | 'capture' | 'selecting'
   readonly arm: boolean
   readonly remember: boolean
   readonly write: boolean
+  readonly follow: boolean
 }
 
-const OPENING: OpeningVerdict = { reason: 'opening', arm: false, remember: false, write: false }
-const RESUMED: OpeningVerdict = { reason: 'resumed', arm: true, remember: true, write: false }
-const ARMED: OpeningVerdict = { reason: 'armed', arm: true, remember: true, write: false }
-const REPEAT: OpeningVerdict = { reason: 'repeat', arm: false, remember: false, write: false }
-const CAPTURE: OpeningVerdict = { reason: 'capture', arm: false, remember: true, write: true }
+const OPENING: OpeningVerdict = {
+  reason: 'opening',
+  arm: false,
+  remember: false,
+  write: false,
+  follow: true,
+}
+const RESUMED: OpeningVerdict = {
+  reason: 'resumed',
+  arm: true,
+  remember: true,
+  write: false,
+  follow: true,
+}
+const ARMED: OpeningVerdict = {
+  reason: 'armed',
+  arm: true,
+  remember: true,
+  write: false,
+  follow: true,
+}
+const REPEAT: OpeningVerdict = {
+  reason: 'repeat',
+  arm: false,
+  remember: false,
+  write: false,
+  follow: true,
+}
+const CAPTURE: OpeningVerdict = {
+  reason: 'capture',
+  arm: false,
+  remember: true,
+  write: true,
+  follow: true,
+}
+/** The engine moving under a dragged handle: nothing moves, nothing is written. */
+const SELECTING: OpeningVerdict = {
+  reason: 'selecting',
+  arm: false,
+  remember: false,
+  write: false,
+  follow: false,
+}
 
 /**
  * Whether a reported place is where the resume was sent. This engine reports
@@ -711,6 +775,10 @@ export function openingVerdict(
   mark: LocatorMark,
   clock: OpeningClock,
 ): OpeningVerdict {
+  /* a selection is not the reader: the engine reports the viewport shifting
+     under a dragged handle, which is neither a move nor a page (ADR-0091) */
+  if (state.selecting) return SELECTING
+
   /* before ready, every report is the engine laying the book out */
   if (!state.ready) return OPENING
 

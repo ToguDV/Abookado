@@ -63,6 +63,7 @@ import {
   type PublicationReadyEvent,
   type ReadiumViewRef,
   type SelectionActionEvent,
+  type SelectionEvent,
 } from 'react-native-readium'
 import Storage from 'expo-sqlite/kv-store'
 import {
@@ -128,6 +129,7 @@ import {
   resumeTargetFor,
   searchQueryForExcerpt,
   sectionForLocator,
+  selectionActive,
   selectionDraftForAction,
   selectionSupported,
   serializeLocator,
@@ -541,6 +543,8 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
   /* the keys the opening emits (and the publication's first position), so a
    * late "opening" event cannot look like a move after a resume */
   const openingKeysRef = useRef<Set<string>>(new Set())
+  /* the owner is holding words: a drag is not a page turn (ADR-0091) */
+  const selectingRef = useRef(false)
 
   const annotations = offline.annotations(book.id)
   annotationsRef.current = annotations
@@ -630,6 +634,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     resumeChapterFractionRef.current = undefined
     progressCaptureRef.current = 0
     openingKeysRef.current.clear()
+    selectingRef.current = false
 
     setOpenedFile(null)
     setOpenFailure(null)
@@ -748,11 +753,12 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     })
   }, [])
 
+  /* The engine reports the viewport moving under a dragged selection handle as a
+   * new locator — the same event a page turn produces — and the verdict answers
+   * `follow: false` while words are held, so the reader neither repaints its
+   * chrome nor writes a place the owner never turned to (ADR-0091). */
   const handleLocationChange = useCallback(
     (locator: Locator) => {
-      currentLocatorRef.current = locator
-      setCurrentLocator(locator)
-
       const mark = markForLocator(locator)
       /* a publication with no positions offers no start key, so the first key
          the engine reports stands in for it: the book's start is never a
@@ -768,10 +774,16 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
           resumeOf: positionsRef.current.length,
           lastWrittenKey: lastWrittenKeyRef.current,
           startKey: startKeyRef.current,
+          selecting: selectingRef.current,
         },
         mark,
         { now: Date.now(), deadline: openDeadlineRef.current },
       )
+
+      if (!verdict.follow) return
+
+      currentLocatorRef.current = locator
+      setCurrentLocator(locator)
 
       if (verdict.arm) progressArmedRef.current = true
       /* the landing is consumed, so a move back to it later is a capture; the
@@ -884,6 +896,14 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
     } else {
       setReadError(message)
     }
+  }, [])
+
+  /* A selection is the owner holding words, and it is reported without asking
+   * for it: the library already polls for one every 500 ms, so this costs a
+   * ref write and never a render. The clear arrives as an event with neither a
+   * locator nor words, so the flag ends with the drag (ADR-0091). */
+  const handleSelectionChange = useCallback((event: SelectionEvent) => {
+    selectingRef.current = selectionActive(event)
   }, [])
 
   const handleSelectionAction = useCallback((event: SelectionActionEvent) => {
@@ -1413,6 +1433,7 @@ export function ReaderScreen({ book }: ReaderScreenProps): JSX.Element {
             decorations={decorations}
             selectionActions={selectionAllowed ? SELECTION_ACTIONS : undefined}
             onLocationChange={handleLocationChange}
+            onSelectionChange={handleSelectionChange}
             onPublicationReady={handlePublicationReady}
             onPublicationError={handlePublicationError}
             onSelectionAction={handleSelectionAction}
