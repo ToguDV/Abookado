@@ -4,7 +4,7 @@
  *
  *   node scripts/check-docs.mjs
  *
- * Six rules, each one a sentence the repository already states in prose:
+ * Seven rules, each one a sentence the repository already states in prose:
  *
  *   1. `docs/DECISIONS.md` is the index over `docs/adr/`: one row per file, one file
  *      per row, contiguous numbers from 0001 with no gap and no duplicate, every file
@@ -22,6 +22,9 @@
  *      listed in `INTERNAL` below with the reason a contributor does not run it.
  *   5. No document outgrows its budget (`BUDGETS` below).
  *   6. A fact with one home is not restated in a second file (`ONE_HOME` below).
+ *   7. A document's claim about the code is checked against the code: the CI filter
+ *      runs the suites it says it runs, the wire contract's sentences hold for every
+ *      route that exists, and a retired mechanism is not described as a live one.
  *
  * Deliberately dependency-free — `node:` imports only — because the `docs` CI job runs
  * it without `npm ci`. It is not part of `npm run build`: the build job runs on code
@@ -431,6 +434,236 @@ for (const { probe, home, fact } of ONE_HOME) {
       'one-home',
       `${fact} — ${probe} is restated here; its home is ${home}`,
     )
+}
+
+// ---------------------------------------------------------------------------
+// 7. A claim about the code is checked against the code
+// ---------------------------------------------------------------------------
+
+/**
+ * A rule here is a canary, not a proof: it greps the sentence it knows how to
+ * read, so a paraphrase escapes it. That is the point — the failure it catches is
+ * the one that happens, a doc left behind when the code moved.
+ */
+
+/** The `run:` of every workflow, as one string, for "does any job run this?" checks. */
+const workflowFiles = walk('.github/workflows', (path) => /\.ya?ml$/.test(path))
+const workflowText = workflowFiles.map(read).join('\n')
+
+// 7a. Every project the documented gate typechecks is typechecked somewhere in CI.
+// `npm run build` is `check:tokens && typecheck && vite build`, and `typecheck` names
+// four projects; a job that claims to be that gate has to run them all.
+const typecheckScript = JSON.parse(read('package.json')).scripts.typecheck ?? ''
+for (const match of typecheckScript.matchAll(/-p\s+(\S+\.json)/g)) {
+  const project = match[1]
+  if (workflowText.includes(`-p ${project}`)) checks++
+  else
+    fail(
+      '.github/workflows',
+      0,
+      'ci-typecheck',
+      `package.json's typecheck runs \`tsc -p ${project}\`; no workflow does, so the build gate is green here and red on main`,
+    )
+}
+
+// 7b. The `code` filter starts the browser suite, so it has to match the suite's own
+// inputs: a PR that edits a spec would otherwise run neither `build` nor `smoke`.
+const SMOKE_INPUTS = ['e2e/app.spec.ts', 'e2e/env.ts', 'playwright.config.ts', 'src/App.tsx']
+const ciSource = read('.github/workflows/ci.yml')
+const codeGroup = (() => {
+  const lines = ciSource.split('\n')
+  const start = lines.findIndex((line) => line.trim() === 'code=false')
+  if (start === -1) return null
+  for (const line of lines.slice(start + 1)) {
+    const match = /grep -Eq '([^']+)'/.exec(line)
+    if (match) return match[1]
+    if (/code=true/.test(line)) return null
+  }
+  return null
+})()
+
+if (codeGroup) {
+  let pattern
+  try {
+    pattern = new RegExp(codeGroup)
+    checks++
+  } catch {
+    fail('.github/workflows/ci.yml', 0, 'ci-filter', `the code filter is not a regex: ${codeGroup}`)
+  }
+  if (pattern) {
+    for (const input of SMOKE_INPUTS) {
+      if (pattern.test(input)) checks++
+      else
+        fail(
+          '.github/workflows/ci.yml',
+          0,
+          'ci-filter',
+          `${input} starts neither \`build\` nor \`smoke\`: the \`code\` filter does not match it, and it is an input the browser suite runs`,
+        )
+    }
+  }
+} else {
+  fail('.github/workflows/ci.yml', 0, 'ci-filter', 'the `code` filter could not be read, so nothing can check what starts the browser suite')
+}
+
+const apiText = read('docs/API.md')
+const architectureText = read('docs/ARCHITECTURE.md')
+
+/** The `Cookie` cell of one row of API.md's auth table. */
+function authRow(route) {
+  const row = new RegExp(`^\\|\\s*\`GET ${route}\`\\s*\\|([^|]*)\\|`, 'm').exec(apiText)
+  return row ? row[1].trim() : null
+}
+
+// 7c. The auth table is what a third client codes against: `me` answers whoever
+// authenticated, cookie or bearer (the guard reads the bearer first).
+{
+  const cell = authRow('/api/auth/me')
+  if (cell === null) fail('docs/API.md', 0, 'api-auth-me', 'the auth table has no `GET /api/auth/me` row')
+  else if (/bearer/i.test(cell)) checks++
+  else
+    fail(
+      'docs/API.md',
+      0,
+      'api-auth-me',
+      `the \`GET /api/auth/me\` row says ${JSON.stringify(cell)}; the route answers \`request.device ?? request.session\`, so a bearer opens it — the row must name it, as the two \`devices\` rows do`,
+    )
+}
+
+// 7d. The CSRF paragraph gives the reason the API carries no token. It is only true
+// while every mutating route is JSON; the uploads take the one body a cross-site form
+// can send without a preflight, so the reason has to say what actually stops it.
+{
+  const mutating = SOURCE_ROOTS.flatMap((dir) => walk(dir, (path) => path.endsWith('routes.ts')))
+  const multipart = mutating.filter((path) => read(path).includes('isMultipart()'))
+  if (multipart.length === 0) checks++
+  else {
+    for (const [doc, text, claim] of [
+      ['docs/API.md', apiText, 'every mutating route only accepts'],
+      ['docs/ARCHITECTURE.md', architectureText, 'JSON-only mutations'],
+    ]) {
+      if (!text.includes(claim)) checks++
+      else
+        fail(
+          doc,
+          lineAt(text, text.indexOf(claim)),
+          'api-csrf',
+          `"${claim}" is false: ${multipart.join(', ')} accepts multipart, the body a cross-site form sends without a preflight — say that \`SameSite=Lax\` is what withholds the cookie`,
+        )
+    }
+  }
+}
+
+// 7e. The catalogue page's promise about `total`, `totalBytes` and the facet is
+// unconditional where it is written, and the `sort=reading` plank answers none of them.
+{
+  const promise = 'the genres the library holds'
+  const index = apiText.indexOf(promise)
+  if (index === -1) checks++
+  else {
+    const start = apiText.lastIndexOf('\n\n', index) + 1
+    const end = apiText.indexOf('\n\n', index)
+    const paragraph = apiText.slice(start, end === -1 ? undefined : end)
+    if (/sort=reading/.test(paragraph)) checks++
+    else
+      fail(
+        'docs/API.md',
+        lineAt(apiText, index),
+        'api-genre',
+        `the paragraph promises the genres and the totals unconditionally; \`sort=reading\` answers its own length and an empty facet (ADR-0039) — name the exception`,
+      )
+  }
+}
+
+// 7f. The backlog records the state of the tree: a release bullet that stops seven
+// tags behind is a completed step listed as outstanding.
+{
+  const { version } = JSON.parse(read('package.json'))
+  const backlog = read('docs/BACKLOG.md')
+  const bullet = /\*\*Cut releases by tag\.\*\*([\s\S]*?)(?:\n- |\n## |\n$)/.exec(backlog)
+  if (!bullet) checks++
+  else if (bullet[1].includes(`v${version}`)) checks++
+  else
+    fail(
+      'docs/BACKLOG.md',
+      lineAt(backlog, bullet.index),
+      'backlog-release',
+      `this bullet's newest tag is not v${version}, the version in package.json — the record of the release ritual stopped while the tree moved on`,
+    )
+}
+
+// 7g. `books/` is addressed by the bytes' digest; a cover is addressed by the book's,
+// so its name survives a rewrite and the backup recipe's premise has to say so.
+{
+  const storage = read('server/catalogue/storage.ts')
+  const keyedByBookHash = /coverRelativePath\(hash[^)]*\)[^{]*\{[^}]*`covers\/\$\{hash\}/.test(storage)
+  const deployment = read('docs/DEPLOYMENT.md')
+  /* The recipe attaches one property to both directories, and then leans on it a
+     second time with "those files". Both shapes are false for `covers/`. */
+  const claims = ['`books/` and `covers/` are content-addressed', 'they are content-addressed']
+  if (!keyedByBookHash) checks++
+  else {
+    let flagged = 0
+    for (const claim of claims) {
+      let at = deployment.indexOf(claim)
+      while (at !== -1) {
+        flagged++
+        fail(
+          'docs/DEPLOYMENT.md',
+          lineAt(deployment, at),
+          'deploy-covers',
+          `"${claim}" — a cover is named by the book hash, not by its own bytes, so \`covers/\` is not content-addressed; the backup recipe leans on that word`,
+        )
+        at = deployment.indexOf(claim, at + claim.length)
+      }
+    }
+    if (flagged === 0) checks++
+  }
+}
+
+// 7h. An annotation id is the client's, validated by shape (ADR-0037). A doc that
+// promises a version check the route does not perform is a rejected create nobody got.
+{
+  const routes = read('server/reader/routes.ts')
+  const pattern = /const ANNOTATION_ID = '([^']+)'/.exec(routes)?.[1] ?? ''
+  const checksVersion = /-4\[0-9a-f\]\{3\}-/i.test(pattern)
+  const claim = 'v4 UUID'
+  if (checksVersion) checks++
+  else {
+    const at = apiText.indexOf(claim)
+    if (at === -1) checks++
+    else
+      fail(
+        'docs/API.md',
+        lineAt(apiText, at),
+        'api-annotation-id',
+        `the route validates the UUID's shape, not its version (${pattern}), so "${claim}" is a rejection a client cannot rely on`,
+      )
+  }
+}
+
+// 7i. The PWA was retired (ADR-0064): a source comment that still sells the worker as
+// what makes an offline open possible describes a capability this client does not have.
+{
+  const stale = ['a saved book still opens while the server is down', 'the worker is what makes']
+  let found = 0
+  for (const dir of SOURCE_ROOTS) {
+    for (const path of walk(dir, (candidate) => /\.(ts|tsx)$/.test(candidate))) {
+      const text = read(path)
+      for (const phrase of stale) {
+        const at = text.indexOf(phrase)
+        if (at === -1) continue
+        found++
+        fail(
+          path,
+          lineAt(text, at),
+          'source-worker',
+          `"${phrase}" describes the service worker ADR-0064 retired — the web client is online-only, and this comment is the reason a reader believes otherwise`,
+        )
+      }
+    }
+  }
+  if (found === 0) checks++
 }
 
 // ---------------------------------------------------------------------------

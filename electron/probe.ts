@@ -38,9 +38,9 @@ const NOT_LIBRARY =
  *
  * A thrown `Error` is "that is not an address"; a resolved
  * `reachable: false` is "I asked and it did not answer like a library". The
- * setup screen lets the owner through the second one on purpose: a saved book
- * still opens while the server is down, and the worker is what makes that
- * possible (ADR-0031).
+ * setup screen lets the owner through the second one on purpose: an address
+ * saved while the server was down may still be right, which is ADR-0055's
+ * *Connect anyway*.
  */
 export async function probeServer(raw: string, version = '0.1.0'): Promise<Probe> {
   const origin = canonicalOrigin(raw)

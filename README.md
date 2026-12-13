@@ -39,6 +39,7 @@ TypeScript + Vite + Tailwind 3, with light and dark themes.
 | [`docs/DECISIONS.md`](./docs/DECISIONS.md) | the ADR index — one file per decision under `docs/adr/`, why, with the evidence |
 | [`docs/CONVENTIONS.md`](./docs/CONVENTIONS.md) | the component contract and accessibility checklist |
 | [`docs/BACKLOG.md`](./docs/BACKLOG.md) | what is left, ordered by return |
+| [`docs/audits/`](./docs/audits/) | dated maintenance audits: what was found, the evidence, and the test that now guards it |
 
 ## Getting started
 
@@ -432,7 +433,7 @@ Each job runs only when it has something to say: `changes` diffs the branch agai
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → server tests → `vite build`, one step per invariant |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `e2e/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `playwright.config.ts`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → e2e types → server tests → `vite build`, one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed, or `package.json`, `src/catalog/sections.ts` or `scripts/check-docs.mjs` changed | `node scripts/check-links.mjs`, then `npm run check:docs`: the ADR index over `docs/adr/`, each row's title, date and status read against its own file, every `ADR-####` citation, the specimen, section and component counts read from the registry and the `README.md` table, the budgets, the documented commands and the facts that must have one home. Both are dependency-free, a few seconds |
 | `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |

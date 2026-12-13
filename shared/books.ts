@@ -139,11 +139,14 @@ export type BookListResponse = {
   books: BookSummary[]
   /** keyset cursor for the next page; `null` when this is the last one */
   nextCursor: string | null
-  /** how many books match the query, not how many this page carries */
+  /** how many books match the query, not how many this page carries; the
+   * `sort=reading` rail answers its own length (ADR-0039) */
   total: number
-  /** bytes on disk of every matching book */
+  /** bytes on disk of every matching book — of the rail's own rows for
+   * `sort=reading` */
   totalBytes: number
-  /** every genre the library carries, in canonical order: the shelf's chip row */
+  /** every genre the library carries, in canonical order: the shelf's chip row;
+   * empty for `sort=reading`, which draws none (ADR-0039) */
   genres: Genre[]
 }
 

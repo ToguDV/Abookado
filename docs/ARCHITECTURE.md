@@ -166,11 +166,12 @@ One owner row (`user.id` is `check (id = 1)`), one credential hashed with scrypt
 and sessions as rows in SQLite: the cookie carries 32 random bytes and the database stores only the
 SHA-256, on a seven-day TTL renewed at most once a day (`SESSION_RENEW_HOURS`). The login throttle
 is 10 failures per IP per 15 minutes, counted in a table that outlives a restart; there is no CSRF
-token because `SameSite=Lax` plus JSON-only mutations makes one unnecessary. Android authenticates
+token because `SameSite=Lax` withholds the cookie from a cross-site POST, and the two multipart
+uploads are no exception to the control: they arrive without it (ADR-0092). Android authenticates
 with a per-device bearer token (`ldt_`, only its hash stored, expiry fixed at `DEVICE_TOKEN_DAYS`),
 which the guard reads *first and alone*: an invalid bearer is a `401`, never a fall-through to a
 cookie beside it. Rotating the password revokes every session and every device token. Routes and
-status codes: `docs/API.md`; the ADRs: 0011, 0017, 0041, 0048, 0065.
+status codes: `docs/API.md`; the ADRs: 0011, 0017, 0041, 0048, 0065, 0092.
 
 ## Catalogue
 

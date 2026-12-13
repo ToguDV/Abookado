@@ -39,8 +39,9 @@ header.
 `library.db` and its `-wal` are one logical database: a `tar` of the running volume reads them at
 two different instants, and a restore whose log does not match the file it was archiving silently
 drops every write still in that log (ADR-0074). So the recipe copies the files that are frozen and
-asks SQLite for a snapshot of the one that is not — `books/` and `covers/` are content-addressed and
-never rewritten in place, so they are safe to walk while that snapshot stands still.
+asks SQLite for a snapshot of the one that is not — `books/` is content-addressed and never rewritten,
+and a cover is replaced by an atomic rename, so a walk sees the old jacket or the new one, never half
+of one (ADR-0075).
 
 ```bash
 # the database, from inside the container, while the API keeps serving; the
@@ -86,8 +87,9 @@ docker compose start api
 ### Restore
 
 The archive is the library: the database it carries, plus the `books/` and `covers/` the volume
-already holds. A restore replaces the database and keeps those files — they are content-addressed
-and never rewritten in place, so the ones on disk are the bytes the restored rows name.
+already holds. A restore replaces the database and keeps those files — a book's bytes are addressed
+by their own digest, and a cover is a whole file under a name that survives a rewrite — so the ones
+on disk are the bytes the restored rows name.
 
 ```bash
 # 1. nothing may be writing while the database is swapped
@@ -108,8 +110,8 @@ docker compose start api
 ```
 
 `books/` and `covers/` are not extracted on purpose: the volume's files stay as they are. Onto an
-empty volume, drop the member name to unpack them too — they are content-addressed, so restoring
-them beside the database is the same bytes rather than a merge.
+empty volume, drop the member name to unpack them too — a book is named by the digest of its own
+bytes, so restoring them beside the database is the same bytes rather than a merge.
 
 Then verify: `docker compose ps` healthy (the image's own healthcheck), `/api/health` answering, and
 one book open — its shelf entry and its pages come from the restored database, its bytes from the
