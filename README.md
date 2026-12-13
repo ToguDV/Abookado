@@ -262,10 +262,12 @@ well. The annotations drawer lists bookmarks, highlights and notes, jumps to the
 edits/deletes them (ADR-0034); the list arrives in pages of 200 and the client walks them, so a
 book with a thousand notes is bounded answers rather than one (ADR-0047). A CFI is never reused
 across books (ADR-0010, ADR-0022). The Android reader writes positions in a second dialect —
-Readium locators, in the `dialect` column. A locator progress is resumed by its `fraction`, never
-resolved as a CFI; a locator annotation is placed by the chapter its resource names and painted by
+Readium locators, in the `dialect` column. A locator progress is resumed by the chapter its
+`href` names and the place the locator reports inside it, never resolved as a CFI; a locator
+annotation is placed by the chapter its resource names and painted by
 finding its selected text in that section and deriving a CFI in memory, with the whole-book
-fraction as the fallback (ADR-0066, ADR-0072, ADR-0083). No card in the drawer says which device
+fraction as the fallback (ADR-0066, ADR-0072, ADR-0083, ADR-0086). No card in the drawer says
+which device
 made a note: the place, the excerpt, the note and *Go to page* read the same for both.
 
 ### The Android app
@@ -307,8 +309,10 @@ can find, deriving a CFI in memory; the phone places a CFI row by the spine item
 names and jumps to the passage by searching for its excerpt inside that chapter. A resume is a
 chapter first, because the engines weigh a book differently: the web reopens a locator row in the
 chapter its href names, placed by the locator's own `progression`, and the phone opens a CFI row in
-the chapter its `section` names, the fraction only placing the page inside it (ADR-0066, ADR-0072,
-ADR-0084, ADR-0086). A row also carries `href`, the chapter's resource in the writer's own form,
+the chapter its `section` names or its `href` matches, placed inside it by `chapterFraction` — the
+fraction of the chapter's own resource, the one page scale both engines measure the same way — so
+that a resume lands on the page and not at the chapter's start (ADR-0066, ADR-0072, ADR-0084,
+ADR-0086, ADR-0089). A row also carries `href`, the chapter's resource in the writer's own form,
 which both readers match as a resource: the serial `section` is a derived ordinal and an ordinal is
 not the chapter (ADR-0087).
 
