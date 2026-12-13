@@ -21,11 +21,16 @@ the second is a design problem rather than a reason to wait.
   `mobile/` with a `postinstall`, and `mobile/patches/react-native-readium+5.3.0.patch` edits one
   file: `EpubReaderFragment.kt`. No new classes, nothing reflected on, so the R8 keeps ADR-0067
   depends on are untouched.
-- **The guard is evaluated into every resource, driven by the navigator's own flow.** The published
+- **The guard is evaluated once per resource, driven by the navigator's own flow.** The published
   API has no "a resource loaded" callback and `R2BasicWebView` is an `internal` class in a Maven
   artifact, but `EpubNavigatorFragment.currentLocator` is a `StateFlow` and `evaluateJavascript`
-  awaits the page, so a collection of the former installs the latter into each new document. Every
-  later emission is a no-op: the script returns on its own `window` flag.
+  awaits the page. The collector deduplicates by `locator.href`, so page-position updates inside a
+  resource do not enqueue repeated injections. The script remains idempotent on its own `window`
+  flag, which also covers a repeated install after a view recreation.
+- **The anti-flicker guard is fail-open.** Script evaluation and collection errors are logged rather
+  than allowed to escape the fragment's lifecycle coroutine; cancellation is still rethrown so a
+  destroyed view stops its collector normally. If injection fails, the book remains readable and
+  only the optional page pin is absent.
 - **The page pins its own offset, not the reader.** While a selection is open and moving — a drag
   reports `selectionchange` on every caret move — the script puts `scrollingElement.scrollLeft`
   back on the column it came from, in the same frame the web view moved it. It starts from the
@@ -36,8 +41,9 @@ the second is a design problem rather than a reason to wait.
   scroll mode, or a resource with a single column, is never pinned at all.
 - **The script's only home is the patched Kotlin, and the suite reads it there.**
   `mobile/test/selection-guard.test.ts` extracts the constant from the patched source and drives it
-  in a fake page — pinning, the expiry, the scroll-mode bail, the idempotent second install. A copy
-  of the rule in the test would pass while the shipped script did something else.
+  in a fake page — pinning, the expiry, the scroll-mode bail, the idempotent second install. It also
+  checks the Kotlin collector's per-resource deduplication and failure-isolated boundary. A copy of
+  the rule in the test would pass while the shipped script did something else.
 
 **Rejected.**
 

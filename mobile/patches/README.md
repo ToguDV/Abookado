@@ -7,11 +7,14 @@ Two kinds of change live here.
 The only `node_modules` patch. A paginated reflowable resource is a strip of CSS columns and the
 web view's own scroll offset *is* the page, so the Android WebView scrolling that offset while a
 selection handle is dragged paints the strip between two columns for a frame or two — the blink
-(ADR-0092; readium#325, #746, #765, Chromium 40889650). Readium's own mitigation only stops the app
+(ADR-0093; readium#325, #746, #765, Chromium 40889650). Readium's own mitigation only stops the app
 being *told* about the scroll, and the library exposes no way to install a script into a resource,
-so `EpubReaderFragment` evaluates one guard into the page on each locator report. The page then
-pins its own offset while a selection is open and moving, and the pin expires two seconds after
-the last `selectionchange` so a page the reader turns is never held back.
+so `EpubReaderFragment` evaluates one guard into each EPUB resource observed through
+`currentLocator`. The collector deduplicates by resource href, so page-position updates inside the
+same chapter do not enqueue repeated injections. A failed injection is logged and left fail-open:
+it must never prevent a book from opening. The page pins its own offset while a selection is open
+and moving, and the pin expires two seconds after the last `selectionchange` so a page the reader
+turns is never held back.
 
 The script is a Kotlin raw string in the patched file, which is the only place it can live;
 `mobile/test/selection-guard.test.ts` reads that constant out of the patched source and drives it in

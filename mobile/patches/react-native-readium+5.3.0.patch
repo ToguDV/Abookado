@@ -1,8 +1,19 @@
 diff --git a/node_modules/react-native-readium/android/src/main/java/com/reactnativereadium/reader/EpubReaderFragment.kt b/node_modules/react-native-readium/android/src/main/java/com/reactnativereadium/reader/EpubReaderFragment.kt
-index 3a0ea4c..d4e5c33 100644
+index 3a0ea4c..e9be14b 100644
 --- a/node_modules/react-native-readium/android/src/main/java/com/reactnativereadium/reader/EpubReaderFragment.kt
 +++ b/node_modules/react-native-readium/android/src/main/java/com/reactnativereadium/reader/EpubReaderFragment.kt
-@@ -271,6 +271,27 @@ class EpubReaderFragment : VisualReaderFragment() {
+@@ -14,7 +14,10 @@ import androidx.fragment.app.commitNow
+ import androidx.lifecycle.ViewModelProvider
+ import androidx.lifecycle.lifecycleScope
+ import com.reactnativereadium.R
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.flow.collect
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.distinctUntilChangedBy
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withTimeoutOrNull
+ import kotlinx.coroutines.yield
+@@ -271,6 +274,50 @@ class EpubReaderFragment : VisualReaderFragment() {
          super.onViewCreated(view, savedInstanceState)
          applyReadingMargin(R.dimen.rnr_reader_vertical_padding)
          viewLifecycleOwner.lifecycleScope.launch { followNavigatorColors() }
@@ -10,27 +21,50 @@ index 3a0ea4c..d4e5c33 100644
 +    }
 +
 +    /**
-+     * Installs the selection-scroll guard into every resource the reader shows.
++     * Installs the selection-scroll guard into each EPUB resource the reader shows.
 +     *
-+     * Driven by the navigator's own `currentLocator` rather than by a page
-+     * callback, because the published API has none for "a resource loaded" and
-+     * a new resource is a new document, where a guard from the previous one
-+     * does not exist. Every emission is a cheap no-op once the script is in
-+     * place: it returns on its own flag before touching anything.
++     * Driven by the navigator's own `currentLocator` because the published API
++     * has no "a resource loaded" callback. The flow also emits page-position
++     * changes within a resource, so it is deduplicated by `href` before any
++     * script is evaluated.
 +     *
-+     * `evaluateJavascript` waits for the page to be loaded, so the first
-+     * emission after a resource is created is never lost to a race.
++     * This script only prevents a visual selection glitch. An evaluation or
++     * collection failure is logged and left fail-open; it must never prevent
++     * the book itself from opening. Lifecycle cancellation is still rethrown.
++     * `evaluateJavascript` waits for the resource to be loaded.
 +     */
 +    private suspend fun followPageForSelection() {
-+        val configurable = navigator as? EpubNavigatorFragment ?: return
++        try {
++            val configurable = navigator as? EpubNavigatorFragment ?: return
 +
-+        configurable.currentLocator.collect {
-+            configurable.evaluateJavascript(SELECTION_SCROLL_GUARD)
++            configurable.currentLocator
++                .distinctUntilChangedBy { it.href }
++                .collect { locator ->
++                    try {
++                        configurable.evaluateJavascript(SELECTION_SCROLL_GUARD)
++                    } catch (cancelled: CancellationException) {
++                        throw cancelled
++                    } catch (error: Exception) {
++                        android.util.Log.w(
++                            "EpubReaderFragment",
++                            "Could not install the selection-scroll guard for ${locator.href}",
++                            error
++                        )
++                    }
++                }
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (error: Exception) {
++            android.util.Log.w(
++                "EpubReaderFragment",
++                "Could not observe EPUB resources for the selection-scroll guard",
++                error
++            )
 +        }
      }
  
      /**
-@@ -429,6 +450,85 @@ class EpubReaderFragment : VisualReaderFragment() {
+@@ -429,6 +476,85 @@ class EpubReaderFragment : VisualReaderFragment() {
           */
          private const val PAGE_REPAINT_TIMEOUT_MS = 500L
  

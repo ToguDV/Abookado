@@ -17,7 +17,7 @@ import vm from 'node:vm'
  * A paginated resource is a strip of CSS columns and the web view's scroll
  * offset is the page, so the Android web view scrolling that offset while a
  * selection handle is dragged paints the strip between two columns. The guard
- * puts the offset back (ADR-0092).
+ * puts the offset back (ADR-0093).
  */
 /* a path, not a URL: the mobile tsconfig types `URL` from the DOM, and Node's
    `readFileSync` wants its own (a `URL` from `node:url` does not satisfy it) */
@@ -28,17 +28,20 @@ const PATCHED_SOURCE = decodeURIComponent(
   ).pathname,
 )
 
-/** The script the fragment evaluates, or a failure that says why it is missing. */
-function selectionScrollGuard(): string {
-  let source: string
+/** The patched Kotlin source, or a failure that says why it is missing. */
+function patchedReaderSource(): string {
   try {
-    source = readFileSync(PATCHED_SOURCE, 'utf8')
+    return readFileSync(PATCHED_SOURCE, 'utf8')
   } catch {
     throw new Error(
       'react-native-readium is not patched: run `npm --prefix mobile ci` (postinstall applies mobile/patches/).',
     )
   }
+}
 
+/** The script the fragment evaluates, or a failure that says why it is missing. */
+function selectionScrollGuard(): string {
+  const source = patchedReaderSource()
   const match = /private const val SELECTION_SCROLL_GUARD = """\n([\s\S]*?)\n\s*"""/.exec(source)
   if (match === null) {
     throw new Error('EpubReaderFragment.kt has no SELECTION_SCROLL_GUARD constant any more')
@@ -124,6 +127,16 @@ function fakePage(options: { scrollLeft?: number; scrollWidth?: number; clientWi
   }
 }
 
+test('native installer deduplicates by resource and fails open on injection errors', () => {
+  const source = patchedReaderSource()
+
+  assert.match(source, /\.distinctUntilChangedBy\s*\{\s*it\.href\s*\}/)
+  assert.match(source, /catch\s*\(cancelled:\s*CancellationException\)\s*\{\s*throw cancelled\s*\}/)
+  assert.match(source, /catch\s*\(error:\s*Exception\)/)
+  assert.match(source, /Could not install the selection-scroll guard/)
+  assert.match(source, /Could not observe EPUB resources for the selection-scroll guard/)
+})
+
 test('a dragged handle cannot leave the column the page is on', () => {
   const page = fakePage()
   page.select()
@@ -184,9 +197,8 @@ test('the guard installs once: a second evaluation changes nothing', () => {
   page.scrollTo(200)
   assert.equal(page.element.scrollLeft, 0)
 
-  /* the fragment evaluates the script on every locator report, so a second
-     install must be a no-op rather than a second pair of listeners — one that
-     pinned at a different moment would restore the wrong column */
+  /* a repeated install must be a no-op rather than a second pair of listeners —
+     one that pinned at a different moment would restore the wrong column */
   page.install()
   page.advance(2_000)
   page.scrollTo(200)
