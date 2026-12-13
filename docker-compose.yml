@@ -9,7 +9,8 @@
 # There is no nginx here on purpose (ADR-0049): this image serves the built app
 # at `/`, the sheet at `/components` and `/api` from one Node process, and the
 # TLS terminator — Nginx Proxy Manager, Caddy, Traefik — is the box owner's.
-# Point yours at this container's published port; the README has the NPM recipe.
+# Point yours at this container's published port; the recipe is in
+# `docs/DEPLOYMENT.md` § Your own proxy.
 #
 # The image runs a bundle, not the TypeScript sources, so `npm start` and
 # `npm run auth:create` (both `tsx`) are for a checkout, not for the container.
@@ -66,7 +67,7 @@ services:
 
 networks:
   # a stable name, so a proxy container can join it and address `library:8787`
-  # (README, Nginx Proxy Manager recipe)
+  # (`docs/DEPLOYMENT.md` § Your own proxy)
   default:
     name: ${LIBRARY_NETWORK:-library}
 

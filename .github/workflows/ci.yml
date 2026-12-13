@@ -69,7 +69,11 @@ jobs:
           # decide what the image serves or how it is built.
           echo "$files" | grep -Eq '^(Dockerfile|\.dockerignore|docker-compose\.yml|\.env\.example|perf/|scripts/|server/|shared/|app/|src/|public/|e2e/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|vite\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
             && docker=true || true
-          echo "$files" | grep -Eq '\.md$' && docs=true || true
+          # The docs guard reads three inputs that are not Markdown — the script table in
+          # `package.json`, the specimen registry it counts and its own source — so a change
+          # to any of them has to run it. Nothing here needs `npm ci`.
+          echo "$files" | grep -Eq '(\.md$|^package\.json$|^src/catalog/sections\.ts$|^scripts/check-docs\.mjs$)' \
+            && docs=true || true
           # The shell has its own runtime, its own bundle and its own screen — which
           # is assembled from `src/` and `tailwind.config.js`, so a token or a
           # component change has to rebuild it as well. `electron/` is the shell
@@ -409,7 +413,14 @@ jobs:
         with:
           node-version: 22
 
-      # No `npm ci`: the checker is dependency-free on purpose, so this job is
+      # No `npm ci`: the checkers are dependency-free on purpose, so this job is
       # a few seconds even on a cold runner.
       - name: Relative links resolve
         run: node scripts/check-links.mjs
+
+      # The same tree, read for what it claims: the ADR index over `docs/adr/` with each
+      # row's title, date and status read against its file, every `ADR-####` citation, the
+      # specimen, section and component counts (the registry and the README table), the
+      # budgets, the documented commands and the facts that must have one home.
+      - name: The docs say what is true
+        run: node scripts/check-docs.mjs

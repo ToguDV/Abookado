@@ -13,6 +13,7 @@
 ```bash
 npm run build
 node scripts/check-links.mjs
+npm run check:docs
 ```
 
 ## Checklist
@@ -21,5 +22,5 @@ node scripts/check-links.mjs
 - [ ] One concern per PR — unrelated changes are separate PRs
 - [ ] `npm run build` green locally
 - [ ] Specimen added/updated if a component changed, README table updated
-- [ ] New or changed decision recorded in `docs/DECISIONS.md`
+- [ ] New or changed decision recorded in `docs/adr/`, and listed in the `docs/DECISIONS.md` index
 - [ ] Docs still true (`AGENTS.md`, `docs/*.md`) — a fact, one file
