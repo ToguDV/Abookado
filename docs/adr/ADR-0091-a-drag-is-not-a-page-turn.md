@@ -17,11 +17,11 @@ pagination.
 The Android WebView scrolls that viewport **by itself** while a selection handle is dragged. Readium
 has hit this twice: #325 was mitigated by PR #502, and the mitigation is `R2BasicWebView.onOverScrolled`
 returning early while `isSelecting` — which stops the app being *told* about the scroll, not the
-scroll. #746 and #765 were closed pointing at Chromium ([40889650]); the maintainer's position is
-that the fix has to come from the WebView (`isSelecting` is set from the page's own
-`selectionchange`, so the guard cannot even see the frame it would have to cancel). An offset left
-between two columns paints a strip with no text on it until the offset is snapped back, which is the
-blank frame; the handles are re-attached to a caret that moved with it.
+scroll. #746 is the same symptom, still open, and its answer is Chromium
+([40889650](https://issues.chromium.org/issues/40889650)): the fix has to come from the WebView.
+`isSelecting` is set from the page's own `selectionchange`, so the guard cannot even see the frame it
+would have to cancel. An offset left between two columns paints a strip with no text on it until it is
+snapped back, which is the blank frame; the handles are re-attached to a caret that moved with it.
 
 **Measured, and what was not.** The reported book (`El diario de un hombre decepcionado`) was opened
 on the emulator the host keeps for short visual checks, and the live resource was driven through the
@@ -78,5 +78,3 @@ a **new locator**, and the reader treated every report as a page turn.
   WebView itself.
 - **Pinned by `mobile/test/reader.test.ts`**: a report while `selecting` writes nothing, remembers
   nothing and is not followed, and the same report after the clear is a capture again.
-
-[40889650]: https://issues.chromium.org/issues/40889650
