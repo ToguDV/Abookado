@@ -57,8 +57,9 @@ jobs:
           docker=false
           desktop=false
           mobile=false
-          # anything that can change the bundle, the tokens, the types or the tooling
-          echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
+          # anything that can change the bundle, the tokens, the types, the tooling or
+          # the browser suite the smoke job runs
+          echo "$files" | grep -Eq '^(src/|app/|server/|shared/|public/|e2e/|scripts/|index\.html|components/|tailwind\.config\.js|postcss\.config\.js|tsconfig.*\.json|playwright\.config\.ts|vite\.config\.ts|package\.json|package-lock\.json|\.github/workflows/)' \
             && code=true || true
           # The deployment surface: the image and the harness that drives it —
           # plus every runtime source, because the image runs a bundle over a
@@ -121,6 +122,9 @@ jobs:
 
       - name: Server types
         run: npx tsc -p tsconfig.server.json
+
+      - name: E2E types
+        run: npx tsc -p tsconfig.e2e.json
 
       - name: Auth tests
         run: npm test
