@@ -10,6 +10,7 @@ import {
   buildDecorations,
   cfiSpineIndex,
   chapterFractionForLocator,
+  decorationTint,
   fractionForLocator,
   hrefWithoutFragment,
   locatorForCfi,
@@ -205,20 +206,93 @@ test('the phrase to search for is the opening of the excerpt, never one word', (
   )
 })
 
-test('decorations paint this dialect only: no bookmarks, no desktop CFIs', () => {
-  const groups = buildDecorations([
-    annotation('highlight'),
-    annotation('note', { kind: 'note', color: 'sand', note: 'a note' }),
-    annotation('bookmark', { kind: 'bookmark' }),
-    annotation('desktop', { dialect: 'cfi', cfi: 'epubcfi(/6/4!/4/2)' }),
-  ])
+test('decorations paint a row this copy can anchor: no bookmarks, no unplaceable CFI', () => {
+  const positions = [locator('ch1.xhtml', 1), locator('ch2.xhtml', 2)]
+  const groups = buildDecorations(
+    [
+      annotation('highlight'),
+      annotation('note', { kind: 'note', color: 'sand', note: 'a note' }),
+      annotation('bookmark', { kind: 'bookmark' }),
+      annotation('desktop', {
+        dialect: 'cfi',
+        cfi: 'epubcfi(/6/4!/4/2)',
+        excerpt: 'a passage the desktop marked',
+      }),
+      /* a chapter this copy of the book does not have */
+      annotation('far', { dialect: 'cfi', cfi: 'epubcfi(/6/40!/4)' }),
+      /* a CFI with nothing to anchor it to */
+      annotation('wordless', { dialect: 'cfi', cfi: 'epubcfi(/6/4!/4/2)', excerpt: null }),
+    ],
+    positions,
+    'epub',
+  )
 
   assert.equal(groups.length, 1)
   assert.deepEqual(
     groups[0]?.decorations.map((decoration) => decoration.id),
-    ['highlight', 'note'],
+    ['highlight', 'note', 'desktop'],
   )
   assert.equal(groups[0]?.decorations[1]?.extras?.note, 'a note')
+})
+
+test('a desktop CFI is painted by its excerpt, anchored to the chapter it names', () => {
+  const positions = [
+    locator('OEBPS/text/ch1.xhtml', 1),
+    locator('OEBPS/text/ch2.xhtml', 2),
+  ]
+  const desktop = annotation('desktop', {
+    kind: 'highlight',
+    dialect: 'cfi',
+    /* foliate's offsets after `!` are another layout's; the `/6/4` step is the
+       chapter both engines call `section` (ADR-0083, ADR-0090) */
+    cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:24)',
+    excerpt: '  the passage the desktop marked  ',
+    color: 'opal',
+  })
+
+  const [group] = buildDecorations([desktop], positions, 'epub')
+  const painted = group?.decorations[0]
+
+  assert.equal(painted?.id, 'desktop')
+  assert.equal(painted?.locator.href, 'OEBPS/text/ch2.xhtml')
+  assert.equal(painted?.locator.type, 'application/xhtml+xml')
+  /* the one thing both engines agree on is the words: Readium paints a
+     decoration by the locator's `text.highlight` in that chapter (ADR-0090) */
+  assert.deepEqual(painted?.locator.text, {
+    highlight: 'the passage the desktop marked',
+  })
+  assert.equal(painted?.style.tint, decorationTint('opal'))
+  assert.equal(painted?.extras?.excerpt, '  the passage the desktop marked  ')
+})
+
+test('a desktop row is not painted where a quote cannot place it', () => {
+  const pages = [locator('book.pdf', 1), locator('book.pdf', 2)]
+  const desktopPdf = annotation('pdf', {
+    dialect: 'cfi',
+    cfi: 'epubcfi(/6/4)',
+    excerpt: 'a passage on a page',
+  })
+  /* a PDF's positions are pages, and its navigator is no text surface to anchor
+     a quote to: the row is listed, never painted (gap 5, gap 6) */
+  assert.deepEqual(buildDecorations([desktopPdf], pages, 'pdf')[0]?.decorations, [])
+
+  /* a bookmark marks a place, not a passage */
+  const bookmark = annotation('bookmark', {
+    kind: 'bookmark',
+    dialect: 'cfi',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    excerpt: 'a passage',
+  })
+  const positions = [locator('ch1.xhtml', 1), locator('ch2.xhtml', 2)]
+  assert.deepEqual(buildDecorations([bookmark], positions, 'epub')[0]?.decorations, [])
+
+  /* no positions, no chapter to anchor the excerpt to */
+  const desktop = annotation('desktop', {
+    dialect: 'cfi',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    excerpt: 'a passage',
+  })
+  assert.deepEqual(buildDecorations([desktop], [], 'epub')[0]?.decorations, [])
 })
 
 test('a position label is the published position when there is one', () => {

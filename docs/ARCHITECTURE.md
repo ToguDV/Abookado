@@ -141,7 +141,9 @@ surface, not the publisher's details.
 - **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the default,
   every pre-existing row) or `'locator'` (migration 15, ADR-0066) — and the string stays in `cfi`,
   opaque to the server. The web writes CFIs, Android writes Readium locators, and no card names the
-  device that wrote a row (ADR-0083). What converges is `section`/`href` (matched as a resource, so
+  device that wrote a row (ADR-0083). Both clients paint the other's rows: the web derives a CFI from
+  a locator's selected text (ADR-0072, ADR-0076), the phone anchors a CFI's excerpt in its chapter
+  (ADR-0090). What converges is `section`/`href` (matched as a resource, so
   the derived ordinal is not the only witness — ADR-0087), the capture time and `chapterFraction`,
   the place inside the chapter and the only page scale both engines measure alike (ADR-0089). A
   resume is a chapter first: the web reopens a locator in the chapter its href names, placed by the
@@ -305,13 +307,14 @@ this list by number.
    shelf, and a full walk deletes the rows the library no longer has (ADR-0079).
 
 5. PDFs are read-only on Android: its PDF navigator exposes no selection, so a PDF gets bookmarks and
-   a standing notice rather than highlights or notes (ADR-0066). A desktop PDF annotation is a
-   locator-less CFI that client cannot paint either (gap 6).
+   a standing notice rather than highlights or notes (ADR-0066). It applies no decorations either, so
+   a desktop PDF highlight is placed by its page and never painted (gap 6).
 
-6. Annotations cross engines in one direction: a locator made on Android is listed and painted on the
-   web, by finding its selected text in its chapter and deriving a CFI in memory (ADR-0072), while a
-   CFI made on the web is placed on the phone by its spine item, jumping to its excerpt and unpainted.
-   That stays until a CFI→locator mapping exists (ADR-0083).
+6. Annotations cross engines in both directions for an EPUB: a locator made on Android is listed and
+   painted on the web, by finding its selected text in its chapter and deriving a CFI in memory
+   (ADR-0072, ADR-0076), and a CFI made on the web is placed on the phone by its spine item and
+   painted at its excerpt, because Readium resolves a decoration by its quote (ADR-0083, ADR-0090).
+   A PDF is the exception above: no text surface, no paint.
 
 7. AZW3 on Android: Readium here opens EPUB and PDF, and the route answers *AZW3 can only be read on
    the desktop app* (ADR-0066). The web reader still opens it over foliate-js.

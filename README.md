@@ -106,7 +106,7 @@ A CFI is never reused across books (ADR-0010, ADR-0022).
 
 The Android reader writes positions in a second dialect, so the phone and the laptop still share
 one shelf on the same book; the rules are one place, [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
-§ *The reader*, with ADR-0066, ADR-0083, ADR-0086 and ADR-0089.
+§ *The reader*, with ADR-0066, ADR-0083, ADR-0086, ADR-0089 and ADR-0090.
 
 ### The Android app
 
@@ -124,8 +124,10 @@ web's `httpOnly` cookie untouched (ADR-0065).
 
 Reading is Readium's navigator: native selection with Moss, Sage, Sand, Opal and Note as
 decorations, TOC jumps, and size, line height and light/sepia/dark persisted on the device
-(`expo-sqlite/kv-store`). Progress debounces 900 ms, flushes on background and unmount, and opening
-writes nothing (ADR-0072). A PDF is **read-only** — Android's PDF navigator exposes no selection —
+(`expo-sqlite/kv-store`). A highlight or note made in the desktop reader is painted here too: the
+chapter its CFI names and its excerpt are the anchor (ADR-0090). Progress debounces 900 ms, flushes
+on background and unmount, and opening writes nothing (ADR-0072). A PDF is **read-only** — Android's
+PDF navigator exposes no selection —
 under the standing notice *PDFs are read-only on Android. Highlights and notes live in the desktop
 app*, with bookmarks in both formats; AZW3's route answers *AZW3 can only be read on the desktop
 app* (ADR-0066).
