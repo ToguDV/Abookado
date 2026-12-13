@@ -257,6 +257,10 @@ measurements; these are the rules an agent breaks by not knowing them.
 - **A drag is not a page turn.** While the phone holds a text selection the engine reports the
   viewport moving under the handle as a new locator; it is neither followed nor captured, and the
   selection is tracked in a ref so a drag renders nothing (ADR-0091).
+- **`react-native-readium` is patched, and the patch is load-bearing.** `mobile/patches/` carries
+  the selection-scroll guard the reader installs into every page; a `postinstall` applies it, the
+  mobile suite reads the script out of the patched source, and a re-install without the patch is a
+  red build, not a quiet regression (ADR-0093, `mobile/patches/README.md`).
 - **A stored row is one dialect; never interpret one engine's position string as the other's.**
   The dialect, the columns and how a resume crosses engines are `docs/ARCHITECTURE.md` § The reader
   (ADR-0066, ADR-0084, ADR-0086, ADR-0087, ADR-0089).

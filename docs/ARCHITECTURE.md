@@ -325,10 +325,10 @@ this list by number.
    position — an end-of-exchange convergence in the e2e, not an exact resume. The other half is
    `chapterFraction` (ADR-0089).
 
-9. Dragging a selection handle in a paginated EPUB blanks the page for a frame or two, repeatedly:
-   the Android WebView scrolls its own viewport, and a resource laid out as CSS columns paints a gap
-   mid-column until the offset is snapped back. It is Chromium's
-   ([40889650](https://issues.chromium.org/issues/40889650), reported to Readium as #325, #746 and
-   #765), it is intermittent, and the app cannot cancel the scroll — `isSelecting` only stops Readium
-   being told about it. What the app owns is fixed: a drag writes no position and does not repaint the
-   reader's chrome (ADR-0091). A software-rendered emulator is not a witness; it needs a device.
+9. A selection handle stops at the page edge on Android, by design: the Android WebView scrolls its
+   own viewport while a handle is dragged, and a resource laid out as CSS columns paints the gap
+   between two columns for a frame or two. Chromium's
+   ([40889650](https://issues.chromium.org/issues/40889650), reported to Readium as #325, #746, #765),
+   and `isSelecting` only stops Readium being told about the scroll. The app no longer follows or
+   captures a dragged offset (ADR-0091), and the patched reader page pins its own offset during the
+   drag (ADR-0093, `mobile/patches/`), so the caret cannot leave the column.
