@@ -1078,6 +1078,8 @@ type FakeStore = {
   creates: QueuedCreate[]
   deletes: QueuedDelete[]
   positions: Map<number, ReadingProgress>
+  /** The local row each pass left, by annotation id. */
+  rows: Map<string, ReaderAnnotation>
   settled: string[]
   live: string[]
   gone: string[]
@@ -1090,6 +1092,7 @@ function fakeStoreState(overrides: Partial<FakeStore> = {}): FakeStore {
     creates: [],
     deletes: [],
     positions: new Map<number, ReadingProgress>(),
+    rows: new Map<string, ReaderAnnotation>(),
     settled: [],
     live: [],
     gone: [],
@@ -1120,9 +1123,10 @@ function fakeStore(state: FakeStore): QueueStore {
     deleteQueuedDelete: async (_db, bookId, id) => {
       state.deletes = state.deletes.filter((entry) => entry.bookId !== bookId || entry.id !== id)
     },
-    commitAnnotationSent: async (_db, sent) => {
+    commitAnnotationSent: async (_db, sent, answer) => {
       state.settled.push(sent.id)
       state.creates = state.creates.filter((entry) => entry.id !== sent.id)
+      state.rows.set(sent.id, answer)
     },
     commitAnnotationLive: async (_db, entry) => {
       state.live.push(entry.id)
@@ -1133,10 +1137,12 @@ function fakeStore(state: FakeStore): QueueStore {
           ? { ...queued, annotation: entry.annotation, live: true }
           : queued,
       )
+      state.rows.set(entry.id, entry.annotation)
     },
     commitAnnotationGone: async (_db, entry) => {
       state.gone.push(entry.id)
       state.creates = state.creates.filter((queued) => queued.id !== entry.id)
+      state.rows.delete(entry.id)
     },
     commitAnnotationRemoved: async (_db, entry) => {
       state.removed.push(entry.id)
@@ -1180,7 +1186,11 @@ function fakeApi(calls: string[], overrides: Record<string, unknown> = {}): ApiC
       patch: { note?: string },
     ) => {
       calls.push(`patch:${bookId}:${annotationId}:${patch.note ?? ''}`)
-      return annotation(annotationId, 0, { bookId, note: patch.note ?? null })
+      /* the port answers the row and whether the capture won, not a bare row */
+      return {
+        annotation: annotation(annotationId, 0, { bookId, note: patch.note ?? null }),
+        applied: true,
+      }
     },
     deleteAnnotation: async (bookId: number, annotationId: string) => {
       calls.push(`delete:${bookId}:${annotationId}`)
@@ -1278,6 +1288,61 @@ test('an edit that lands inside the create marks it live before its patch is sen
   const replayCalls: string[] = []
   await flushAllQueues(queues, NO_DB, fakeApi(replayCalls))
   assert.deepEqual(replayCalls, ['patch:1:a:second'])
+  assert.deepEqual(state.creates, [])
+})
+
+test('a create whose answer was lost replays as a patch and keeps the edit made meanwhile', async () => {
+  /* the first POST reached the library carrying 'first' and its answer never
+   * came back (the 20 s request timeout, or the process killed inside it), so
+   * the entry stayed a create; the owner then edited the note to 'second'
+   * through *Edit note*, which writes the queue entry and nothing else */
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'second' }))],
+  })
+  const calls: string[] = []
+  /* the library still holds the row that first POST made: a POST of a live id
+   * answers with the stored copy and updates nothing */
+  const api = fakeApi(calls, {
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, {
+        bookId,
+        note: 'first',
+      })
+    },
+  })
+
+  await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  /* the difference against the answer is the patch this entry still owes: read
+   * as "nothing changed", it settles the entry and puts the stale words back
+   * over the owner's, which exist nowhere else (ADR-0073) */
+  assert.deepEqual(calls, ['create:1:a', 'patch:1:a:second'])
+  assert.equal(state.rows.get('a')?.note, 'second')
+  assert.deepEqual(state.creates, [])
+})
+
+test('a create the library answered with the copy that was sent settles on one call', async () => {
+  const state = fakeStoreState({
+    creates: [queuedCreate(annotation('a', 100, { note: 'first' }))],
+  })
+  const calls: string[] = []
+  const api = fakeApi(calls, {
+    createAnnotation: async (bookId: number, request: { id?: string; createdAt?: number }) => {
+      calls.push(`create:${bookId}:${request.id ?? 'minted'}`)
+      return annotation(request.id ?? 'minted', request.createdAt ?? 0, {
+        bookId,
+        note: 'first',
+      })
+    },
+  })
+
+  await flushAllQueues(fakeStore(state), NO_DB, api)
+
+  /* the answer is the row that was sent: nothing is owed, so the pass is one
+   * create and no patch */
+  assert.deepEqual(calls, ['create:1:a'])
+  assert.equal(state.rows.get('a')?.note, 'first')
   assert.deepEqual(state.creates, [])
 })
 

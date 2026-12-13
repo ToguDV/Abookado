@@ -21,6 +21,7 @@
  * would store belong to the library being left (ADR-0073).
  */
 import type { SQLiteDatabase } from 'expo-sqlite'
+import type { ReaderAnnotation, UpdateAnnotationRequest } from '../../../shared/reader.ts'
 import type { ApiClient } from '../api.ts'
 import {
   captureOfProgress,
@@ -31,6 +32,7 @@ import {
   isSameStoreGeneration,
   type AnnotationFlushResult,
   type ProgressFlushResult,
+  type QueuedCreate,
   type QueueSender,
 } from './queue.ts'
 import type * as Store from './store.ts'
@@ -76,6 +78,36 @@ const EMPTY_PROGRESS: ProgressFlushResult = { sent: 0, dropped: [], unauthorized
 
 function isCurrent(options: FlushOptions): boolean {
   return isSameStoreGeneration(options.generation, options.currentGeneration())
+}
+
+/**
+ * The patch a lost create answer still owes: the words this phone queued
+ * against the row the library answered with.
+ *
+ * A create whose request reached the library and whose answer never came back
+ * (a request timeout, a process killed inside it) leaves the entry a create
+ * while the row is live on the library; the next replay is a POST of a live id,
+ * which `server/reader/repository.ts` answers with the stored — older — copy
+ * and updates nothing. Read as "nothing changed", the owner's edit made
+ * meanwhile is deleted with the entry and covered by that copy (ADR-0073).
+ *
+ * `null` when the answer is the row that was sent, so a create the library
+ * stored as sent costs one call, not two. A note the server trimmed reads as a
+ * difference once: the PATCH settles on the same pass, because
+ * `commitAnnotationSent` compares the sent entry with the unchanged queued one,
+ * and the patch carries no `updatedAt`, so it wins last-write-wins — the same
+ * exposure the live path already accepts.
+ */
+function createPatchFromAnswer(
+  queued: QueuedCreate,
+  stored: ReaderAnnotation,
+): UpdateAnnotationRequest | null {
+  const patch: UpdateAnnotationRequest = {}
+  const note = queued.annotation.note ?? ''
+  /* `null` and an empty note are both the cleared one on the wire */
+  if (note !== (stored.note ?? '')) patch.note = note
+  if (queued.annotation.color !== stored.color) patch.color = queued.annotation.color
+  return Object.keys(patch).length > 0 ? patch : null
 }
 
 function senderFor(api: ApiClient): QueueSender {
@@ -147,7 +179,15 @@ export async function flushQueuedAnnotations(
        * the create would answer with the older copy and leave the new text on
        * this phone, unsent and unmarked (ADR-0073). */
       const queued = await queues.getQueuedCreate(db, entry.id)
-      const patch = createPatchFromQueue(entry, queued)
+      /* A create whose answer was lost left a live row on the library and a
+       * create in this queue: the entry was never marked live, because the
+       * only place that does it is this hook. Its answer is therefore the
+       * *stored* copy, not the row that was sent, and the difference against
+       * the queued entry is the patch still owed — the edit the owner made
+       * meanwhile exists nowhere else (ADR-0073). */
+      const patch =
+        createPatchFromQueue(entry, queued) ??
+        (queued === null ? null : createPatchFromAnswer(queued, stored))
       if (patch === null) {
         /* no newer copy: this answer settles the entry */
         await queues.commitAnnotationSent(db, entry, stored)
