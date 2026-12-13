@@ -1,8 +1,9 @@
 # Load tests
 
 What the containerised deployment does under a ceiling, measured rather than guessed. The numbers
-this harness produced are in [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#deployment-docker);
-this file is how to reproduce them.
+this harness produced are in
+[`docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md#measured-on-the-deployment); this file is how to
+reproduce them.
 
 Nothing here is part of the app or its build: these scripts drive the HTTP surface from outside and
 never import the server. Node only (no k6, no ab beyond the two static checks below), and every

@@ -2,8 +2,9 @@
 
 The work that is left, in the order I would do it. `ARCHITECTURE.md` § *Known gaps* says **what** is
 missing and why; this file only decides **when**, so an entry cites a gap by number instead of
-restating it. `DECISIONS.md` holds the reasons behind what already shipped — nothing below is
-decided yet, and an item that changes a decision carries its ADR in the same branch.
+restating it. `docs/adr/` holds the reasons behind what already shipped (the index is
+`DECISIONS.md`) — nothing below is decided yet, and an item that changes a decision carries its ADR
+in the same branch.
 
 How to use it: one item, one branch, one PR (`AGENTS.md`). Take the top item unless something
 breaks; the order is a judgement about return, not a promise to finish in sequence. An item is done
@@ -49,10 +50,10 @@ none of it is mistaken for done:
   first-open Gatekeeper) and the `.exe` on a real Windows machine (per-user install, shortcuts)
   once. CI builds both; nobody has run either on its own OS yet.
 - **Check the touch paths on a real WebKit device.** On iPhone/iPad Safari: long-press to
-  select, lift the finger (the ordering gap 6 was measured in a harness, and the fix is
+  select, lift the finger (the ordering defect was measured in a harness, and the fix is
   verified in headless Chromium only), drag a handle and tap a colour while it settles, open
   the palette and press Escape with it unfocused. While there, open a two-page-spread
-  pre-paginated EPUB at a zoom ≠ 100% and select text — gap 7's fix is verified on a
+  pre-paginated EPUB at a zoom ≠ 100% and select text — that fix is verified on a
   single-page fixture in Chromium, and both derivations are per-frame but unmeasured on
   WebKit layout. `offsetWidth` under a CSS transform in a shadow iframe is the one assumption
   only a device can confirm. The magnifier a phone shows while a selection handle is dragged
