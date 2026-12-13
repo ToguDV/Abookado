@@ -329,3 +329,12 @@ reflection, and the release APK then crashes on entering the reader (`NoSuchMeth
 `ReaderViewModel(Publication, Locator)`) while debug never reproduces it. `mobile/app.json` carries
 the keeps — `-keep class com.reactnativereadium.** { *; }` and `-keep class org.readium.** { *; }` —
 and they stay until a signed release build proves the reader opens without them (ADR-0067).
+
+### Channel builds
+
+A build for the phone that is not a release: `gh workflow run nightly.yml --ref <branch>` (the
+workflow must be on `main` first, and the ref carries its own copy). It signs with the release key
+through the same `npm run android:release` recipe, so it installs over the current app and keeps
+its data, and it uploads `library-android-channel-<sha7>` for 14 days instead of publishing.
+`versionCode` stays the one `package.json` derives: a run number would outrank the next real
+release, and Android would refuse it as a downgrade (ADR-0094).

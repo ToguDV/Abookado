@@ -124,3 +124,4 @@ decision gets the next number and a new file, then a row here.
 | [ADR-0091](./adr/ADR-0091-a-drag-is-not-a-page-turn.md) | 2026-12-13 | Accepted | A drag is not a page turn |
 | [ADR-0092](./adr/ADR-0092-lax-is-the-csrf-control.md) | 2026-12-13 | Accepted | No CSRF token, and `SameSite=Lax` is the control |
 | [ADR-0093](./adr/ADR-0093-a-patched-page-pins-itself.md) | 2026-12-13 | Accepted | A patched page pins itself while a selection is dragged |
+| [ADR-0094](./adr/ADR-0094-channel-builds-are-not-releases.md) | 2026-12-13 | Accepted | Channel builds are not releases |

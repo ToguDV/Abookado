@@ -321,6 +321,8 @@ Every gate that owns the change is green, locally and in CI.
 - **Signed release** — `npm run android:release` actually opened, on a physical device or a GitHub
   runner's emulator, when signing, ProGuard/R8 or native reader code changed: the release-only crash
   in ADR-0067 is invisible to every other check; a local emulator opening never counts (ADR-0068).
+  A branch can be opened on the phone before a tag through the channel workflow (`nightly.yml`), which
+  is signed with the same key (ADR-0094).
 - **Shell** — `npm run desktop:check` when `electron/` or `shared/desktop.ts` changed, and
   `npm run desktop:assets` still builds when `desktop/` or a component it uses changed; packaging
   is `release.yml`'s job on a `v*.*.*` tag from the merged commit, and PR CI builds the two bundles
