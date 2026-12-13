@@ -12,11 +12,12 @@
  *
  * It reports by default: the table is the authority, but a file the table does
  * not name is only garbage if nothing is importing, which is why `--delete`
- * leaves a blob younger than `ORPHAN_MIN_AGE_MS` alone. Run it with the server
- * stopped when you want the list to be exactly the library.
+ * leaves a blob younger than `ORPHAN_MIN_AGE_MS` alone and re-reads the table
+ * just before it unlinks. Run it with the server stopped when you want the list
+ * to be exactly the library.
  */
-import { findOrphans, reclaimable } from '../catalogue/orphans.ts'
-import { createStorage, removeFiles } from '../catalogue/storage.ts'
+import { findOrphans, reclaimOrphans } from '../catalogue/orphans.ts'
+import { createStorage } from '../catalogue/storage.ts'
 import { loadConfig } from '../config.ts'
 import { openDatabase } from '../db.ts'
 
@@ -54,22 +55,19 @@ async function main() {
     }
 
     const now = Date.now()
-    const doomed = report.orphans.filter((orphan) => reclaimable(orphan, now))
-    const young = report.orphans.length - doomed.length
-
-    const failures = await removeFiles(
-      storage,
-      doomed.map((orphan) => orphan.path),
-    )
+    const result = await reclaimOrphans({ db, storage, now })
 
     console.log(
-      `removed ${doomed.length - failures.length} orphaned files ` +
-        `— ${kb(doomed.reduce((sum, orphan) => sum + orphan.bytes, 0))} back`,
+      `removed ${result.removed} orphaned files ` +
+        `— ${kb(result.bytes)} back`,
     )
-    if (young > 0) {
-      console.log(`${young} left alone: new enough to be an import still landing`)
+    if (result.claimed > 0) {
+      console.log(`${result.claimed} left alone: a row names the path by the time it is re-read`)
     }
-    for (const failure of failures) {
+    if (result.young > 0) {
+      console.log(`${result.young} left alone: new enough to be an import still landing`)
+    }
+    for (const failure of result.failures) {
       console.log(`could not remove ${failure.path} (${failure.code})`)
     }
   } finally {

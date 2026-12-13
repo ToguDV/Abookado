@@ -16,7 +16,7 @@
 import { readdir, stat } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import type { Db } from '../db.ts'
-import { absolutePath, type Storage } from './storage.ts'
+import { absolutePath, removeFiles, type RemoveFailure, type Storage } from './storage.ts'
 
 export type OrphanBlob = {
   /** POSIX-relative, the way `book` stores a path */
@@ -46,9 +46,8 @@ export function reclaimable(blob: OrphanBlob, now = Date.now()): boolean {
   return now - blob.modifiedAt >= ORPHAN_MIN_AGE_MS
 }
 
-export async function findOrphans(options: { db: Db; storage: Storage }): Promise<OrphanReport> {
-  const { db, storage } = options
-
+/** Every path a row names, read fresh: the table is the authority. */
+function referencedPaths(db: Db): Set<string> {
   const rows = db.prepare('select path, cover_path, custom_cover_path from book').all() as Array<{
     path: string
     cover_path: string | null
@@ -61,6 +60,12 @@ export async function findOrphans(options: { db: Db; storage: Storage }): Promis
       if (path) referenced.add(path)
     }
   }
+  return referenced
+}
+
+export async function findOrphans(options: { db: Db; storage: Storage }): Promise<OrphanReport> {
+  const { db, storage } = options
+  const referenced = referencedPaths(db)
 
   const found = [
     ...(await listFiles(storage, storage.booksDir, 'books')),
@@ -75,6 +80,72 @@ export async function findOrphans(options: { db: Db; storage: Storage }): Promis
     scanned: found.length,
     orphans,
     bytes: orphans.reduce((sum, file) => sum + file.bytes, 0),
+  }
+}
+
+export type ReclaimResult = {
+  /** blobs whose unlink succeeded */
+  removed: number
+  /** what those blobs occupied */
+  bytes: number
+  /** left alone because a row names the path by the time of the re-read */
+  claimed: number
+  /** left alone because the blob is too new to be garbage */
+  young: number
+  failures: RemoveFailure[]
+}
+
+/**
+ * Deletes the blobs no row names, re-checking immediately before the unlink.
+ *
+ * `--delete` cannot act on the list it just read: an import renames its bytes
+ * into place and inserts the row after, so a pass that reads the table and
+ * then unlinks takes away the file of a book that was committed in between —
+ * and because uploads dedupe by hash, that book could not be re-uploaded to
+ * repair it (ADR-0075). The table is re-read and every age is re-statted
+ * after the listing and before `removeFiles`, so the only paths this pass
+ * touches are ones nothing names and nothing just wrote.
+ */
+export async function reclaimOrphans(options: {
+  db: Db
+  storage: Storage
+  now?: number
+}): Promise<ReclaimResult> {
+  const { db, storage } = options
+  const now = options.now ?? Date.now()
+
+  const report = await findOrphans({ db, storage })
+  const doomed = report.orphans.filter((orphan) => reclaimable(orphan, now))
+  let young = report.orphans.length - doomed.length
+
+  /* the re-read: a row committed since the listing keeps its bytes */
+  const referenced = referencedPaths(db)
+  const unclaimed = doomed.filter((orphan) => !referenced.has(orphan.path))
+  const claimed = doomed.length - unclaimed.length
+
+  /* and the age guard is re-read too: an import landing the same window over
+     bytes that were old a moment ago must not lose them either */
+  const live: OrphanBlob[] = []
+  for (const orphan of unclaimed) {
+    const stats = await stat(absolutePath(storage, orphan.path)).catch(() => null)
+    if (stats && !reclaimable({ ...orphan, modifiedAt: stats.mtimeMs }, now)) {
+      young += 1
+      continue
+    }
+    live.push(stats ? { ...orphan, bytes: stats.size, modifiedAt: stats.mtimeMs } : orphan)
+  }
+
+  const failures = await removeFiles(
+    storage,
+    live.map((orphan) => orphan.path),
+  )
+
+  return {
+    removed: live.length - failures.length,
+    bytes: live.reduce((sum, orphan) => sum + orphan.bytes, 0),
+    claimed,
+    young,
+    failures,
   }
 }
 
