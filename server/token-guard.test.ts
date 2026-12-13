@@ -69,6 +69,26 @@ test('a .tsx with no colour literal passes the guard', () => {
   assert.equal(status, 0, output)
 })
 
+/* A `#` is not a colour on its own: an anchor id, an SVG fragment and an issue
+ * number all look like one, and a guard that reds them gets switched off. */
+test('a hash that paints nothing is not a colour literal', () => {
+  const lines = [
+    probe(`href="#add"`),
+    probe(`dangerouslySetInnerHTML={{ __html: '<rect clipPath="url(#fade)" />' }}`),
+    probe(`data-note="see #1234"`),
+  ]
+  for (const files of lines) {
+    const { status, output } = runGuard(files)
+    assert.equal(status, 0, output)
+  }
+})
+
+test('a colour in a border shorthand is still a literal', () => {
+  const { status, output } = runGuard(probe(`style={{ borderTop: '1px solid #fff' }}`))
+  assert.equal(status, 1, output)
+  assert.match(output, /inline hex/)
+})
+
 /* ---------------------------------------------- reading-theme preview -- */
 
 const css = (block: string) => ({ 'src/index.css': `@layer components {\n${block}\n}\n` })
@@ -84,6 +104,35 @@ test('a reading-theme preview may not paint from a mode-varying token', () => {
 test('a reading-theme preview painted from its reader token passes', () => {
   const { status, output } = runGuard(
     css('  .reader-preview-x {\n    background-color: var(--reader-paper-bg);\n    color: var(--reader-paper-ink);\n  }'),
+  )
+  assert.equal(status, 0, output)
+})
+
+test('a shared selector list does not hide a preview', () => {
+  const { status, output } = runGuard(
+    css('  .reader-preview-x, .paper-swatch {\n    background-color: var(--page);\n  }'),
+  )
+  assert.equal(status, 1, output)
+  assert.match(output, /reader-preview-x/)
+})
+
+test('a preview descendant selector is the preview too', () => {
+  const { status, output } = runGuard(
+    css('  .reader-preview-x .swatch {\n    color: var(--page);\n  }'),
+  )
+  assert.equal(status, 1, output)
+})
+
+test('a focus ring on a preview is not the previews colour', () => {
+  const { status, output } = runGuard(
+    css('  .reader-preview-x {\n    outline: 2px solid var(--focus);\n  }'),
+  )
+  assert.equal(status, 0, output)
+})
+
+test('a token read through rgb() is a reader token', () => {
+  const { status, output } = runGuard(
+    css('  .reader-preview-x {\n    background: rgb(var(--reader-paper-bg));\n  }'),
   )
   assert.equal(status, 0, output)
 })

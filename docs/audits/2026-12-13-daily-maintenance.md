@@ -6,9 +6,10 @@ the code does not keep, work that can be lost or corrupted, a guard that does no
 says it guards. Style preferences are out of scope; so is anything no gate could express as a
 test.
 
-**Result.** 33 findings raised, 15 refuted by its own skeptics without a fix, 3 duplicates of
-another finding, 15 fixed with a regression test that was red before the change and green after.
-One of those 15 was surfaced not by an auditor but by a skeptic, while refuting something else.
+**Result.** 33 findings raised: 15 refuted by their own skeptics without a fix, 2 duplicates of
+another finding, 16 adopted. Those 16 became 15 changes (the two CSRF findings are one correction),
+and a 16th defect was surfaced by a skeptic while refuting something else. Each change carries a
+regression test that was red before it and green after.
 
 A finding was only filed with a command whose output showed it. A fix was only filed with a test
 that failed on the code before it. Both directions are below.
@@ -39,18 +40,25 @@ request timeout, or the app killed inside it), the entry stayed a create while t
 the row. Editing the note then wrote the queue entry and nothing else; the next flush replayed it
 as a POST, `server/reader/repository.ts` answered with the stored, older row, the comparison saw
 no change, and `commitAnnotationSent` deleted the entry and wrote the old words over the local
-row. The owner's text existed nowhere, with no pending badge and nothing counted in the refusals.
-ADR-0073 states the rule this broke: an entry the library already holds replays as a patch, never
-as a second create.
+row. The text existed nowhere, with no pending badge and nothing counted in the refusals. ADR-0073
+states the rule this broke: an entry the library already holds replays as a patch.
 
-Fixed by comparing the library's answer with the queued copy as well as with the sent one, so the
-existing live path (mark live, then `PATCH`) runs. Regression test:
-`mobile/test/offline.test.ts` "a create whose answer was lost replays as a patch and keeps the
-edit made meanwhile", plus "a create the library answered with the copy that was sent settles on
-one call" so the fix does not cost a second request per create.
+The fix turns the answer into a patch, but only one it can *order*: a queued copy that is strictly
+newer than the row's own content capture is an edit the library has not heard, and it goes out as
+a PATCH carrying that capture, so the server's forward-only rule decides between this phone and a
+device that edited later (ADR-0040, ADR-0078). That needed a field the row already stored but the
+wire withheld: `ReaderAnnotation.capturedAt`, now read back beside the progress capture. Without
+it, three different situations look identical — the server's own note normalisation, this phone's
+edit, and another device's newer edit — and the naive fix sent this phone's stale copy over the
+desktop's newer one, leaving the newer device's capture on text it no longer described.
+
+Regression tests: `mobile/test/offline.test.ts` "a create whose answer was lost replays as a patch
+and keeps the edit made meanwhile", "a note the library normalised is not a second write" (one
+create, no patch), "an edit another device captured later is not overwritten", and the wire's own
+`server/reader.test.ts` "an annotation created with a capture answers with it".
 
 ```bash
-npm --prefix mobile test      # 121 pass after; the new test's call list was ['create:a'] before
+npm --prefix mobile test      # 123 pass; before the fix the first test's call list was ['create:a']
 ```
 
 ### A cover was rewritten in place, so a GET could serve a fragment of the jacket
@@ -68,6 +76,13 @@ Fixed at both call sites. Regression test: `server/cover.test.ts` "rewriting a j
 file, so no reader sees a truncated one" asserts the stored path's inode changes across two PUTs
 (the deterministic form of the race) and that the bytes are whole.
 
+A first cut of this fix hoisted the tag and the policy above the read that can fail, which made the
+route's own "the file vanished" `404` carry the jacket's `ETag` and a 24-hour `private` policy — a
+cacheable error a client would revalidate to a `304` for the rest of the day, defeating the instance
+hook's "an error is never cacheable". Caught in review; the pair now goes on the `304` branch and on
+the success path only, and `server/cover.test.ts` "a jacket whose file vanished answers a 404 nothing
+may cache" holds it.
+
 ```bash
 npx tsx --test server/cover.test.ts
 ```
@@ -80,11 +95,15 @@ inserted its row in between left a committed book whose file the pass deleted an
 because uploads dedupe by SHA-256, re-uploading could not repair it. `server/catalogue/orphans.ts`
 described this hazard in its own comment.
 
-Fixed by moving the delete step into `reclaimOrphans`, which recomputes the list, re-reads every
-path a row names, re-stats each age, and only then unlinks; the script prints what it left alone
-and why. Regression tests: `server/gc.test.ts` "a blob whose import commits after the listing is
-not deleted" and "a blob no row names and old enough is still removed" (so the fix does not simply
-disable deletion).
+A first cut re-read the table just before the unlink, which narrows the window without closing it —
+review reproduced a commit landing between that read and the unlink, and the file was still gone. The
+delete step now has two phases: `reclaimOrphans` stages each candidate into `tmp/` with a rename,
+re-reads the table, renames back anything a row names now, and unlinks only its own staged copies.
+An import that commits at any point after the staging writes onto a path this pass no longer holds,
+so the unlink cannot take its bytes. Regression tests: `server/gc.test.ts` "a blob whose import
+commits after the listing is not deleted", "a row committed while the pass is staging gets its bytes
+back" (which asserts the path is already free at the re-read), and "a blob no row names and old
+enough is still removed" (so the fix does not simply disable deletion).
 
 ```bash
 npx tsx --test server/gc.test.ts
@@ -119,8 +138,11 @@ budget per guess, and each guess is one scrypt call on a one-core box, while fou
 promise ten failures per address.
 
 Fixed with `clientAddress(request, trustProxy)`: with a proxy configured the key is the rightmost
-forwarded entry — the address that proxy appended, since both documented deployments put exactly
-one proxy in front — and with no proxy it is the socket address and the header is ignored. Not
+forwarded entry — the address that proxy appended — and with no proxy it is the socket address and
+the header is ignored. Review showed this is only right for a proxy that *appends*: a hand-written
+`X-Forwarded-For: $remote_addr, $http_x_forwarded_for` prepends, and then the rightmost entry is the
+client's own again. The deployment recipe now carries the `proxy_set_header` line and says what a
+second proxy or a missing header does to the budget. Not
 `trustProxy: <number>`, which fastify 5.12.8 treats as `false` and would key every client on the
 proxy container. Regression tests in `server/auth.test.ts`: a rotated leftmost entry still hits
 `429` on the fourth attempt with exactly one row keyed `203.0.113.9`; without a trusted proxy an
@@ -187,20 +209,27 @@ What each one was, in one line:
 
 - **The inline-colour rule matched one spelling.** `#[0-9A-Fa-f]{6}` saw `#1B211B` and not `#fff`
   or `#1B211BFF`, so a documented invariant ("hex fails the token guard", ADR-0001) let two
-  spellings through. Widened to 3–8 digits, with no `.ts`/`rgb()` scope creep — no document
-  promises those. Guarded by `server/token-guard.test.ts`, which runs the real script against a
-  fixture tree and asserts its exit status for each spelling.
+  spellings through. A first cut widened the pattern to a bare `#` plus three to eight hex
+  characters, which review broke immediately: `href="#add"`, an SVG `url(#fade)` and a `#1234` in a
+  comment are not colours and all became failures. The literal now has to stand where a colour goes,
+  beside a property that paints one (`color`, `background`, `border…`, `fill`, `stroke`, a shadow),
+  with no `.ts`/`rgb()` scope creep — no document promises those. Guarded by
+  `server/token-guard.test.ts`, which runs the real script against a fixture tree and asserts its
+  exit status for each spelling and for the three hashes that paint nothing.
 - **The settings swatch for the paper theme painted from a mode-varying token.** The reading-theme
   comment says these previews keep their colour in both themes, but `.reader-preview-paper` read
   `--page`/`--ink`, which `.dark` redefines, while the reader paints paper from `--reader-paper-*`.
   In dark mode the swatch showed a page the reader would never paint. All three previews now read
   their `--reader-<theme>-*` token, and the guard rejects a block that reaches for a surface token.
-  This one came from a skeptic's correction while refuting a different finding.
+  This one came from a skeptic's correction while refuting a different finding. Its first rule
+  matched one shape and flagged focus rings; review showed it missed a shared selector list, a
+  descendant selector and a pseudo-element, so it now reads any block whose selector list names a
+  preview and only the properties that paint.
 
 ## Refuted
 
-Fifteen findings were refuted after reproduction, and three more were duplicates of a finding
-above. The reasons matter as much as the fixes: each one is a claim that reads like a defect and
+Fifteen findings were refuted after reproduction, and two more were duplicates of a finding above
+(their rows stay, marked *filed twice*). The reasons matter as much as the fixes: each one is a claim that reads like a defect and
 is not one.
 
 | Finding | Why it was not a defect |
@@ -227,13 +256,25 @@ is not one.
 
 | Gate | Before | After |
 | --- | --- | --- |
-| `npm run check:docs` | 14 failures | 0 (2509 checks) |
+| `npm run check:docs` | 14 failures | 0 (2545 checks) |
 | `npm run check:tokens` | pass, with two holes | pass, holes closed |
-| `npm test` | 174 pass | 186 pass |
-| `npm run test:mobile` | 119 pass | 121 pass |
+| `npm test` | 174 pass | 195 pass |
+| `npm run test:mobile` | 119 pass | 123 pass |
 | `npm run typecheck` | pass | pass |
 | `npm run typecheck:mobile` | pass | pass |
 | `npm run build` | pass | pass |
+
+## What this did not close
+
+- A write that crashes between `tmp/` and its rename leaves a file no pass collects: `gc` walks
+  `books/` and `covers/`, and since covers are now staged there too, ADR-0075's known-gap sentence
+  ("a crashed upload") is narrower than the tree. Reported, not fixed — collecting `tmp/` is a
+  change to `gc`'s contract, not a bug fix.
+- The throttle key is right for the deployment this repository documents (one proxy, appending).
+  Two proxies share a budget, and a prepending proxy hands the client its own key; both are now
+  stated where the owner configures the proxy, and neither fails loudly.
+- `writeBytes` (server/catalogue/storage.ts) is now used by tests only, since both cover call sites
+  moved to `replaceBytes`. Left in place: it is the primitive a fixture plants bytes with.
 
 ## Reproducing
 

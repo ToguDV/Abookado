@@ -10,6 +10,12 @@ cross-site HTML form sends with no preflight at all, so the JSON argument never 
 routes that upload bytes. The decision is right; the sentence arguing for it is not, and a reader
 of `docs/API.md` would have trusted a protection the API does not have.
 
+**Evidence.** The two routes an old sentence could not cover are the only ones that take a
+non-JSON body: `POST /api/books` (`server/catalogue/routes.ts`, the `isMultipart()` check before the
+stream) and `PUT /api/books/:id/cover` (the same check beside the image). Both sit behind the session
+guard, so a cross-site form's POST arrives without the cookie and is answered `401` before the body
+is read. `grep -rn "isMultipart()" server/` is the check that keeps the count at two.
+
 **Decision.** The API carries no CSRF token. What stops a cross-site write is the cookie's
 `SameSite=Lax` and nothing else: a browser attaches it to a top-level navigation and to same-site
 requests, so a cross-site `POST` — the multipart ones included — arrives with no session and the

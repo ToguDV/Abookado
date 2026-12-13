@@ -24,9 +24,10 @@ docker compose logs -f api
   none of the browser's dependencies in the tree. It also serves the built client: `/` and
   `/components` come from `dist/` in the image, `/api` from Fastify, gzip from `@fastify/compress`
   (ADR-0049).
-- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus the
-  content-addressed `books/` and `covers/`. The database is in WAL mode, so it has its own backup
-  recipe below instead of a `tar` of the whole volume.
+- **`library-data`** — the named volume behind `DATA_DIR`: `library.db` plus `books/`, addressed
+  by the digest of the bytes it holds, and `covers/`, one whole file per book replaced by rename.
+  The database is in WAL mode, so it has its own backup recipe below instead of a `tar` of the
+  whole volume.
 
 The port is **loopback** (`127.0.0.1:8787`) and the project's network has a stable name
 (`library`, or `LIBRARY_NETWORK`). That is not decoration: with `TRUST_PROXY=true` the address the
@@ -161,11 +162,20 @@ networks:
 Then set `COOKIE_SECURE=true` in `.env` and `docker compose up -d`; `TRUST_PROXY` is already `true`
 in the compose.
 
-One line in *Advanced → Custom Nginx Configuration* is worth carrying:
+Two lines in *Advanced → Custom Nginx Configuration* are worth carrying:
 
 ```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;  # append the peer, never prepend
 proxy_request_buffering off;   # stream to the container instead of spooling 200 MB to disk
 ```
+
+The first is not an optimisation. With `TRUST_PROXY=true` the login throttle counts the **last**
+entry of `X-Forwarded-For` — the address the proxy appended — so a config that prepends the
+client's own value ahead of it lets the client pick its own throttle key. NPM's default appends;
+a hand-written file has to say so. Two consequences worth knowing: two proxies in front share one
+budget, because the last entry is the inner proxy (fail-closed — the spent budget still admits one
+attempt every ninety seconds, ADR-0048), and a proxy that sets no header at all makes every client
+share the proxy's address, so the throttle stops telling clients apart.
 
 The body-size limit is usually fine already: NPM ships `client_max_body_size 2000m` in its `http`
 block. Plain nginx defaults to 1 MB, and then an import answers `413` from the proxy before the API
