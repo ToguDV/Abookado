@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -12,7 +12,7 @@ import {
   createStorage,
   writeBytes,
 } from './catalogue/storage.ts'
-import { openDatabase } from './db.ts'
+import { openDatabase, type Db } from './db.ts'
 
 const dirs: string[] = []
 after(() => {
@@ -75,6 +75,72 @@ test('a blob whose import commits after the listing is not deleted', async () =>
   )
   assert.equal(result.removed, 0, 'nothing was removed')
   assert.deepEqual(result.failures, [])
+})
+
+test('a row committed while the pass is staging gets its bytes back', async () => {
+  const { db, storage } = setup()
+  const hash = 'b'.repeat(64)
+  const path = bookRelativePath(hash, 'epub')
+  await agedBlob(storage, path, 2048)
+
+  /* The pass stages each candidate out of the tree, then reads the table again.
+   * An import that commits in that window is the case the old pass could not
+   * survive: it would unlink the bytes it had already listed. The wrapper below
+   * commits the row exactly on the pass's re-read, which is the last instant
+   * before the unlink. */
+  let reads = 0
+  const committing = {
+    prepare(sql: string) {
+      const statement = db.prepare(sql)
+      if (!sql.startsWith('select path, cover_path, custom_cover_path')) return statement
+      return {
+        all: (...params: unknown[]) => {
+          reads += 1
+          if (reads === 2) {
+            /* the guarantee the two phases buy, asserted at the instant the
+               table is re-read: the candidate's path is already free (staged
+               into tmp/), so an import committing now renames its own bytes
+               onto a free path and nothing this pass unlinks can be them. */
+            assert.equal(
+              existsSync(absolutePath(storage, path)),
+              false,
+              'the candidate is staged out of the tree before the re-read',
+            )
+            assert.equal(readdirSync(storage.tmpDir).length, 1, 'and its bytes are in tmp/')
+            insertBook(db, {
+              title: 'Landed mid-pass',
+              authors: [],
+              format: 'epub',
+              path,
+              size: 2048,
+              hash,
+              originalName: 'landed.epub',
+              language: null,
+              coverPath: null,
+              coverMime: null,
+              titleSource: 'file',
+              subjects: [],
+              genres: [],
+            })
+          }
+          return statement.all(...params)
+        },
+      }
+    },
+  } as unknown as Db
+
+  const result = await reclaimOrphans({ db: committing, storage })
+
+  assert.equal(
+    existsSync(absolutePath(storage, path)),
+    true,
+    'the row committed before the unlink keeps its bytes',
+  )
+  assert.equal(result.claimed, 1, 'the blob was staged and put back')
+  assert.equal(result.removed, 0)
+  assert.deepEqual(readdirSync(storage.tmpDir), [], 'and no staged copy is left behind')
+
+  await db.close?.()
 })
 
 test('a blob no row names and old enough is still removed', async () => {

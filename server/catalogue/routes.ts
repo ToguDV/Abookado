@@ -479,13 +479,19 @@ export function registerBookRoutes(
       if (width === 'invalid') return reply.code(400).send({ error: 'invalid_request' })
 
       const etag = coverEtag(cover.tag, width ?? undefined)
-      /* The tag and the policy are one answer, on both branches. RFC 9111 lets a
-         `304`'s `Cache-Control` replace the stored one, so a revalidation that
-         carried only the tag would have the instance's hook fill `no-store` and
-         evict the jacket the ETag exists to keep (ADR-0020). */
-      reply.header('etag', etag).header('cache-control', 'private, max-age=86400')
+      /* The tag and the policy are one answer, and they go on the branches that
+         carry a cover only. RFC 9111 lets a `304`'s `Cache-Control` replace the
+         stored one, so a revalidation that carried only the tag would let the
+         instance's hook fill `no-store` and evict the jacket the ETag exists to
+         keep (ADR-0020). The read below can fail, and an error is never
+         cacheable: a 404 that carried this tag and this `max-age` would be a
+         cached "no cover" the client revalidates for a day. */
       if (request.headers['if-none-match'] === etag) {
-        return reply.code(304).send()
+        return reply
+          .code(304)
+          .header('etag', etag)
+          .header('cache-control', 'private, max-age=86400')
+          .send()
       }
 
       const rendition = width === null ? null : await coverRendition(storage, cover, width)
@@ -505,7 +511,11 @@ export function registerBookRoutes(
         return reply.code(404).send({ error: 'not_found' })
       }
 
-      return reply.type(mime).send(data)
+      return reply
+        .header('etag', etag)
+        .header('cache-control', 'private, max-age=86400')
+        .type(mime)
+        .send(data)
     },
   )
 }

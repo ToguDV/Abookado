@@ -13,10 +13,12 @@
  * does not name is garbage, and `--delete` only takes one that is old enough to
  * not be an upload in flight.
  */
-import { readdir, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { readdir, rename, stat, unlink } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
+import { join } from 'node:path'
 import type { Db } from '../db.ts'
-import { absolutePath, removeFiles, type RemoveFailure, type Storage } from './storage.ts'
+import { absolutePath, type RemoveFailure, type Storage } from './storage.ts'
 
 export type OrphanBlob = {
   /** POSIX-relative, the way `book` stores a path */
@@ -84,11 +86,11 @@ export async function findOrphans(options: { db: Db; storage: Storage }): Promis
 }
 
 export type ReclaimResult = {
-  /** blobs whose unlink succeeded */
+  /** blobs whose bytes this pass unlinked */
   removed: number
   /** what those blobs occupied */
   bytes: number
-  /** left alone because a row names the path by the time of the re-read */
+  /** staged, then found named by a row and put back */
   claimed: number
   /** left alone because the blob is too new to be garbage */
   young: number
@@ -96,15 +98,19 @@ export type ReclaimResult = {
 }
 
 /**
- * Deletes the blobs no row names, re-checking immediately before the unlink.
+ * Deletes the blobs no row names, and never a path a row can name while it does
+ * it.
  *
  * `--delete` cannot act on the list it just read: an import renames its bytes
- * into place and inserts the row after, so a pass that reads the table and
- * then unlinks takes away the file of a book that was committed in between —
- * and because uploads dedupe by hash, that book could not be re-uploaded to
- * repair it (ADR-0075). The table is re-read and every age is re-statted
- * after the listing and before `removeFiles`, so the only paths this pass
- * touches are ones nothing names and nothing just wrote.
+ * into place and inserts the row after, so a pass that reads the table and then
+ * unlinks takes away the file of a book that was committed in between — and
+ * because uploads dedupe by hash, that book could not be re-uploaded to repair
+ * it. Two phases make the unlink independent of that race: each candidate is
+ * first *renamed* into `tmp/` (which takes nothing away from a path that is not
+ * ours to keep), then the table is read again, then a blob a row now names is
+ * renamed back and only the rest are unlinked. A row that commits after the
+ * second read is safe too, because the path it names is already free for its
+ * own bytes (ADR-0075).
  */
 export async function reclaimOrphans(options: {
   db: Db
@@ -117,36 +123,65 @@ export async function reclaimOrphans(options: {
   const report = await findOrphans({ db, storage })
   const doomed = report.orphans.filter((orphan) => reclaimable(orphan, now))
   let young = report.orphans.length - doomed.length
+  const failures: RemoveFailure[] = []
 
-  /* the re-read: a row committed since the listing keeps its bytes */
-  const referenced = referencedPaths(db)
-  const unclaimed = doomed.filter((orphan) => !referenced.has(orphan.path))
-  const claimed = doomed.length - unclaimed.length
+  const staged: Array<{ orphan: OrphanBlob; staged: string }> = []
+  for (const orphan of doomed) {
+    const target = absolutePath(storage, orphan.path)
+    const stats = await stat(target).catch(() => null)
+    /* gone between the listing and now: there is nothing of ours to reclaim */
+    if (stats === null) continue
 
-  /* and the age guard is re-read too: an import landing the same window over
-     bytes that were old a moment ago must not lose them either */
-  const live: OrphanBlob[] = []
-  for (const orphan of unclaimed) {
-    const stats = await stat(absolutePath(storage, orphan.path)).catch(() => null)
-    if (stats && !reclaimable({ ...orphan, modifiedAt: stats.mtimeMs }, now)) {
+    /* the age guard is re-read here too: an import landing over bytes that were
+       old a moment ago must not lose them either */
+    if (!reclaimable({ ...orphan, modifiedAt: stats.mtimeMs }, now)) {
       young += 1
       continue
     }
-    live.push(stats ? { ...orphan, bytes: stats.size, modifiedAt: stats.mtimeMs } : orphan)
+
+    const stagedPath = join(storage.tmpDir, `gc-${randomUUID()}`)
+    try {
+      await rename(target, stagedPath)
+      staged.push({ orphan: { ...orphan, bytes: stats.size }, staged: stagedPath })
+    } catch (error) {
+      failures.push({ path: orphan.path, code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+    }
   }
 
-  const failures = await removeFiles(
-    storage,
-    live.map((orphan) => orphan.path),
-  )
+  /* the re-read, now that the candidates' paths are free */
+  const referenced = referencedPaths(db)
+  let claimed = 0
+  let removed = 0
+  let bytes = 0
 
-  return {
-    removed: live.length - failures.length,
-    bytes: live.reduce((sum, orphan) => sum + orphan.bytes, 0),
-    claimed,
-    young,
-    failures,
+  for (const entry of staged) {
+    if (referenced.has(entry.orphan.path)) {
+      claimed += 1
+      await rename(entry.staged, absolutePath(storage, entry.orphan.path)).catch(
+        (error: NodeJS.ErrnoException) => {
+          failures.push({ path: entry.orphan.path, code: error.code ?? 'unknown' })
+        },
+      )
+      continue
+    }
+
+    try {
+      await unlink(entry.staged)
+      removed += 1
+      bytes += entry.orphan.bytes
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      /* already gone is the outcome this pass wanted */
+      if (code === 'ENOENT') {
+        removed += 1
+        bytes += entry.orphan.bytes
+        continue
+      }
+      failures.push({ path: entry.orphan.path, code: code ?? 'unknown' })
+    }
   }
+
+  return { removed, bytes, claimed, young, failures }
 }
 
 /** Every file under one of the two roots, by the path a row would store. */

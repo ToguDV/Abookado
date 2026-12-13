@@ -475,6 +475,37 @@ test('rewriting a jacket swaps the file, so no reader sees a truncated one', asy
   await app.close()
 })
 
+test('a jacket whose file vanished answers a 404 nothing may cache', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const stored = await putCover(app, cookie, book.id, TINY_GIF, 0)
+  assert.equal(stored.statusCode, 200)
+  const path = coverWrite(db, book.id).custom_cover_path
+  assert.ok(path)
+
+  /* the row names a file that is not there: a failed unlink, a restore, or the
+   * truncating write this route used to do. The read throws and the route
+   * answers 404. */
+  rmSync(join(dir, path))
+
+  const missing = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie },
+  })
+  assert.equal(missing.statusCode, 404)
+
+  /* a 404 is cacheable by default, so the tag and the jacket's 24-hour policy
+   * would turn one missing file into a day of "no cover" — and a client that
+   * stored it would revalidate to a `304`, told its error is still fresh. The
+   * instance's hook fills `no-store` because the route set no policy. */
+  assert.equal(missing.headers['etag'], undefined, 'an error carries no tag to revalidate')
+  assert.equal(missing.headers['cache-control'], 'no-store', 'an error is never cacheable')
+
+  await app.close()
+})
+
 test('a cover write with no version is the unconditional one an older shell sends', async () => {
   const { app, db, cookie } = coverSetup()
   const book = await importBareBook(app, cookie)
