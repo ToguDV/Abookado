@@ -94,6 +94,11 @@ export type LocatorResume = { index: number; anchor: number }
  * `locatorSectionIndex` matches against this book's spine, and
  * `locations.progression`, a fraction of *that resource* (ADR-0086).
  *
+ * `chapterFraction` is the same place written beside the position instead of
+ * inside it (`shared/reader.ts`, ADR-0089), and answers when the locator itself
+ * carries no progression — a row from a reader that had the place and not the
+ * locator. Neither is required: a row with none opens its chapter at the start.
+ *
  * An href this book does not have falls back to `section`, the spine ordinal
  * both engines agree on; `null` means nothing here can place the row, and the
  * caller keeps whatever it had before (the fraction).
@@ -102,6 +107,7 @@ export function locatorResumeTarget(
   locator: ReadiumLocator,
   ids: readonly string[],
   section: number,
+  chapterFraction?: number,
 ): LocatorResume | null {
   /* the resource names the chapter; an ordinal is only the fallback, for a row
    * whose href this book no longer has. A row whose ordinal names no section
@@ -113,12 +119,15 @@ export function locatorResumeTarget(
   if (index < 0) return null
 
   /* a fraction of the resource, which is exactly what the renderer's anchor
-   * takes; a locator without one opens its chapter at the start */
+   * takes; the locator's own first, then the row's, then the start of the
+   * chapter */
   const progression = locator.locations?.progression
   const anchor =
     typeof progression === 'number' && Number.isFinite(progression)
       ? Math.min(1, Math.max(0, progression))
-      : 0
+      : typeof chapterFraction === 'number' && Number.isFinite(chapterFraction)
+        ? Math.min(1, Math.max(0, chapterFraction))
+        : 0
 
   return { index, anchor }
 }

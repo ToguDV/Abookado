@@ -46,6 +46,24 @@ export type ReadingProgress = {
    */
   href?: string
   /**
+   * Where inside that chapter the position sits, 0–1, measured on the chapter's
+   * own resource — the *only* page scale the two engines share (ADR-0089).
+   *
+   * `fraction` above is a whole-book measure, and the engines weigh a book
+   * differently (foliate by a resource's uncompressed bytes, Readium by its
+   * stored ones / 1024), so by any given chapter the two totals have drifted
+   * apart — on «El diario de un hombre decepcionado» the drift is wider than the
+   * chapter, and a position inside it cannot be recovered from `fraction` at
+   * all. Inside one resource there is no weighing to disagree about: the web
+   * writes foliate's fraction-in-section and the phone Readium's
+   * `locations.progression`, the same text measured the same way, and either
+   * reader lands on the page rather than at the chapter's start.
+   *
+   * Absent on a row written before the field existed, and on a PDF, whose
+   * `section` is the page and which has no fraction of a chapter to report.
+   */
+  chapterFraction?: number
+  /**
    * The client's capture time of the write that produced this row, when it
    * carried one. It is what another device compares against its own position
    * to decide which one is newer; absent on a legacy row.
@@ -73,6 +91,12 @@ export type SaveProgressRequest = {
    * a string (ADR-0087). Omitted when the writer has none.
    */
   href?: string
+  /**
+   * Where inside that chapter this position sits, 0–1 (ADR-0089). Omitted when
+   * the writer cannot measure one — a PDF, whose section is a page — and by any
+   * client older than the field.
+   */
+  chapterFraction?: number
   /**
    * When the client captured the position, in ms. It orders writes against the
    * stored one; the server keeps its own clock in `updatedAt`.

@@ -720,6 +720,11 @@ export function OfflineProvider({ children }: { children: ReactNode }): JSX.Elem
             /* the chapter's resource, carried from the capture so the stored
              * row keeps the chapter it names (ADR-0087) */
             ...(normalized.href ? { href: normalized.href } : {}),
+            /* and the place inside it, so a resume this device performs after
+             * a restart is the page and not the chapter's start (ADR-0089) */
+            ...(normalized.chapterFraction !== undefined
+              ? { chapterFraction: normalized.chapterFraction }
+              : {}),
             updatedAt: capture,
           },
           capture,

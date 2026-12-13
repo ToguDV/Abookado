@@ -302,6 +302,7 @@ type PositionRow = {
   fraction: number
   section: number
   href: string | null
+  chapter_fraction: number | null
   capture: number
 }
 
@@ -315,6 +316,9 @@ function toProgress(row: PositionRow): ReadingProgress {
     /* the chapter's resource, when the row that was stored carried one: an
      * absent href is not an empty one (ADR-0087) */
     ...(row.href ? { href: row.href } : {}),
+    /* and the place inside it, absent rather than zero: a zero is the chapter's
+     * first page and would be believed (ADR-0089) */
+    ...(row.chapter_fraction !== null ? { chapterFraction: row.chapter_fraction } : {}),
     updatedAt: row.capture,
   }
 }
@@ -330,11 +334,12 @@ export async function putPosition(
   capture: number,
 ): Promise<void> {
   await db.runAsync(
-    `INSERT INTO position (book_id, cfi, dialect, fraction, section, href, capture)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO position (book_id, cfi, dialect, fraction, section, href, chapter_fraction, capture)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(book_id) DO UPDATE SET
        cfi = excluded.cfi, dialect = excluded.dialect, fraction = excluded.fraction,
-       section = excluded.section, href = excluded.href, capture = excluded.capture`,
+       section = excluded.section, href = excluded.href,
+       chapter_fraction = excluded.chapter_fraction, capture = excluded.capture`,
     [
       progress.bookId,
       progress.cfi,
@@ -344,6 +349,8 @@ export async function putPosition(
       /* the winning write's href is the row's, NULL included: a stale resource
        * would name a chapter this position no longer points at */
       progress.href ?? null,
+      /* the same for the place inside the chapter (ADR-0089) */
+      progress.chapterFraction ?? null,
       capture,
     ],
   )
@@ -354,7 +361,7 @@ export async function getPosition(
   bookId: number,
 ): Promise<ReadingProgress | null> {
   const row = await db.getFirstAsync<PositionRow>(
-    'SELECT book_id, cfi, dialect, fraction, section, href, capture FROM position WHERE book_id = ?',
+    'SELECT book_id, cfi, dialect, fraction, section, href, chapter_fraction, capture FROM position WHERE book_id = ?',
     [bookId],
   )
   return row ? toProgress(row) : null
@@ -364,7 +371,7 @@ export async function listPositions(
   db: SQLiteDatabase,
 ): Promise<ReadonlyMap<number, ReadingProgress>> {
   const rows = await db.getAllAsync<PositionRow>(
-    'SELECT book_id, cfi, dialect, fraction, section, href, capture FROM position',
+    'SELECT book_id, cfi, dialect, fraction, section, href, chapter_fraction, capture FROM position',
   )
   return new Map(rows.map((row) => [row.book_id, toProgress(row)]))
 }

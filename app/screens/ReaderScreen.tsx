@@ -44,6 +44,7 @@ import {
 import { formatBytes } from '../lib/format'
 import { mintId } from '../lib/ids'
 import {
+  chapterFractionOf,
   createFoliateView,
   loadFoliate,
   releaseFoliateView,
@@ -601,11 +602,17 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
              * the chapter with no number at all (ADR-0087). A PDF's sections
              * are numbered pages, and it has no chapter resource to name. */
             const href = mounted.book?.sections[section]?.id
+            /* The place inside that chapter, on the scale the phone measures the
+             * same way (ADR-0089). A PDF's `section` is already the page, and
+             * the fixed-layout renderer offers no page grid to be a fraction
+             * of, so neither writes one. */
+            const chapterFraction = fixedRef.current ? undefined : chapterFractionOf(mounted)
             queueProgress(bookId, {
               cfi,
               fraction: detail.fraction ?? 0,
               section,
               ...(typeof href === 'string' && href.length > 0 ? { href } : {}),
+              ...(chapterFraction !== undefined ? { chapterFraction } : {}),
             })
           }
         }
@@ -924,7 +931,14 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         if (savedProgress?.dialect === 'locator') {
           const locator = parseReadiumLocator(savedProgress.cfi)
           const ids = mounted.book?.sections.map((section) => String(section.id)) ?? []
-          if (locator) locatorTarget = locatorResumeTarget(locator, ids, savedProgress.section)
+          if (locator) {
+            locatorTarget = locatorResumeTarget(
+              locator,
+              ids,
+              savedProgress.section,
+              savedProgress.chapterFraction,
+            )
+          }
         }
 
         await mounted.init({

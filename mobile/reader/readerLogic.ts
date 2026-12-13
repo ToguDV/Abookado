@@ -470,8 +470,44 @@ export function fractionForLocator(locator: Locator, positionsLength: number): n
 }
 
 /**
+ * Where inside its own chapter a locator sits, 0–1, or `undefined` when it
+ * carries no fraction of the resource. Readium reports `locations.progression`
+ * — the page's share of the resource's content — which is the one page scale
+ * both engines measure the same way; `fraction` above is a whole-book measure
+ * that has drifted by the time a chapter is reached (ADR-0084, ADR-0089).
+ */
+export function chapterFractionForLocator(locator: Locator): number | undefined {
+  const progression = locator.locations?.progression
+  if (typeof progression !== 'number' || !Number.isFinite(progression)) return undefined
+  return Math.min(1, Math.max(0, progression))
+}
+
+/**
+ * The position a chapter's own fraction names, by the rule this engine lands
+ * with. `EpubNavigatorFragment.notifyCurrentLocation` picks
+ * `ceil(progression * (n - 1))` out of the resource's positions, so the place a
+ * resume is sent to and the place the landing reports are the same position —
+ * which is what lets an opening tell a landing from a move (ADR-0085).
+ *
+ * An empty chapter places nothing; a fraction outside 0–1 is clamped, because a
+ * row is data from another device and must not be able to throw.
+ */
+export function positionAtChapterFraction(
+  chapter: Locator[],
+  fraction: number,
+): Locator | undefined {
+  if (chapter.length === 0) return undefined
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0))
+  const index = Math.min(
+    chapter.length - 1,
+    Math.max(0, Math.ceil(clamped * (chapter.length - 1))),
+  )
+  return chapter[index]
+}
+
+/**
  * Where a saved position reopens: the chapter its href or `section` names, then
- * the position inside that chapter nearest `fraction`.
+ * the place inside that chapter.
  *
  * The href is the chapter proper: it names a resource, and it survives a
  * positions list that does not report every spine item — the case where the
@@ -480,15 +516,20 @@ export function fractionForLocator(locator: Locator, positionsLength: number): n
  * a PDF keeps that ordinal either way, because its `section` is the page index
  * and its every page is the one resource.
  *
- * A whole-book fraction is not the same number in both engines — foliate
- * weighs a section by its uncompressed bytes and Readium by its stored bytes —
- * so the fraction must never choose the chapter; only the position inside it.
+ * The place inside the chapter is `chapterFraction`, measured on the chapter's
+ * own markup — the only scale the two engines share. The whole-book `fraction`
+ * cannot answer here: foliate weighs a section by its uncompressed bytes and
+ * Readium by its stored bytes, so by chapter 19 of a real book the drift is
+ * wider than the chapter and every place in it lands on its first page
+ * (ADR-0084, ADR-0089). A row written before the field existed still falls back
+ * to it — the chapter's edge is a better answer than another chapter.
+ *
  * No positions is no target, and a chapter the publication cannot place falls
  * back to the fraction rather than throwing (ADR-0084, ADR-0087).
  */
 export function resumeTargetFor(
   positions: Locator[],
-  saved: { section: number; fraction: number; href?: string },
+  saved: { section: number; fraction: number; href?: string; chapterFraction?: number },
   format: BookFormat,
 ): Locator | undefined {
   if (positions.length === 0) return undefined
@@ -497,19 +538,24 @@ export function resumeTargetFor(
   if (format === 'pdf') {
     if (Number.isInteger(index) && index >= 0) {
       /* one resource, one position per page: the section is the page, and a
-         href names that one resource on every page, so it places nothing */
+         href names that one resource on every page, so it places nothing. A
+         PDF has no fraction of a chapter either — a page is a page */
       const page = positions[index]
       if (page !== undefined) return page
     }
     return nearestPositionToFraction(positions, saved.fraction)
   }
 
+  const inside = saved.chapterFraction
+  const hasInside = typeof inside === 'number' && Number.isFinite(inside)
+
   const wanted = saved.href
   if (wanted !== undefined && wanted.length > 0) {
     const chapter = positions.filter((position) => sameChapterResource(position.href, wanted))
     /* a resource this list does not report is not placeable by an ordinal: the
        number is the one the shift corrupts, so the fraction answers instead */
-    return nearestPositionToFraction(chapter.length > 0 ? chapter : positions, saved.fraction)
+    if (chapter.length === 0) return nearestPositionToFraction(positions, saved.fraction)
+    return placeInChapter(chapter, hasInside ? inside : undefined, saved.fraction)
   }
 
   if (Number.isInteger(index) && index >= 0) {
@@ -518,13 +564,37 @@ export function resumeTargetFor(
       const chapter = positions.filter(
         (position) => hrefWithoutFragment(position.href) === resource,
       )
-      const target = nearestPositionToFraction(chapter, saved.fraction)
+      const target = placeInChapter(chapter, hasInside ? inside : undefined, saved.fraction)
       if (target !== undefined) return target
     }
   }
 
   /* no placeable section: the fraction is all that is left */
   return nearestPositionToFraction(positions, saved.fraction)
+}
+
+/**
+ * A place inside one chapter: the position the chapter's own fraction names,
+ * carrying that fraction so the engine scrolls to the page rather than to the
+ * position's grid step — Readium lands a locator on
+ * `round(progression * pages)` (`R2EpubPageFragment.loadLocator`), and one of
+ * its positions is worth more than a page in a long chapter. Without a fraction
+ * the whole-book one, which names no page here, still picks the nearest edge
+ * (ADR-0089).
+ */
+function placeInChapter(
+  chapter: Locator[],
+  chapterFraction: number | undefined,
+  fraction: number,
+): Locator | undefined {
+  if (chapterFraction === undefined) return nearestPositionToFraction(chapter, fraction)
+  const target = positionAtChapterFraction(chapter, chapterFraction)
+  if (target === undefined) return undefined
+  const clamped = Math.min(1, Math.max(0, chapterFraction))
+  return {
+    ...target,
+    locations: { ...target.locations, progression: clamped },
+  }
 }
 
 /* -------------------------------------------------------------- the open -- */

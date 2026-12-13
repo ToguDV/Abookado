@@ -63,6 +63,16 @@ export type FoliateRenderer = HTMLElement & {
   goTo(target: { index: number; anchor?: number }): Promise<void>
   /** Paginator only: the fixed-layout renderer has no style sheets. */
   setStyles?: (styles: string | [string, string]) => void
+  /**
+   * The paginator's own page grid, and the numbers its `relocate` fraction is
+   * made of (`paginator.js`, `#afterScroll`): `(page - 1) / (pages - 2)`. Absent
+   * on the fixed-layout renderer, whose page *is* its section.
+   */
+  page?: number
+  pages?: number
+  scrolled?: boolean
+  start?: number
+  viewSize?: number
 }
 
 /**
@@ -199,6 +209,43 @@ export function releaseFoliateView(view: FoliateView): void {
 
 export function createFoliateView(): FoliateView {
   return document.createElement('foliate-view') as FoliateView
+}
+
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value))
+}
+
+/**
+ * Where inside the section the visible page sits, 0–1.
+ *
+ * `view.js` re-emits only the whole-book fraction, which each engine weighs
+ * differently; the place inside the section is what the two agree on, and it is
+ * the paginator's own number — `(page - 1) / (pages - 2)` for a paginated
+ * section, `start / viewSize` for a scrolled one (ADR-0089). It is read from the
+ * renderer's public accessors rather than from its `relocate` event, which
+ * `view.js` has already rewritten by the time the reader hears it.
+ *
+ * `undefined` when the renderer has no page grid to read — a fixed-layout EPUB
+ * or a PDF, whose section *is* a page — or when the section is too short to have
+ * one, and every caller treats that as "this writer measured none".
+ */
+export function chapterFractionOf(view: FoliateView): number | undefined {
+  const renderer = view.renderer
+  if (!renderer) return undefined
+
+  if (renderer.scrolled) {
+    const { start, viewSize } = renderer
+    if (typeof start !== 'number' || typeof viewSize !== 'number' || viewSize <= 0) {
+      return undefined
+    }
+    return clamp01(start / viewSize)
+  }
+
+  const { page, pages } = renderer
+  if (typeof page !== 'number' || typeof pages !== 'number') return undefined
+  const textPages = pages - 2
+  if (!Number.isFinite(textPages) || textPages <= 0) return undefined
+  return clamp01((page - 1) / textPages)
 }
 
 export function tocLabel(label: FoliateLabel | undefined): string {

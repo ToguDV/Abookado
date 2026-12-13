@@ -9,6 +9,7 @@ import {
   bookmarkAtLocator,
   buildDecorations,
   cfiSpineIndex,
+  chapterFractionForLocator,
   fractionForLocator,
   hrefWithoutFragment,
   locatorForCfi,
@@ -349,12 +350,14 @@ test('a saved position reopens in the chapter its section names, not where the f
   )
 })
 
-test('inside the chapter it reopens, the fraction still chooses the page', () => {
+test("inside the chapter, a row without one falls back to its whole-book fraction", () => {
   const positions = spinePositions([30, 10, 30, 30])
 
-  /* section 2 holds positions 41–70: 0.50 is its own position 51, and 0.45
-     five pages earlier — a resume that dropped the owner on the chapter's
-     first page would answer 41 both times */
+  /* the legacy answer: a row written before the chapter's own fraction existed
+     has only the other engine's whole-book measure, which names a page here
+     only because these fixtures share a scale. Real books do not: by chapter 19
+     the drift is wider than the chapter (`reader.cross-engine.test.ts`), which
+     is what `chapterFraction` exists for (ADR-0089) */
   assert.equal(
     resumeTargetFor(positions, { section: 2, fraction: 0.5 }, 'epub')?.locations
       ?.position,
@@ -364,6 +367,81 @@ test('inside the chapter it reopens, the fraction still chooses the page', () =>
     resumeTargetFor(positions, { section: 2, fraction: 0.45 }, 'epub')?.locations
       ?.position,
     46,
+  )
+})
+
+test('the chapter\'s own fraction chooses the page, and the whole-book one does not interfere', () => {
+  const positions = spinePositions([30, 10, 30, 30])
+  const chapter = positions.slice(40, 70)
+
+  /* the place the engine itself names for a progression: `ceil(p * (n - 1))`,
+     the rule `notifyCurrentLocation` reports a landing with (ADR-0085) */
+  for (const inside of [0, 0.1, 0.5, 0.83, 1]) {
+    const target = resumeTargetFor(
+      positions,
+      /* the whole-book fraction points at the chapter's *first* page, which is
+         what the phone used to land on */
+      { section: 2, fraction: 0.4, href: 'ch3.xhtml', chapterFraction: inside },
+      'epub',
+    )
+    assert.equal(
+      target?.locations?.position,
+      chapter[Math.ceil(inside * (chapter.length - 1))]?.locations?.position,
+      `inside ${inside}`,
+    )
+    /* and the target carries the fraction itself, so the engine scrolls to the
+       page rather than to the position's own grid step (ADR-0089) */
+    assert.equal(target?.locations?.progression, inside)
+  }
+})
+
+test('a fraction of the chapter outside 0–1 is clamped, never trusted', () => {
+  const positions = spinePositions([30, 10, 30, 30])
+  const chapter = positions.slice(40, 70)
+
+  /* a row is another device's data: a broken one must not throw or place at
+     either end beyond the chapter */
+  for (const [inside, edge] of [
+    [-2, 0],
+    [4, 1],
+  ] as const) {
+    const target = resumeTargetFor(
+      positions,
+      { section: 2, fraction: 0.5, chapterFraction: inside },
+      'epub',
+    )
+    assert.equal(
+      target?.locations?.position,
+      chapter[Math.ceil(edge * (chapter.length - 1))]?.locations?.position,
+      `inside ${inside}`,
+    )
+  }
+
+  /* a fraction that is not a number is no fraction: the row is placed as one
+     written before the field, never at a page it did not name */
+  assert.deepEqual(
+    resumeTargetFor(positions, { section: 2, fraction: 0.45, chapterFraction: Number.NaN }, 'epub'),
+    resumeTargetFor(positions, { section: 2, fraction: 0.45 }, 'epub'),
+  )
+})
+
+test("the chapter fraction is what this reader writes: the locator's own progression, clamped", () => {
+  const at = (locations: Record<string, number>): Locator => ({
+    href: 'ch1.xhtml',
+    type: 'application/xhtml+xml',
+    locations,
+  })
+
+  assert.equal(chapterFractionForLocator(locator('ch1.xhtml', 3)), 0.3)
+  assert.equal(chapterFractionForLocator(at({ position: 3, progression: 0.42 })), 0.42)
+
+  /* past the ends, a broken report; none at all, nothing to write */
+  assert.equal(chapterFractionForLocator(at({ progression: 1.7 })), 1)
+  assert.equal(chapterFractionForLocator(at({ progression: -0.2 })), 0)
+  assert.equal(chapterFractionForLocator(at({ progression: Number.NaN })), undefined)
+  assert.equal(
+    chapterFractionForLocator({ href: 'ch1.xhtml', type: 'application/xhtml+xml' }),
+    undefined,
   )
 })
 
@@ -389,6 +467,14 @@ test('a PDF reopens on the page its section names, and on the fraction without o
     4,
   )
   assert.equal(nearestPositionToFraction(pages, 0.05)?.locations?.position, 2)
+
+  /* a page is not a fraction of a chapter: a PDF row that somehow carries one
+     is placed by its page all the same */
+  assert.equal(
+    resumeTargetFor(pages, { section: 3, fraction: 0.05, chapterFraction: 0.9 }, 'pdf')
+      ?.locations?.position,
+    4,
+  )
 
   /* a page the document does not have, a negative one and one that is not an
      index at all: the fraction answers, and nothing throws */
