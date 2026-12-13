@@ -9,7 +9,7 @@ import { loadConfig, type Config } from './config.ts'
 import { openDatabase, type Db } from './db.ts'
 import { upsertOwner } from './auth/service.ts'
 import { hashToken } from './auth/session-store.ts'
-import { LoginThrottle } from './auth/throttle.ts'
+import { LoginThrottle, clientAddress } from './auth/throttle.ts'
 import { buildEpub } from './test/fixtures.ts'
 
 const USERNAME = 'owner'
@@ -560,4 +560,74 @@ test('a distributed burst stays under the row cap, dropping the soonest to expir
   assert.ok(!keys.includes('10.0.0.0'), 'the soonest to expire is the one dropped')
 
   db.close()
+})
+
+/* ------------------------------------- the address the throttle counts ---- */
+
+/** A login through the one proxy: the leftmost entry is the client's own. */
+function loginThroughProxy(app: FastifyInstance, sent: string, password = PASSWORD) {
+  return app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    payload: { username: USERNAME, password },
+    remoteAddress: '172.18.0.2',
+    headers: { 'x-forwarded-for': `${sent}, 203.0.113.9` },
+  })
+}
+
+test('the throttle counts the address the proxy appended, not the one the client sent', async () => {
+  const { app, db } = setup({ trustProxy: true, loginMaxFailures: 3, loginWindowMs: 60_000 })
+
+  for (const sent of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) {
+    assert.equal((await loginThroughProxy(app, sent, 'wrong')).statusCode, 401)
+  }
+
+  /* the client rotates its own entry; the proxy still appended the peer it saw */
+  const blocked = await loginThroughProxy(app, '10.0.0.4', 'wrong')
+  assert.equal(blocked.statusCode, 429, 'a rotated header does not buy another guess')
+  assert.ok(Number(blocked.headers['retry-after']) > 0)
+  assert.deepEqual(failureKeys(db), ['203.0.113.9'], 'one budget, keyed on the proxy peer')
+
+  await app.close()
+})
+
+test('without a trusted proxy the counted address is the socket, header or not', async () => {
+  const { app, db } = setup({ trustProxy: false, loginMaxFailures: 3, loginWindowMs: 60_000 })
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal((await loginFrom(app, '192.0.2.7', 'wrong')).statusCode, 401)
+  }
+
+  const blocked = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    payload: { username: USERNAME, password: 'wrong' },
+    remoteAddress: '192.0.2.7',
+    headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9' },
+  })
+
+  assert.equal(blocked.statusCode, 429)
+  assert.deepEqual(failureKeys(db), ['192.0.2.7'], 'no proxy means the header is not believed')
+
+  await app.close()
+})
+
+test('clientAddress takes the last forwarded entry, unwrapping a bracketed IPv6 and a port', () => {
+  const request = (ip: string, forwarded?: string | string[]) => ({
+    ip,
+    headers: forwarded === undefined ? {} : { 'x-forwarded-for': forwarded },
+  })
+
+  assert.equal(clientAddress(request('172.18.0.2'), true), '172.18.0.2')
+  assert.equal(clientAddress(request('172.18.0.2', '10.0.0.1, 203.0.113.9'), true), '203.0.113.9')
+  assert.equal(clientAddress(request('172.18.0.2', '10.0.0.1,203.0.113.9'), true), '203.0.113.9')
+  assert.equal(clientAddress(request('172.18.0.2', '10.0.0.1, 203.0.113.9 '), true), '203.0.113.9')
+  assert.equal(clientAddress(request('172.18.0.2', '203.0.113.9:443'), true), '203.0.113.9')
+  assert.equal(clientAddress(request('172.18.0.2', '[2001:db8::1]:443'), true), '2001:db8::1')
+  assert.equal(clientAddress(request('172.18.0.2', '[2001:db8::1]'), true), '2001:db8::1')
+  assert.equal(clientAddress(request('172.18.0.2', '2001:db8::1'), true), '2001:db8::1')
+  assert.equal(clientAddress(request('172.18.0.2', ['10.0.0.1', '203.0.113.9']), true), '203.0.113.9')
+  assert.equal(clientAddress(request('172.18.0.2', ''), true), '172.18.0.2')
+  /* no proxy: the socket address is the only thing that cannot be forged */
+  assert.equal(clientAddress(request('192.0.2.7', '10.0.0.1, 203.0.113.9'), false), '192.0.2.7')
 })

@@ -13,7 +13,7 @@ import { listDeviceTokens, mintDeviceToken, revokeDeviceToken } from './device.t
 import { requireSession } from './guard.ts'
 import { authenticate, verifyOwner } from './service.ts'
 import { deleteSession } from './session-store.ts'
-import { LoginThrottle } from './throttle.ts'
+import { LoginThrottle, clientAddress } from './throttle.ts'
 
 const loginSchema = {
   body: {
@@ -68,7 +68,7 @@ export function registerAuthRoutes(
     '/api/auth/login',
     { schema: loginSchema },
     async (request, reply) => {
-      const key = request.ip
+      const key = clientAddress(request, config.trustProxy)
       const admission = throttle.admit(key)
 
       if (!admission.admitted) {
@@ -105,7 +105,7 @@ export function registerAuthRoutes(
     '/api/auth/device',
     { schema: createDeviceSchema },
     async (request, reply) => {
-      const key = request.ip
+      const key = clientAddress(request, config.trustProxy)
       const admission = throttle.admit(key)
 
       if (!admission.admitted) {
