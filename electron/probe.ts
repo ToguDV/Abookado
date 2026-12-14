@@ -26,8 +26,8 @@ export const MAX_HEALTH_BYTES = 64 * 1024
  */
 const TIMEOUT_MS = 6000
 
-/** `LibraryDesktop/<version>`, so a server's log names the client that asked. */
-const USER_AGENT = 'LibraryDesktop'
+/** `AbookadoDesktop/<version>`, so a server's log names the client that asked. */
+const USER_AGENT = 'AbookadoDesktop'
 
 /** The sentence for a 200 that is not the library's health check. */
 const NOT_LIBRARY =

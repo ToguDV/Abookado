@@ -3,7 +3,7 @@
  *
  * The labels and the accelerators are the Rust menu's (`menu.rs`) word for
  * word, because they are UI copy the owner has already learned, and the shape
- * is the same two submenus: `Library` for the app-level actions — which server,
+ * is the same two submenus: `Abookado` for the app-level actions — which server,
  * out to the real browser, quit — and `View` for what a browser would have put
  * in a toolbar. Everything else the reader already has in the page — the shelf,
  * the table of contents, the reader's settings — and a second copy in a native
@@ -32,7 +32,7 @@ const MAX_ZOOM = 3.0
 export function installMenu(): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: 'Library',
+      label: 'Abookado',
       submenu: [
         {
           label: 'Change server…',
@@ -51,7 +51,7 @@ export function installMenu(): void {
         { label: 'Open in browser', click: () => openInBrowser() },
         { type: 'separator' },
         {
-          label: 'Quit Library',
+          label: 'Quit Abookado',
           /* no role: `role: 'quit'` labels itself, and this menu spells the
              item the way the app is named everywhere else */
           click: () => app.quit(),
@@ -116,7 +116,7 @@ function openInBrowser(): void {
   const origin = currentOrigin()
   if (origin === null) return
   shell.openExternal(origin.address).catch((error: unknown) => {
-    console.error(`[library] could not open the system browser: ${describe(error)}`)
+    console.error(`[abookado] could not open the system browser: ${describe(error)}`)
   })
 }
 

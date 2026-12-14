@@ -16,7 +16,7 @@
  * window the first one already has.
  */
 import { app, ipcMain } from 'electron'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   DESKTOP_IPC,
@@ -39,7 +39,9 @@ import { installMenu } from './menu.ts'
 import { probeServer } from './probe.ts'
 import * as windows from './windows.ts'
 
-const APP_NAME = 'Library'
+const APP_NAME = 'Abookado'
+/** The name the shell shipped under before ADR-0096; its profile is moved once. */
+const LEGACY_APP_NAME = 'Library'
 
 app.setName(APP_NAME)
 
@@ -53,7 +55,21 @@ app.setName(APP_NAME)
  * The directory has to exist first — `app.setPath` throws on a path that does
  * not, which is documented and surprising.
  */
-const userData = join(app.getPath('appData'), APP_NAME)
+const appData = app.getPath('appData')
+const userData = join(appData, APP_NAME)
+const legacyUserData = join(appData, LEGACY_APP_NAME)
+
+/*
+ * The profile moved with the name: an existing `Library` directory beside the new
+ * one holds `desktop.json` and the session cookie, so it is renamed into place
+ * before the new directory is created. A rename that fails is not fatal — a fresh
+ * profile is better than a window that never opens.
+ */
+try {
+  if (!existsSync(userData) && existsSync(legacyUserData)) renameSync(legacyUserData, userData)
+} catch {
+  /* start with a fresh profile */
+}
 mkdirSync(userData, { recursive: true })
 app.setPath('userData', userData)
 

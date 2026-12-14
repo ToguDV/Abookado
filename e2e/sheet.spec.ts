@@ -23,7 +23,7 @@ test('every section in the registry renders its specimens', async ({ page }) => 
   await page.goto('/components')
 
   /* the sheet itself, before any specimen: it is not the app's entry point */
-  await expect(page.getByRole('heading', { level: 1, name: 'Library' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Abookado' })).toBeVisible()
   await expect(page.getByRole('banner')).toContainText(`${totalComponents} components`)
 
   for (const section of sections) {

@@ -96,7 +96,7 @@ function Hero() {
         <div>
           <p className="mb-3 font-mono text-eyebrow uppercase tracking-index text-ink-muted">Component library</p>
           <h1 className="font-display text-hero text-ink">
-            Library
+            Abookado
           </h1>
         </div>
 

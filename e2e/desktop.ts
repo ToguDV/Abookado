@@ -443,7 +443,7 @@ async function main(): Promise<void> {
     note('the window loaded the client and asked it who it is')
 
     await until('a window titled after the origin', () =>
-      windowTitles().some((title) => title.includes('Library') && title.includes('127.0.0.1')),
+      windowTitles().some((title) => title.includes('Abookado') && title.includes('127.0.0.1')),
     )
     note('the window title carries the origin')
 
@@ -483,8 +483,8 @@ async function main(): Promise<void> {
            condition, so the break means the surface has actually changed */
         const titlesNow = windowTitles()
         if (
-          titlesNow.some((title) => title.startsWith('Library — Connect')) &&
-          !titlesNow.some((title) => title.startsWith('Library — 127.0.0.1'))
+          titlesNow.some((title) => title.startsWith('Abookado — Connect')) &&
+          !titlesNow.some((title) => title.startsWith('Abookado — 127.0.0.1'))
         ) {
           break
         }
@@ -523,10 +523,10 @@ async function main(): Promise<void> {
     }
     /* `startsWith`, not equality: `windowTitles` reads to a line's last quote, so its entries carry the class and instance behind the title — the title itself is the prefix */
     const titles = windowTitles()
-    if (!titles.some((title) => title.startsWith('Library — Connect'))) {
+    if (!titles.some((title) => title.startsWith('Abookado — Connect'))) {
       throw new Error(`no connect window is up: titles are ${titles.join(', ')}`)
     }
-    if (titles.some((title) => title.startsWith('Library — 127.0.0.1'))) {
+    if (titles.some((title) => title.startsWith('Abookado — 127.0.0.1'))) {
       throw new Error('the library window is still up behind the connect window')
     }
     note('a dead origin puts the connect window back, failure written on it')

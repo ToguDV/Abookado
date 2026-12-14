@@ -26,7 +26,7 @@ import { composeAddress, splitAddress } from '../shared/serverAddress.ts'
 
 /** A fresh directory, removed when the test that asked for it is done. */
 async function tempDir(t: TestContext): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'library-desktop-config-'))
+  const dir = await mkdtemp(join(tmpdir(), 'abookado-desktop-config-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
