@@ -1,9 +1,11 @@
 /*
  * Boot: one instance, one address, three channels.
  *
- * Everything the reader shows — the shelf, the engine, the session, the offline
- * copies — is the server's, loaded from its own origin (ADR-0050). So the shell
- * owns exactly one thing it has to get right: which origin the window is
+ * Everything the reader shows — the shelf, the engine, the session — is the
+ * server's, loaded from its own origin (ADR-0050), and nothing here keeps a
+ * copy to fall back on: the shell bundles the setup screen and no book, so a
+ * dead network is a failed load, not a cached shelf (ADR-0064, ADR-0095). The
+ * shell owns exactly one thing it has to get right: which origin the window is
  * allowed to be, and what happens to everything else. That answer is decided
  * once, here, and handed to `windows.ts` as a reader rather than a copy.
  *
