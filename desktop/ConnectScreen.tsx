@@ -349,7 +349,7 @@ export function ConnectScreen() {
       </main>
 
       <footer className="mx-auto w-full max-w-auth text-center text-caption text-ink-muted">
-        Library desktop{state ? ` ${state.version}` : ''}
+        Abookado desktop{state ? ` ${state.version}` : ''}
       </footer>
     </div>
   )

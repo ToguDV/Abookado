@@ -64,7 +64,7 @@ test('a library that answers is reachable', async () => {
   /* the health route is asked for JSON and identifies the client, so a server
    * can tell the shell from a browser tab in its own log */
   assert.equal(seen.accept, 'application/json')
-  assert.equal(seen['user-agent'], 'LibraryDesktop/0.1.0')
+  assert.equal(seen['user-agent'], 'AbookadoDesktop/0.1.0')
 })
 
 test('the version in the user agent is the shell’s, not a constant', async () => {
@@ -77,7 +77,7 @@ test('the version in the user agent is the shell’s, not a constant', async () 
     },
     (base) => probeServer(base, '9.9.9'),
   )
-  assert.equal(seen['user-agent'], 'LibraryDesktop/9.9.9')
+  assert.equal(seen['user-agent'], 'AbookadoDesktop/9.9.9')
 })
 
 test('a redirect is reported with the address it sends you to', async () => {

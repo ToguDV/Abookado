@@ -22,7 +22,7 @@ export function Wordmark({
           size === 'small' ? 'text-lead' : 'text-headline',
         )}
       >
-        Library
+        Abookado
       </span>
     </span>
   )

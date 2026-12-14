@@ -120,7 +120,7 @@ npm run desktop:build   # deb + AppImage in dist-packages/ (on Linux; :mac and :
 ```
 
 The first run asks for one address and its port — two fields, because the port is the part a
-deployment owns (ADR-0069) — and saves it as `desktop.json` in `~/.config/Library` — the app's own
+deployment owns (ADR-0069) — and saves it as `desktop.json` in `~/.config/Abookado` — the app's own
 profile, which is also where Chromium keeps the session cookie; `LIBRARY_URL` overrides the
 address for a run and is never written back. `desktop:dev` waits for the API and points the window
 at Vite; closing the window stops the whole tree. With `DEV_LOGIN=owner:password` in `.env` the dev
@@ -349,7 +349,7 @@ electron/
   main.ts config.ts probe.ts windows.ts policy.ts appProtocol.ts assets.ts state.ts menu.ts
   preload.ts              boot, the address, the two windows and every policy they obey, the menu
   assets/                 icon.png / icon.icns / icon.ico, redrawn by scripts/make-icons.mjs
-electron-builder.yml      deb + AppImage, dmg and NSIS installer, appId dev.library.desktop
+electron-builder.yml      deb + AppImage, dmg and NSIS installer, appId dev.abookado.desktop
 tsconfig.electron.json    the shell's own tsc project: ES2023, node types
 e2e/                      env.ts, seed.ts, app.spec.ts, sheet.spec.ts, covers.spec.ts, desktop.ts
 perf/                     fixtures.ts, load.mjs, import.mjs, upload.mjs, browser.mjs, cpu-cost.sh, run-phase.sh

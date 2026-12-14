@@ -49,7 +49,7 @@ import { classifyLoadFailure, ExternalHandoff, allows, file_name_for, unique } f
 import * as state from './state.ts'
 import type { LoadFailure } from '../shared/desktop.ts'
 
-const SETUP_TITLE = 'Library — Connect'
+const SETUP_TITLE = 'Abookado — Connect'
 const SETUP_SIZE = { width: 760, height: 720, minWidth: 440, minHeight: 600 } as const
 
 /* the reader's window at the size the Rust shell opened it, and small enough to
@@ -270,7 +270,7 @@ export function takeLoadFailure(): LoadFailure | null {
 /**
  * Brings the window that already exists back, for a second launch.
  *
- * A second `library-desktop` must not open a second reader against the same
+ * A second `abookado-desktop` must not open a second reader against the same
  * session: it is the same app, and the window is already there.
  */
 export function showAny(): void {
@@ -419,9 +419,9 @@ function downloadsDirectory(): string {
 }
 
 function titleFor(origin: Origin): string {
-  /* the hostname, not the host: `Library — nas:8787` would print a port the
+  /* the hostname, not the host: `Abookado — nas:8787` would print a port the
      owner never typed, and the title is about which server, not which socket */
-  return `Library — ${origin.hostname}`
+  return `Abookado — ${origin.hostname}`
 }
 
 /** The preload, beside the bundled main process inside the app. */

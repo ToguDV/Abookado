@@ -17,7 +17,7 @@ import { openDatabase } from './db.ts'
 
 /* big enough to clear the 1 KiB gzip threshold, so the encoding is really tested */
 const SHELL =
-  '<!doctype html><html><head><title>Library</title></head><body><div id="root"></div>' +
+  '<!doctype html><html><head><title>Abookado</title></head><body><div id="root"></div>' +
   '<!-- the shell is long enough to compress -->'.repeat(60) +
   '</body></html>'
 

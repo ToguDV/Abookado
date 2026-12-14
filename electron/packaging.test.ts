@@ -8,7 +8,7 @@
  * make either — but the parts that fail silently are all text and bytes, and
  * they are checked here instead: that macOS is unsigned on purpose
  * (`identity: null`, `notarize: false`, spelled out so a leg never half-signs),
- * that Windows installs per-user with a Library shortcut, that both icon
+ * that Windows installs per-user with an Abookado shortcut, that both icon
  * files parse and carry the sizes their builders insist on, and that the
  * release workflow is a three-OS matrix whose publish job needs every leg and
  * whose tag guard and release-write token are where they were. A regression
@@ -70,12 +70,20 @@ test('Windows builds the NSIS installer from the ico', () => {
   assert.doesNotMatch(win, /signtoolOptions:|cscLink:|certificateFile:/)
 })
 
-test('the installer is assisted, per-user, and shortcuts as Library', () => {
+test('the product is named Abookado, in every installer and window', () => {
+  assert.match(builder, /^appId: dev\.abookado\.desktop$/m)
+  assert.match(builder, /^productName: Abookado$/m)
+  assert.match(builder, /^\s+desktopName: abookado-desktop$/m)
+  assert.match(section(builder, 'linux'), /executableName: abookado-desktop/)
+  assert.match(section(builder, 'deb'), /packageName: abookado-desktop/)
+})
+
+test('the installer is assisted, per-user, and shortcuts as Abookado', () => {
   const nsis = section(builder, 'nsis')
   assert.match(nsis, /oneClick: false/)
   assert.match(nsis, /perMachine: false/)
   assert.match(nsis, /allowToChangeInstallationDirectory: true/)
-  assert.match(nsis, /shortcutName: Library/)
+  assert.match(nsis, /shortcutName: Abookado/)
 })
 
 test('every platform names its artifact with version and arch', () => {

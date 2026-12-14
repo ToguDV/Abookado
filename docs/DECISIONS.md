@@ -126,3 +126,4 @@ decision gets the next number and a new file, then a row here.
 | [ADR-0093](./adr/ADR-0093-a-patched-page-pins-itself.md) | 2026-12-13 | Superseded by ADR-0095 | A patched page pins itself while a selection is dragged |
 | [ADR-0094](./adr/ADR-0094-channel-builds-are-not-releases.md) | 2026-12-13 | Superseded by ADR-0095 | Channel builds are not releases |
 | [ADR-0095](./adr/ADR-0095-the-product-is-web-and-desktop.md) | 2026-12-13 | Accepted | The product is web and desktop |
+| [ADR-0096](./adr/ADR-0096-the-app-is-named-abookado.md) | 2026-12-14 | Accepted | The app is named Abookado, in every installer and window |

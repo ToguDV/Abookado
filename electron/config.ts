@@ -42,7 +42,7 @@ export type Origin = {
    * what a BrowserWindow loads; `address` is what the setup screen prints.
    */
   readonly href: string
-  /** Just the host, for a window title: `Library — ${hostname}`. */
+  /** Just the host, for a window title: `Abookado — ${hostname}`. */
   readonly hostname: string
 }
 
