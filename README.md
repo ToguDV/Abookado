@@ -149,7 +149,9 @@ npm run tokens:mobile && npm run icons:mobile    # regenerate the tokens and lau
 ```
 
 Locally the app is compiled, never run in an emulator (ADR-0068): install the APK on a physical
-device.
+device. A build for that device without cutting a release is the *Android channel* workflow — the
+same signing key and recipe, an Actions artifact instead of a Release — `gh workflow run nightly.yml
+--ref <branch>` (ADR-0094, and the keystore rules in `docs/DEPLOYMENT.md`).
 
 ### Desktop app
 
@@ -421,6 +423,7 @@ docs/
   adr/                    ADR-####-<slug>.md, one file per decision
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
+  workflows/nightly.yml   schedule or dispatch: the signed Android APK as a 14-day artifact, for the phone, with no release
   workflows/release.yml   on a v*.*.* tag: version guard, then desktop packaging legs plus the signed Android job, one SHA256SUMS, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
