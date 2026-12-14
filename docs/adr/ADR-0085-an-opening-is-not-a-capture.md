@@ -1,6 +1,6 @@
 # ADR-0085 — An opening is not a capture, and the rule is a tolerance, not a key
 
-**Status** Accepted · 2026-12-15 · amends ADR-0072
+**Status** Superseded by ADR-0095 · 2026-12-15
 
 **Context.** ADR-0072 promises that opening a book writes nothing, and the phone kept that promise
 with three refs and a timer: a `publicationReady` gate, a set of opening keys, a `lastWrittenKey`

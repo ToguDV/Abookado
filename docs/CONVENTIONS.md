@@ -10,7 +10,8 @@ and the palette live in `README.md` — this file does not repeat them.
    No `useState` for the value. Use `useControllableState`: pass `value` and it is controlled,
    omit it and it keeps its own state.
 2. **Tokens only.** No `text-[…]`, `tracking-[…]`, `z-[…]`, `shadow-[…]`, no inline hex.
-   `npm run check:tokens` must pass.
+   `npm run check:tokens` must pass: `scripts/check-tokens.mjs` walks `src/`, `app/`, `desktop/`,
+   `index.html` and `components/index.html`.
 3. **Theme through variables.** Colours come from `src/index.css` (`:root` / `.dark`). `dark:` is
    only for tints of small surfaces. Covers and spines keep their colour in both themes.
 4. **Typography ≥ 12 px** on the semantic scale (`text-eyebrow` … `text-display`, `text-hero`).
@@ -93,14 +94,14 @@ README table in the same commit.
 
 ## 6. Reader-specific rules
 
-Binding on `app/` and `mobile/`, the two surfaces that open a book:
+Binding on `app/`, the surface that opens a book:
 
 - **Positions and annotations are keyed by book id.** Never by format, extension, list index or
   slug — see `DECISIONS.md` ADR-0010.
 - **A CFI means nothing outside its book.** Do not copy, validate or default one across books.
 - **An annotation's id is the client's.** Mint it with `mintId()` at creation, never from an index
-  or a counter: a highlight made with no network is queued under that id and the server stores it
-  verbatim (ADR-0037). It is 36 characters of lowercase hex in the UUID shape —
+  or a counter: a highlight is sent under that id, and the server stores it verbatim (ADR-0037).
+  It is 36 characters of lowercase hex in the UUID shape —
   `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, any version nibble — and
   the route rejects anything else with `400`: `mintId()` mints a v4, the validation is the shape.
 - **A page with no text is still a page.** Cover pages are images; "has text" is not a success
@@ -108,32 +109,3 @@ Binding on `app/` and `mobile/`, the two surfaces that open a book:
 - **Reading overrides go in the "after" stylesheet** passed to `renderer.setStyles([before, after])`,
   so they survive chapter changes and beat publisher CSS.
 - **PDF is a canvas.** Do not promise typography controls there; zoom and an optional invert only.
-
-## 7. Mobile
-
-`mobile/` is a second client on the same visual system, not a second design system. These rules
-bind it; the eleven rules above bind `src/` (and, through composition, `app/`).
-
-- **Tokens are generated.** `mobile/theme/tokens.ts` is written by
-  `scripts/make-mobile-tokens.mjs` from `src/lib/palette.json`, the `:root`/`.dark` blocks of
-  `src/index.css` and `tailwind.config.js`. Regenerate with `npm run tokens:mobile`; never
-  hand-edit the output, and never retype a hex — the token guard scans `mobile/` too.
-- **Theme through `useTheme`.** Screens read colours, type, spacing and radii from the generated
-  tokens via `useTheme`/`ThemeProvider` (`mobile/theme/index.ts`), in light and dark alike.
-  Covers keep their colour in both themes, as on the web.
-- **Pure `StyleSheet`. No NativeWind**, no CSS-in-JS runtime, no Tailwind classes. State is
-  local React state plus the offline provider; there is no state library.
-- **12 px is still the floor.** Nothing renders smaller, and the generator refuses a type step
-  below it. The display face is the platform serif (`mobile/theme/fonts.ts`); Fraunces and Inter
-  do not travel in the APK, so do not name them.
-- **No specimen registration.** Mobile screens and components (`mobile/screens/`,
-  `mobile/components/`, `mobile/reader/`) are **not** specimens: they get no entry in
-  `src/catalog/sections.ts`, no `<Specimen>` in `App.tsx` and no row in the README component
-  table. The five registration steps in `AGENTS.md` are for `src/` components only. A new visual
-  primitive the sheet needs still belongs in `src/` with its specimen; a phone-only arrangement
-  belongs in `mobile/` and is proven by `npm run test:mobile` (and, for native changes, a
-  signed release build — ADR-0067), not by the sheet.
-- **Reader rules carry over.** Positions and annotations are keyed by book id; the phone writes
-  the `locator` dialect and never interprets a CFI (ADR-0066), and an annotation's id is minted
-  where it is created. The pure decisions live in `mobile/reader/readerLogic.ts` and
-  `mobile/lib/offline/queue.ts` so plain Node tests can reach them.

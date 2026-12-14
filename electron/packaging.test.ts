@@ -176,7 +176,7 @@ test('each OS has its own build script, named after its target', () => {
   }
 })
 
-test('the release is a three-OS matrix plus Android, and publishes when all four land', () => {
+test('the release is a three-OS matrix, and publishes when every leg lands', () => {
   const release = read('.github/workflows/release.yml')
 
   for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
@@ -187,16 +187,26 @@ test('the release is a three-OS matrix plus Android, and publishes when all four
     assert.ok(release.includes(`npm run ${script}`), script)
   }
 
-  assert.match(release, /npm run android:release/)
-  assert.match(release, /android-actions\/setup-android/)
-  assert.match(release, /needs: \[package, android\]/)
+  /* the Android client went with its leg, and the matrix is the whole of the
+     packaging: a fourth entry, its runner or its installer extension here is
+     the deletion quietly undoing itself */
+  assert.doesNotMatch(release, /android/i)
+  assert.doesNotMatch(release, /\.apk\b|\.aab\b/)
+  const legs = [...release.matchAll(/build: npm run (desktop:build[\w:-]*)/g)].map((leg) => leg[1])
+  assert.deepEqual(
+    legs,
+    ['desktop:build', 'desktop:build:mac', 'desktop:build:win'],
+    'the three OS legs, and no other build',
+  )
+
+  assert.match(release, /^\s*needs: \[package\]$/m)
   assert.match(release, /uses: actions\/upload-artifact@v4/)
   assert.match(release, /uses: actions\/download-artifact@v4/)
   assert.match(release, /merge-multiple: true/)
-  /* one sums file over every installer extension, deb to aab */
+  /* one sums file over every installer extension, deb to exe */
   assert.match(
     release,
-    /sha256sum \*\.deb \*\.AppImage \*\.dmg \*\.exe \*\.apk \*\.aab > SHA256SUMS/,
+    /sha256sum \*\.deb \*\.AppImage \*\.dmg \*\.exe > SHA256SUMS/,
   )
 
   /* the guard, the single-writer token and the no-dispatch rule ADR-0054 set */

@@ -1,63 +1,46 @@
 /**
  * Wire types for reading progress and annotations. `server/` and `app/` both
  * import this file; it must stay free of Node and DOM APIs.
+ *
+ * A position is a foliate-js CFI, which is the one engine the product has left
+ * (ADR-0007, ADR-0021, ADR-0095): the browser reader writes it and the desktop
+ * shell loads that same reader, so the server stores an opaque string and no
+ * client has to know which engine produced it.
  */
-
-/**
- * Which engine dialect a position string is written in. The web reader
- * (foliate-js) writes CFIs; the Android reader (Readium) writes locators.
- * Both are opaque strings to the server, but a client must know which one it
- * is holding before it tries to interpret it. `'cfi'` is the default: a
- * request that omits the dialect, and every row written before the column
- * existed, is a CFI.
- */
-export type PositionDialect = 'cfi' | 'locator'
 
 export type ReadingProgress = {
   bookId: number
   /**
-   * The position, interpreted according to `dialect`: a CFI by default, or a
-   * Readium locator when `dialect` is `'locator'`. Only meaningful inside
-   * this book.
+   * The position, a CFI. Only meaningful inside this book: a CFI names nodes in
+   * one document tree, and reusing one across books throws.
    */
   cfi: string
-  /** The dialect `cfi` is written in; absent means `'cfi'`. */
-  dialect?: PositionDialect
   /** 0–1 across the whole document. */
   fraction: number
   /**
-   * The section the position sits in, on one scale in both dialects: the
-   * spine index for an EPUB, the page index for a PDF. The web writes
-   * foliate's `detail.section.current`; the phone writes the ordinal of the
-   * locator's resource in the publication's reading order (ADR-0066,
-   * ADR-0077).
+   * The section the position sits in: the spine index for an EPUB, the page
+   * index for a PDF. The reader writes foliate's `detail.section.current`
+   * (ADR-0077).
    */
   section: number
   /** The server's clock when the row was written. */
   updatedAt: number
   /**
-   * The resource the chapter of this position is, as the writer had it: the web
-   * writes foliate's zip-root path (`OEBPS/text/ch3.xhtml`), the phone the
-   * absolute URL its engine reports (`file:///…/OEBPS/text/ch3.xhtml`). A reader
-   * matches it as a resource — decoded, suffix aside — never as a string, and it
-   * beats `section`, whose ordinal is derived from the positions list
-   * (ADR-0087). Absent on a row no client has rewritten since the column
-   * existed, and on a winning write that carried none.
+   * The resource the chapter of this position is, as the writer had it: foliate's
+   * zip-root path (`OEBPS/text/ch3.xhtml`). A reader matches it as a resource —
+   * decoded, suffix aside — never as a string, and it beats `section`, whose
+   * ordinal is derived from the positions list (ADR-0087). Absent on a row no
+   * client has rewritten since the column existed, and on a winning write that
+   * carried none.
    */
   href?: string
   /**
    * Where inside that chapter the position sits, 0–1, measured on the chapter's
-   * own resource — the *only* page scale the two engines share (ADR-0089).
+   * own resource (ADR-0089).
    *
-   * `fraction` above is a whole-book measure, and the engines weigh a book
-   * differently (foliate by a resource's uncompressed bytes, Readium by its
-   * stored ones / 1024), so by any given chapter the two totals have drifted
-   * apart — on «El diario de un hombre decepcionado» the drift is wider than the
-   * chapter, and a position inside it cannot be recovered from `fraction` at
-   * all. Inside one resource there is no weighing to disagree about: the web
-   * writes foliate's fraction-in-section and the phone Readium's
-   * `locations.progression`, the same text measured the same way, and either
-   * reader lands on the page rather than at the chapter's start.
+   * `fraction` above is a whole-book measure, and a chapter's own fraction is
+   * what lands the reader on the page rather than at the chapter's start; on a
+   * long book the whole-book total alone cannot recover a page inside a chapter.
    *
    * Absent on a row written before the field existed, and on a PDF, whose
    * `section` is the page and which has no fraction of a chapter to report.
@@ -65,7 +48,7 @@ export type ReadingProgress = {
   chapterFraction?: number
   /**
    * The client's capture time of the write that produced this row, when it
-   * carried one. It is what another device compares against its own position
+   * carried one. It is what another client compares against its own position
    * to decide which one is newer; absent on a legacy row.
    */
   capturedAt?: number
@@ -78,23 +61,19 @@ export type ProgressResponse = {
 }
 
 export type SaveProgressRequest = {
-  /** The position string, interpreted according to `dialect`. */
+  /** The position string, a foliate CFI. */
   cfi: string
-  /** The dialect of `cfi`; absent means `'cfi'`, the web reader's CFI. */
-  dialect?: PositionDialect
   fraction: number
   section: number
   /**
    * The chapter's resource, in the form the writer's engine has it: foliate's
-   * zip-root path from the web, an absolute URL from Readium. Each client
-   * writes the form it has, so a reader matches it as a resource instead of as
-   * a string (ADR-0087). Omitted when the writer has none.
+   * zip-root path. A reader matches it as a resource instead of as a string
+   * (ADR-0087). Omitted when the writer has none.
    */
   href?: string
   /**
    * Where inside that chapter this position sits, 0–1 (ADR-0089). Omitted when
-   * the writer cannot measure one — a PDF, whose section is a page — and by any
-   * client older than the field.
+   * the writer cannot measure one — a PDF, whose section is a page.
    */
   chapterFraction?: number
   /**
@@ -117,14 +96,8 @@ export type ReaderAnnotation = {
   id: string
   bookId: number
   kind: AnnotationKind
-  /**
-   * The position, interpreted according to `dialect`: a CFI by default, or a
-   * Readium locator when `dialect` is `'locator'`. Only meaningful inside
-   * this book.
-   */
+  /** The position, a CFI. Only meaningful inside this book. */
   cfi: string
-  /** The dialect `cfi` is written in; absent means `'cfi'`. */
-  dialect?: PositionDialect
   /** The selected passage, verbatim and capped. */
   excerpt: string | null
   note: string | null
@@ -134,10 +107,10 @@ export type ReaderAnnotation = {
   /**
    * The client's capture time of the write that last replaced this row's
    * content, when it carried one — a create's `createdAt` or an edit's
-   * `updatedAt`. It orders a queued edit against the row it would overwrite:
-   * a device whose capture is older than this one adopts the row instead of
-   * sending its copy (ADR-0078). Absent on a row written before the capture was
-   * read back.
+   * `updatedAt`. It orders a retried or re-sent edit against the row it would
+   * overwrite: a client whose capture is older than this one adopts the row
+   * instead of sending its copy (ADR-0078). Absent on a row written before the
+   * capture was read back.
    */
   capturedAt?: number
 }
@@ -146,8 +119,8 @@ export type AnnotationListResponse = {
   annotations: ReaderAnnotation[]
   /**
    * An opaque cursor for the next page, or `null` when this one is the last.
-   * The list used to be every row the book had; a device that replays an
-   * offline queue can make that a large answer (ADR-0047).
+   * The list used to be every row the book had, and a book with thousands of
+   * them made that a large answer (ADR-0047).
    */
   nextCursor: string | null
 }
@@ -158,25 +131,22 @@ export type AnnotationResponse = {
 
 export type CreateAnnotationRequest = {
   /**
-   * Minted at creation, so a queued create can be replayed: the server stores
-   * the first one and a duplicate lands on the same row. Omitted by an older
-   * shell, in which case the server mints it.
+   * Minted at creation, so a retried create can be replayed: the server stores
+   * the first one and a duplicate lands on the same row.
    */
   id?: string
   kind: AnnotationKind
-  /** The position string, interpreted according to `dialect`. */
+  /** The position string, a CFI. */
   cfi: string
-  /** The dialect of `cfi`; absent means `'cfi'`, the web reader's CFI. */
-  dialect?: PositionDialect
   excerpt?: string
   note?: string
   color?: AnnotationColor
   /**
    * When the client created it, in ms. It orders the list and is what the
-   * drawer shows, so a highlight made offline is not dated the day it synced.
+   * drawer shows.
    * It is also what a tombstone is compared against: a create captured before
    * the delete already recorded for this id is refused with `409` and the id
-   * stays deleted, so a replayed queue entry cannot resurrect it (ADR-0040); a
+   * stays deleted, so a retried create cannot resurrect it (ADR-0040); a
    * capture past the 24 h skew is clamped and, being a bound rather than a
    * time, never revives one (ADR-0082).
    */

@@ -1,7 +1,6 @@
 # ADR-0073 — An offline write is one durable step, and a refused flush is said out loud
 
-**Status** Accepted · 2026-12-12 · amends ADR-0037 and ADR-0040 on the client side, narrows
-gap 1 in `docs/ARCHITECTURE.md`
+**Status** Superseded by ADR-0095 · 2026-12-12
 
 **Context.** ADR-0037 and ADR-0040 decided what a queue entry *means*: an id the client mints,
 a create replayed idempotently, a delete kept as a tombstone, a `409` reported as *removed

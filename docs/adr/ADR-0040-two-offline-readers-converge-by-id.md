@@ -1,9 +1,9 @@
 # ADR-0040 — Two offline readers converge by id, and a delete leaves a tombstone
 
-**Status** Accepted · 2026-12-08 · closes the backlog's *Two devices offline on the same book*,
-narrows gap 1 · supersedes ADR-0037's rejected *Tombstones and a merge policy for two devices —
-still open (backlog item 4)*: the item is decided here · *The annotation list is still not
-snapshotted* narrowed by ADR-0043
+**Status** Accepted · 2026-12-08 · the offline queue and the device store retired by ADR-0095 ·
+closes the backlog's *Two devices offline on the same book*, narrows gap 1 · supersedes ADR-0037's
+rejected *Tombstones and a merge policy for two devices — still open (backlog item 4)*: the item
+is decided here · *The annotation list is still not snapshotted* narrowed by ADR-0043
 
 **Context.** ADR-0023 ordered positions by the client's capture time and ADR-0037 gave an
 annotation an id the creating device mints, so a write can queue and a flush can replay. Both are

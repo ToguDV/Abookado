@@ -1,6 +1,6 @@
 # ADR-0069 — The port is its own field, in both clients' setup
 
-**Status** Accepted · 2026-12-11
+**Status** Accepted · 2026-12-11 · the phone's half retired by ADR-0095
 
 **Context.** Each client asked for one address and parsed a port out of it: `nas:8080` on the
 desktop, `192.168.1.10:8080` on the phone. The default was the API's own 8787 for `http` and

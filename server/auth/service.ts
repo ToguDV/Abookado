@@ -19,8 +19,8 @@ type OwnerRow = {
  * One credential, one owner. Both "no such user" and "wrong password" return
  * null, and both cost one scrypt call so the response time does not reveal
  * which happened. This verifies the password and nothing more: minting a
- * session (`authenticate`) and minting a device token both start here, and
- * neither leaves the other's credential behind.
+ * session (`authenticate`) starts here, and a failed check leaves nothing
+ * behind.
  */
 export function verifyOwner(
   db: Db,
@@ -72,12 +72,11 @@ export function upsertOwner(
    * rotates while the server is running) */
   const passwordHash = hashPassword(password)
 
-  /* a new credential ends every session opened with the previous one, and
-   * every device token minted under it: both credentials die together, so a
-   * rotation on the desktop also signs the phone out. The three writes are one
-   * action — a rotation that dies on the second statement (a busy database) must
-   * leave the previous credential, its sessions and its tokens exactly as they
-   * were, not a new password beside a stolen laptop's live cookie */
+  /* a new credential ends every session opened with the previous one, so a
+   * rotation on the desktop also signs out the forgotten laptop. The two writes
+   * are one action — a rotation that dies on the second statement (a busy
+   * database) must leave the previous credential and its sessions exactly as
+   * they were, not a new password beside a stolen laptop's live cookie */
   return db.transaction(() => {
     const existing = db.prepare('select id from user where id = 1').get()
 
@@ -91,9 +90,6 @@ export function upsertOwner(
     ).run(username, passwordHash, now, now)
 
     db.prepare('delete from session').run()
-    db.prepare(
-      'update device_token set revoked_at = ? where user_id = 1 and revoked_at is null',
-    ).run(now)
 
     return { created: !existing }
   })()

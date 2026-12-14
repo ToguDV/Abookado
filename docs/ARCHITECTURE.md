@@ -8,11 +8,11 @@ it, `README.md` for using it, `docs/adr/` for why. It has a budget in
 ## Product
 
 A personal virtual library. One user (the owner) signs in, browses a catalogue organised by
-metadata, uploads new books, and reads them in the browser (which is also the desktop shell's
-window, online-only) or in the Android app. Progress, annotations and the books themselves live
-on the server and stay in sync across devices. There is no PWA any more: the worker, manifest
-and web offline store were retired when the desktop window made the browser client a renderer
-and offline reading moved to Android (ADR-0064).
+metadata, uploads new books, and reads them in the browser — which is also the desktop shell's
+window, the same client loaded from the server, and online-only. Progress, annotations and the
+books themselves live on the server. There is no PWA and no offline client at all: the worker,
+manifest and web offline store were retired when the desktop window made the browser client a
+renderer, and the native client that carried offline reading is gone (ADR-0064, ADR-0095).
 
 Formats in the actual library: **EPUB** (5 of 10 files), **PDF** (4), **AZW3** (1).
 
@@ -28,7 +28,7 @@ These drive every decision below:
 
 ## Shape
 
-One repository, one server and three clients over the same API:
+One repository, one server and one client over the API, in a browser or in a window:
 
 ```
 src/            component sheet, served at /components — design system, simulated reading
@@ -37,8 +37,6 @@ app/            the web client, served at / — session gate, library, imports, 
 server/         Node/TS + Fastify + SQLite, single process (auth + catalogue shipped), which also
                 serves the built client at `/` and `/components` (ADR-0049)
 shared/         wire types both runtimes import
-mobile/         the Android client: Expo prebuild, native Readium reader, per-book offline
-                (ADR-0065); android/ is generated and gitignored
 desktop/        the desktop shell's own screen: the address prompt, and nothing else (ADR-0050)
 electron/       the shell process: boot, the one address, the two windows and every policy they
                 obey, the menu — bundled by esbuild into dist-electron/ (ADR-0051)
@@ -58,23 +56,21 @@ project — the application answers `/`, the sheet answers `/components` (ADR-00
 | UI | React 19 + TypeScript 5.7 + Vite 6 + Tailwind 3 | already in place, token-guarded |
 | Server | Node/TS + SQLite (`better-sqlite3`) | one language, types shared with the client, synchronous SQLite is fast on local disk |
 | Reading engine | `foliate-js` (client-side) | see below |
-| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie; a per-device bearer token for the native client | one user; a door, not an identity system (ADR-0011, ADR-0017, ADR-0065) |
-| Web client | the same Vite build the server serves, loaded by the browser and by the Electron window | online-only renderer; offline moved to Android when the PWA retired (ADR-0064, ADR-0065) |
-| Android | Expo SDK 58 (prebuild, no EAS) + `react-native-readium` 5.3.0, StyleSheet on generated tokens | a native reader and a real offline store, where the web's worker was a second app (ADR-0065) |
+| Auth | Fastify 5 + a session row in SQLite, `httpOnly` cookie | one user; a door, not an identity system (ADR-0011, ADR-0017) |
+| Web client | the same Vite build the server serves, loaded by the browser and by the Electron window | online-only renderer, no worker and no offline store (ADR-0064, ADR-0095) |
 | Desktop shell | Electron 45 + electron-builder 26, the process bundled by esbuild | a window on the owner's own origin, so the app needs no second copy of the data (ADR-0050, ADR-0051) |
 
 ## The reader
 
-**Client-side rendering.** The server only stores and serves bytes; the browser (and the phone)
-parses and paginates. On a 1-core box this is the difference between a usable reader and a busy
-loop. The web surface below is `foliate-js`; Android is a second, native surface on Readium — the
-two share the catalogue, the routes and `shared/reader.ts`, not an engine or a position dialect.
+**Client-side rendering.** The server only stores and serves bytes; the browser parses and
+paginates. On a 1-core box this is the difference between a usable reader and a busy loop. The one
+reader surface is `foliate-js`; there is no second engine and no second position format.
 
 `foliate-js` is vendored at `78914aef` under `public/vendor/foliate-js/` and loaded lazily as a
 module script (ADR-0021). It handles EPUB, MOBI/AZW3, FB2, CBZ and PDF (through pdf.js) with **one
 reader surface**, which is why it won: `BookPage`, `ReaderToolbar`, `TableOfContents` and
-`AnnotationsPanel` map to both formats with a single position model. Readium would have meant two
-readers and two models to reconcile.
+`AnnotationsPanel` map to both formats with a single position model. A second engine would have
+meant two readers and two models to reconcile.
 
 The app side is `app/screens/ReaderScreen.tsx`: it opens the file from the authenticated route —
 a PDF by byte ranges, an EPUB or AZW3 whole (ADR-0033). The source must keep an `arrayBuffer()`
@@ -128,28 +124,17 @@ surface, not the publisher's details.
 - Progress is written from `relocate`, debounced 900 ms, flushed on close/pagehide, and keyed by
   book id (ADR-0022). The client's capture time orders the writes: the server stores it in
   `progress.captured_at` and refuses an older one, answering `applied: false` (ADR-0023), and
-  returns it as `capturedAt`. **Opening a book is a read, not a write**: both readers fetch the
-  stored row before they open the file, and the engine's opening relocate (or the programmatic
-  resume) is not queued as a capture. The first write is a real move (ADR-0072).
+  returns it as `capturedAt`. **Opening a book is a read, not a write**: the reader fetches the
+  stored row before it opens the file, and the engine's opening relocate (or the programmatic
+  resume) is not sent as a capture. The first write is a real move (ADR-0072).
 - Annotations: `view.addAnnotation()` emits `draw-annotation`; the app draws a highlight from the
   returned rects, and the engine re-adds annotations for each section on `create-overlay`. An
-  annotation's **id is minted by the client**, a v4 UUID, because a highlight can be made with no
-  network and needs an identity before it can be sent; the server stores it verbatim and a replayed
-  `POST` lands on the row it already made (ADR-0037).
+  annotation's **id is minted by the client**, a v4 UUID, because a highlight needs an identity
+  before it is sent — it is drawn the moment it is made; the server stores it verbatim and a
+  replayed `POST` lands on the row it already made (ADR-0037).
 - A saved CFI is resolved against the opened book before `init`; if it does not resolve, the book
-  opens at the text start.
-- **Two dialects, one column pair.** `progress` and `annot` carry `dialect` — `'cfi'` (the default,
-  every pre-existing row) or `'locator'` (migration 15, ADR-0066) — and the string stays in `cfi`,
-  opaque to the server. The web writes CFIs, Android writes Readium locators, and no card names the
-  device that wrote a row (ADR-0083). Both clients paint the other's rows: the web derives a CFI from
-  a locator's selected text (ADR-0072, ADR-0076), the phone anchors a CFI's excerpt in its chapter
-  (ADR-0090). What converges is `section`/`href` (matched as a resource, so
-  the derived ordinal is not the only witness — ADR-0087), the capture time and `chapterFraction`,
-  the place inside the chapter and the only page scale both engines measure alike (ADR-0089). A
-  resume is a chapter first: the web reopens a locator in the chapter its href names, placed by the
-  locator's own `progression` (ADR-0086), and the phone opens a CFI in the chapter `section` names
-  or `href` matches, placed inside it by `chapterFraction`. The whole-book `fraction` names the
-  chapter at best, because the engines weigh a book on different scales (ADR-0084).
+  opens at the text start. `section`, `href` and `chapterFraction` ride beside it: the chapter, its
+  resource and the place inside it, written by the same reader (ADR-0087, ADR-0089).
 
 **A CFI is only valid inside its own book.** Keying positions by anything other than the book id
 produces `setEnd: parameter 1 is not of type 'Node'` as soon as a second book opens.
@@ -167,11 +152,9 @@ and sessions as rows in SQLite: the cookie carries 32 random bytes and the datab
 SHA-256, on a seven-day TTL renewed at most once a day (`SESSION_RENEW_HOURS`). The login throttle
 is 10 failures per IP per 15 minutes, counted in a table that outlives a restart; there is no CSRF
 token because `SameSite=Lax` withholds the cookie from a cross-site POST, and the two multipart
-uploads are no exception to the control: they arrive without it (ADR-0092). Android authenticates
-with a per-device bearer token (`ldt_`, only its hash stored, expiry fixed at `DEVICE_TOKEN_DAYS`),
-which the guard reads *first and alone*: an invalid bearer is a `401`, never a fall-through to a
-cookie beside it. Rotating the password revokes every session and every device token. Routes and
-status codes: `docs/API.md`; the ADRs: 0011, 0017, 0041, 0048, 0065, 0092.
+uploads are no exception to the control: they arrive without it (ADR-0092). Rotating the password
+revokes every session. Routes and status codes: `docs/API.md`; the ADRs: 0011, 0017, 0041, 0048,
+0092.
 
 ## Catalogue
 
@@ -197,21 +180,6 @@ genre and `needsReview` are query parameters, so a chip narrows the library and 
 ranges (ADR-0033, ADR-0053). What the screens do is `README.md`; positions and annotations are
 § *The reader* above.
 
-## Android app
-
-`mobile/` is a second client against the same API, not a port: Expo SDK 58 `expo prebuild` (no
-EAS; `android/` is generated and gitignored), React Native 0.88, and `react-native-readium` 5.3.0
-on Readium Kotlin 3.3.0 + pdfium — `compileSdk` 37, `targetSdk` 36, `minSdk` 24 (ADR-0065). It
-carries per-device bearer tokens, a local SQLite `library.db` and the saved book files: **the only
-offline reading in the product** (ADR-0065). The pure rules live in `mobile/reader/readerLogic.ts`
-and `mobile/lib/offline/` — queues, capture-time ordering, the prune bounds — and `mobile/test/`
-pins them, including the reading size: 16–28, mapped to Readium's multiplier (16 → 1.0, 28 →
-1.75). Removing a saved book deletes its file and its `saved_book` row and nothing else: its
-position and annotations stay (`mobile/lib/offline/store.ts`). Two limits are real, not
-placeholders: a PDF is read-only there and AZW3 is not read at all (ADR-0066). The R8 keeps in
-`mobile/app.json` are load-bearing: without them a signed release crashes entering the reader and
-debug never reproduces it (ADR-0067). Tokens: `docs/API.md`; usage: `README.md`.
-
 ## Desktop shell
 
 `electron/` is a window over the owner's server, **not** a second library: the origin is the app,
@@ -229,7 +197,7 @@ Installers and signing: `docs/DEPLOYMENT.md`.
 
 ## Data model
 
-Shipped: `user`, `session`, `login_failure`, `device_token`, `person`, `book`, `book_author`,
+Shipped: `user`, `session`, `login_failure`, `person`, `book`, `book_author`,
 `tag`, `book_tag`, `progress`, `annot`.
 
 ```
@@ -237,8 +205,6 @@ Shipped: `user`, `session`, `login_failure`, `device_token`, `person`, `book`, `
 user          id (always 1), username, password_hash, created_at, updated_at
 session       token_hash (pk), user_id, created_at, expires_at, renewed_at, user_agent
 login_failure key (pk: the client address), count, reset_at, probe_at
-device_token id (uuid, pk), user_id, token_hash (unique; only the SHA-256),
-              label, created_at, last_used_at, expires_at (fixed), revoked_at
 person        id, name (unique, nocase), sort_name, created_at
 book          id, title, format, path, size, hash, original_name, language,
               cover_path, cover_mime, custom_cover_path, custom_cover_mime, cover_version,
@@ -246,13 +212,14 @@ book          id, title, format, path, size, hash, original_name, language,
 book_author   book_id, person_id, position
 tag           id, name, kind (genre|subject)
 book_tag      book_id, tag_id
-progress      book_id (pk), cfi, dialect ('cfi'|'locator', default 'cfi'), fraction,
+progress      book_id (pk), cfi, dialect (legacy, default 'cfi': the only value written),
+              fraction,
               section, href (the chapter's resource, in the writer's own form; NULL when
                 the writer carried none),
               chapter_fraction (the place inside that chapter, 0-1; NULL when the writer
                 measured none — a PDF, an older client), updated_at, captured_at
 annot         id (uuid: the client mints it, the server mints one for an older shell),
-              book_id, kind, cfi, dialect ('cfi'|'locator', default 'cfi'),
+              book_id, kind, cfi, dialect (legacy, default 'cfi': the only value written),
               excerpt, note, color,
               created_at (client clock, clamped to +24 h), updated_at (server clock),
               captured_at (client capture of the content the row holds; NULL when the
@@ -262,11 +229,13 @@ annot         id (uuid: the client mints it, the server mints one for an older s
 ```
 
 A row with `deleted_at` set is a tombstone: it is not listed, not editable and not an annotation,
-it is the record that the id is gone, which is what refuses a queued create replayed after the
+it is the record that the id is gone, which is what refuses a create replayed after the
 delete — `annot_live` indexes only the live ones (ADR-0040).
 
 `progress` and `annot` cascade from `book`; every query carries `book_id` (ADR-0010,
-ADR-0022). `renewed_at` is the sliding session's renewal budget, NULL until the first renewal, and
+ADR-0022). `dialect` remains as a legacy column with its `'cfi'` default: nothing writes another
+value, and a row that carries one is not a CFI and is therefore not painted (ADR-0095).
+`renewed_at` is the sliding session's renewal budget, NULL until the first renewal, and
 `login_failure` is the throttle that outlives a restart (ADR-0041).
 
 ## What is simulated today
@@ -285,17 +254,17 @@ Do not "fix" these by wiring real parsers into `src/`. The real pipeline lives i
 The state of the system, not the plan. `BACKLOG.md` decides the order these get fixed in and cites
 this list by number.
 
-1. Offline is Android-only and per book (ADR-0064, ADR-0065): the web has no offline mode, so a dead
-   network is a failed load. A saved book's copy is as fresh as the last read it made — a row another
-   device deleted meanwhile shows until the network returns — and only that copy is promised to
-   survive. Two devices on one book converge once both reconnect (ADR-0040).
+1. There is no offline client at all (ADR-0064, ADR-0095): the client is a renderer for the
+   owner's server — the desktop window included — so a dead network is a failed load: no cached
+   shelf, no saved book, no queued write. Two sessions on one book converge by capture time
+   (ADR-0040), and both have to be online to do it.
 
-2. Browser coverage is a **smoke** suite, not a matrix: one viewport, no golden images, and no
-   emulator or device locally (ADR-0030, ADR-0035, ADR-0068). `e2e/app.spec.ts` walks sign-in, import,
-   page turns, TOC, a PDF highlight surviving reload and zoom, resume, byte ranges and two-device
-   convergence; `e2e/sheet.spec.ts` holds every registry specimen, one keyboard overlay and the theme
-   swap; `e2e/covers.spec.ts` alone measures pixels, over twenty-four generated jackets (ADR-0052,
-   ADR-0053); Android is `mobile/test/` and CI's `assembleDebug`.
+2. Browser coverage is a **smoke** suite, not a matrix: one viewport, no golden images and no
+   device pass (ADR-0030, ADR-0035). `e2e/app.spec.ts` walks sign-in, import, page turns, TOC, a
+   PDF highlight surviving reload and zoom, resume, byte ranges and two-session capture ordering;
+   `e2e/sheet.spec.ts` holds every registry specimen, one keyboard overlay and the theme swap;
+   `e2e/covers.spec.ts` alone measures pixels, over twenty-four generated jackets (ADR-0052,
+   ADR-0053).
 
 3. PDF metadata is best effort: an `/Info` dict behind a compressed object stream is decoded
    (`server/import/pdf.ts`, ADR-0042), one behind an unusual filter chain or an encrypted file is
@@ -303,32 +272,9 @@ this list by number.
    the file name as the title and `needsReview` set; only an EPUB's cover comes out of it (ADR-0045).
 
 4. Paging and search are indexed, not everything else: `book_search` answers the needle (ADR-0046)
-   while a shelf page's `count`/`sum` still scans the library (~0.2 ms at 3,000 books). The phone's
-   catalogue copy keeps the newest 1000 books it has seen — a cold offline boot shows a smaller
-   shelf, and a full walk deletes the rows the library no longer has (ADR-0079).
+   while a shelf page's `count`/`sum` still scans the library (~0.2 ms at 3,000 books).
 
-5. PDFs are read-only on Android: its PDF navigator exposes no selection, so a PDF gets bookmarks and
-   a standing notice rather than highlights or notes (ADR-0066). It applies no decorations either, so
-   a desktop PDF highlight is placed by its page and never painted (gap 6).
-
-6. Annotations cross engines in both directions for an EPUB: a locator made on Android is listed and
-   painted on the web, by finding its selected text in its chapter and deriving a CFI in memory
-   (ADR-0072, ADR-0076), and a CFI made on the web is placed on the phone by its spine item and
-   painted at its excerpt, because Readium resolves a decoration by its quote (ADR-0083, ADR-0090).
-   A PDF is the exception above: no text surface, no paint.
-
-7. AZW3 on Android: Readium here opens EPUB and PDF, and the route answers *AZW3 can only be read on
-   the desktop app* (ADR-0066). The web reader still opens it over foliate-js.
-
-8. Reopening a paginated EPUB at a *range* CFI lands at the start of the range, a page before the
+5. Reopening a paginated EPUB at a *range* CFI lands at the start of the range, a page before the
    fraction the readout showed, so turning back or re-saving on reopen can recapture the earlier
    position — an end-of-exchange convergence in the e2e, not an exact resume. The other half is
    `chapterFraction` (ADR-0089).
-
-9. A selection handle stops at the page edge on Android, by design: the Android WebView scrolls its
-   own viewport while a handle is dragged, and a resource laid out as CSS columns paints the gap
-   between two columns for a frame or two. Chromium's
-   ([40889650](https://issues.chromium.org/issues/40889650), reported to Readium as #325, #746, #765),
-   and `isSelecting` only stops Readium being told about the scroll. The app no longer follows or
-   captures a dragged offset (ADR-0091), and the patched reader page pins its own offset during the
-   drag (ADR-0093, `mobile/patches/`), so the caret cannot leave the column.

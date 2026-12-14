@@ -1,6 +1,6 @@
 # ADR-0076 — A locator is painted only where its context is unique
 
-**Status** Accepted · 2026-12-11 · amends ADR-0072's locator-matching half
+**Status** Superseded by ADR-0095 · 2026-12-11
 
 **Context.** ADR-0072 promised that a locator annotation is painted by finding its selected text
 "with `before`/`after` as context" and that a row is "never painted on the wrong sentence".

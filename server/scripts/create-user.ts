@@ -52,7 +52,7 @@ async function main() {
   if (existing && !args.reset) {
     console.error(`✖ A credential for "${existing.username}" already exists.`)
     console.error('')
-    console.error('  To replace it — this signs out every device — run:')
+    console.error('  To replace it — this signs out every session — run:')
     console.error('    npm run auth:create -- --reset')
     console.error('')
     console.error(`  The database is ${config.databasePath}.`)
@@ -167,7 +167,7 @@ async function main() {
        * did not land and send the owner back to an unchanged library */
       throw new Error(
         `${error instanceof Error ? error.message : String(error)} — nothing was changed: ` +
-          'the credential, its sessions and its device tokens are untouched',
+          'the credential and its sessions are untouched',
       )
     }
 

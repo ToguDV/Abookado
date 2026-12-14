@@ -1,6 +1,6 @@
 # ADR-0091 — A drag is not a page turn
 
-**Status** Accepted · 2026-12-13 · amends ADR-0085's reach
+**Status** Superseded by ADR-0095 · 2026-12-13
 
 **Context.** Dragging either end of a selection on Android makes the selection blink: the page goes
 blank for a frame or two, repeatedly, and settles as soon as the handle is let go. It is

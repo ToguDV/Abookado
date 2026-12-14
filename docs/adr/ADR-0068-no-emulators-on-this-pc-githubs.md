@@ -1,6 +1,6 @@
 # ADR-0068 — No emulators on this PC; GitHub's runners may still use one
 
-**Status** Accepted · 2026-12-11
+**Status** Superseded by ADR-0095 · 2026-12-11
 
 **Context.** ADR-0065's first end-to-end measurement of the Android client ran on an
 Android 35 emulator on the developer's PC. That PC is also where every local test, build

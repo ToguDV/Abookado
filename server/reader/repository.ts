@@ -3,7 +3,6 @@ import type {
   AnnotationColor,
   AnnotationKind,
   CreateAnnotationRequest,
-  PositionDialect,
   ReaderAnnotation,
   ReadingProgress,
   SaveProgressRequest,
@@ -14,7 +13,6 @@ import type { Db } from '../db.ts'
 type ProgressRow = {
   book_id: number
   cfi: string
-  dialect: PositionDialect
   fraction: number
   section: number
   href: string | null
@@ -28,7 +26,6 @@ type AnnotationRow = {
   book_id: number
   kind: AnnotationKind
   cfi: string
-  dialect: PositionDialect
   excerpt: string | null
   note: string | null
   color: AnnotationColor
@@ -40,13 +37,12 @@ type AnnotationRow = {
 
 /** Every column a live row is built from; `deleted_at` is read beside them. */
 const ANNOTATION_COLUMNS =
-  'id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at, captured_at, deleted_at'
+  'id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at, captured_at, deleted_at'
 
 function toProgress(row: ProgressRow): ReadingProgress {
   return {
     bookId: row.book_id,
     cfi: row.cfi,
-    dialect: row.dialect,
     fraction: row.fraction,
     section: row.section,
     /* only a row that names a chapter carries the field: an absent href is not
@@ -67,7 +63,6 @@ function toAnnotation(row: AnnotationRow): ReaderAnnotation {
     bookId: row.book_id,
     kind: row.kind,
     cfi: row.cfi,
-    dialect: row.dialect,
     excerpt: row.excerpt,
     note: row.note,
     color: row.color,
@@ -86,7 +81,7 @@ export function bookExists(db: Db, bookId: number): boolean {
 export function getProgress(db: Db, bookId: number): ReadingProgress | null {
   const row = db
     .prepare(
-      'select book_id, cfi, dialect, fraction, section, href, chapter_fraction, updated_at, captured_at from progress where book_id = ?',
+      'select book_id, cfi, fraction, section, href, chapter_fraction, updated_at, captured_at from progress where book_id = ?',
     )
     .get(bookId) as ProgressRow | undefined
 
@@ -138,11 +133,10 @@ export function saveProgress(
 
   const result = db
     .prepare(
-      `insert into progress (book_id, cfi, dialect, fraction, section, href, chapter_fraction, updated_at, captured_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into progress (book_id, cfi, fraction, section, href, chapter_fraction, updated_at, captured_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(book_id) do update set
          cfi = excluded.cfi,
-         dialect = excluded.dialect,
          fraction = excluded.fraction,
          section = excluded.section,
          href = excluded.href,
@@ -153,17 +147,14 @@ export function saveProgress(
           or progress.captured_at is null
           or excluded.captured_at > progress.captured_at`,
     )
-    /* an omitted dialect is a CFI: that is what every client before the
-     * column existed wrote, and what the column's default says too. An omitted
-     * href writes NULL — which is how an old client's winning write clears a
-     * stale one instead of leaving it naming a chapter the row left (ADR-0087).
-     * `chapterFraction` follows the same rule: a win that carries none clears a
-     * stale place rather than keeping a page this position no longer sits on
-     * (ADR-0089) */
+    /* an omitted href writes NULL — which is how an older client's winning write
+     * clears a stale one instead of leaving it naming a chapter the row left
+     * (ADR-0087). `chapterFraction` follows the same rule: a win that carries
+     * none clears a stale place rather than keeping a page this position no
+     * longer sits on (ADR-0089) */
     .run(
       bookId,
       input.cfi,
-      input.dialect ?? 'cfi',
       input.fraction,
       input.section,
       input.href ?? null,
@@ -179,7 +170,7 @@ export function saveProgress(
 
 /** The drawer's page and the reader's first paint: small enough to bound one answer. */
 export const ANNOTATION_PAGE_SIZE = 200
-/** A device replaying a queue cannot ask for more than this in one request. */
+/** A caller paging the drawer cannot ask for more than this in one request. */
 export const ANNOTATION_PAGE_SIZE_MAX = 500
 
 /**
@@ -291,11 +282,11 @@ export type CreatedAnnotation =
  * validated the CFI and the shape of the id.
  *
  * A deleted id is the third case (ADR-0040): the tombstone keeps the row, so a
- * replay from a device whose create was queued has something to conflict with
- * instead of resurrecting what the owner deleted. Only a create captured after
- * the delete revives it — a replay is older by construction — and only a
- * capture the clamp did not touch can date one: a clamped stamp is a bound
- * that rises with the server clock, so it proves nothing (ADR-0082).
+ * retry of the create has something to conflict with instead of resurrecting
+ * what the owner deleted. Only a create captured after the delete revives it —
+ * a retry is older by construction — and only a capture the clamp did not touch
+ * can date one: a clamped stamp is a bound that rises with the server clock, so
+ * it proves nothing (ADR-0082).
  */
 export function createAnnotation(
   db: Db,
@@ -320,13 +311,12 @@ export function createAnnotation(
   const result = db
     .prepare(
       `insert into annot
-         (id, book_id, kind, cfi, dialect, excerpt, note, color, created_at, updated_at,
+         (id, book_id, kind, cfi, excerpt, note, color, created_at, updated_at,
           captured_at, deleted_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)
        on conflict(id) do update set
          kind = excluded.kind,
          cfi = excluded.cfi,
-         dialect = excluded.dialect,
          excerpt = excluded.excerpt,
          note = excluded.note,
          color = excluded.color,
@@ -339,7 +329,7 @@ export function createAnnotation(
          and excluded.created_at > annot.deleted_at
          /* a create that carries no capture time was stamped with the server's
           * clock, so it cannot prove it is newer than the delete: it does not
-          * revive. Only the queue replays an id, and it always carries one. */
+          * revive. A retry replays an id, and it always carries one. */
          and ? is not null
          /* and neither can one the clamp touched: comparing two bounds that
           * each rise with the server clock revives on any retry (ADR-0082) */
@@ -350,9 +340,6 @@ export function createAnnotation(
       bookId,
       input.kind,
       input.cfi,
-      /* omitted means CFI, as everywhere else; a replay of a live row does
-       * not reach the update below, so the stored dialect stands */
-      input.dialect ?? 'cfi',
       input.excerpt ?? null,
       input.note ?? null,
       input.color ?? 'moss',
@@ -443,7 +430,7 @@ export function updateAnnotation(
 
   /* `coalesce`, not `= ?`: an uncaptured patch has no age to record, and
    * writing NULL would drop the stamp the row already carries and re-open it to
-   * any queued capture (ADR-0078). The content keeps its old age instead. */
+   * any older capture (ADR-0078). The content keeps its old age instead. */
   assignments.push('updated_at = ?', 'captured_at = coalesce(?, captured_at)')
   values.push(now, capturedAt)
   values.push(id, bookId, capturedAt, capturedAt, base, base)
@@ -470,10 +457,11 @@ export type DeletedAnnotation = {
 
 /**
  * A delete keeps the row and stamps `deleted_at` instead of removing it
- * (ADR-0040): the id has to stay behind, or a queued create from another
- * device would insert it again and the annotation the owner deleted would come
- * back. `deletedAt` is the client's capture of the delete, clamped like every
- * other capture time, and a replay only ever moves the tombstone forward.
+ * (ADR-0040): the id has to stay behind, or a retried create from this or
+ * another session would insert it again and the annotation the owner deleted
+ * would come back. `deletedAt` is the client's capture of the delete, clamped
+ * like every other capture time, and a replay only ever moves the tombstone
+ * forward.
  *
  * The stamp is also floored at `created_at + 1`, because the ordering is the
  * repository's to own: a row can be dated in the future (a create with a clock

@@ -1,15 +1,14 @@
 /*
  * A server address, split into the two fields a form asks for.
  *
- * Each client has its own rules for what an address may be — `electron/config.ts`
- * and `mobile/lib/config.ts` — and they differ on purpose: a bare host becomes
- * `https` on the desktop and `http` on the phone, because a LAN box is what the
- * phone usually points at (ADR-0049). What they must not differ on is the
- * *shape* of the answer, because both forms ask the same two questions and both
- * clients store the result the same way (ADR-0069).
+ * The address's own rules live with the shell — `electron/config.ts` — and
+ * they differ on purpose from the written form: a bare host becomes `https`
+ * (ADR-0049). What must not differ is the *shape* of the answer, because the
+ * setup form asks the same two questions and stores the result the same way
+ * (ADR-0069).
  *
- * Nothing here imports a file system, a DOM or a framework: the desktop screen
- * and the shell process both import it, and so does the phone.
+ * Nothing here imports a file system, a DOM or a framework: the setup screen
+ * and the shell process both import it.
  */
 
 /** What the address field and the port field hold. */

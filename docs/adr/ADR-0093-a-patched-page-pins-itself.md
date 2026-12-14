@@ -1,6 +1,6 @@
 # ADR-0093 — A patched page pins itself while a selection is dragged
 
-**Status** Accepted · 2026-12-13 · completes ADR-0091's gap 9
+**Status** Superseded by ADR-0095 · 2026-12-13
 
 **Context.** ADR-0091 shipped the app's half of the blink: a locator reported while the owner holds
 words is neither followed nor captured, so the reader no longer repaints its chrome under the drag

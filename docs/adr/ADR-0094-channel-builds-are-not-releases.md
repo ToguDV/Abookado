@@ -1,6 +1,6 @@
 # ADR-0094 — Channel builds are not releases
 
-**Status** Accepted · 2026-12-13 · adds a channel beside ADR-0054's tag
+**Status** Superseded by ADR-0095 · 2026-12-13
 
 **Context.** ADR-0067 made a signed release build, actually opened in the reader, a gate: R8 strips
 what the Android reader instantiates by reflection, and only the release APK shows it. ADR-0068

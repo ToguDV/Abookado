@@ -14,10 +14,7 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
 | --- | --- | --- |
 | `POST /api/auth/login` | sets `library_session` | `200` + user, `401` generic, `429` with `Retry-After` |
 | `POST /api/auth/logout` | clears it | `204`, deletes the row |
-| `GET /api/auth/me` | cookie or bearer | `200` + user, `401` |
-| `POST /api/auth/device` | username/password (throttled like login) | `201` + `{ token, device }` once; only the hash is stored |
-| `GET /api/auth/devices` | cookie or bearer | the owner's live devices (no hashes) |
-| `DELETE /api/auth/devices/:id` | cookie or bearer | `204`; revokes that device (idempotent) |
+| `GET /api/auth/me` | cookie | `200` + user, `401` |
 | `GET /api/health` | — | `{ ok: true }` |
 
 - **Password:** scrypt (`N=2^15, r=8, p=1`, 32-byte key, 16-byte salt) in the format
@@ -37,17 +34,8 @@ One owner row, one credential, sessions in SQLite. No registration endpoint exis
   whole control: the two multipart routes (upload, cover) do take the one body a cross-site form
   sends with no preflight, and they arrive without the cookie (ADR-0092).
 - **One owner by construction:** `user.id` is `check (id = 1)`; there is no `owner_id` anywhere.
-- **Device tokens (Android):** `POST /api/auth/device` verifies the same credential and mints a
-  `ldt_` token (32 random bytes, base64url); the database keeps only its SHA-256, as with the
-  cookie (ADR-0065). The guard reads `Authorization: Bearer` **first and alone** — an invalid
-  bearer is a `401`, never a fall-through to a cookie beside it — and only a request with no
-  `Authorization` header reaches the cookie. A token's expiry is **fixed** at mint
-  (`DEVICE_TOKEN_DAYS`, 90 by default; it does not slide), revocation is a `revoked_at` stamp
-  listed nowhere, and rotating the password (`upsertOwner`) revokes every device token with
-  every session. `last_used_at` moves at most once an hour, so a lookup stays a read.
 
-Either credential opens every guarded route; the cookie is what the browser keeps, so `curl` keeps
-it in a file.
+The cookie is the only credential and it opens every guarded route, so `curl` keeps it in a file.
 
 ```bash
 curl -c cookies.txt -H 'content-type: application/json' \
@@ -56,13 +44,6 @@ curl -c cookies.txt -H 'content-type: application/json' \
 # 200 {"user":{"username":"owner"},"expiresAt":1798…} and a `library_session`
 # cookie, `HttpOnly; SameSite=Lax; Path=/`, written to cookies.txt
 # 401 {"error":"invalid_credentials"} · 429 + `Retry-After` while the throttle is spent
-
-# a device token is the phone's credential: no session, no cookie, minted once
-curl -H 'content-type: application/json' \
-  -d '{"username":"owner","password":"<the credential>","label":"phone"}' \
-  http://localhost:8787/api/auth/device
-# 201 {"token":"ldt_…","device":{"id":"…","label":"phone","createdAt":…,"expiresAt":…}}
-curl -H 'Authorization: Bearer ldt_…' http://localhost:8787/api/books
 ```
 
 ## Catalogue
@@ -81,7 +62,7 @@ Upload, import, browse, edit and delete — all behind the session.
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
 | `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
 | `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072), the chapter's resource as `href` when the row names one (ADR-0087), and the place inside that chapter as `chapterFraction` when the writer measured one (ADR-0089) |
-| `PUT /api/books/:id/progress` | upsert `cfi`, `dialect` (default `'cfi'`), `fraction`, `section`, `href` (the chapter's resource) and `chapterFraction` (the place inside it), the last two cleared by a winning write that omits them; forward-only on `captured_at`; answers the stored row and `applied` |
+| `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`, `href` (the chapter's resource) and `chapterFraction` (the place inside it), the last two cleared by a winning write that omits them; forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
 | `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay, `409` on a tombstone) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
@@ -193,10 +174,8 @@ are never collapsed into genres.
 
 Reading memory is book-scoped and ordered by the client's capture time: a PUT may carry `updatedAt`
 (the moment the position was captured) and the server refuses one that is older than the stored row.
-A position or annotation may also carry `dialect` (`cfi`, the default, or `locator`); the string
-stays in the `cfi` field either way and the server treats it as opaque (ADR-0066). A position may
-carry `href` besides: the resource of the chapter it sits in, in the writer's own form, stored as an
-opaque string and cleared by a winning write that omits it (ADR-0087).
+A position may also carry `href`: the resource of the chapter it sits in, stored as an opaque string
+and cleared by a winning write that omits it (ADR-0087).
 
 ```bash
 curl -b cookies.txt http://localhost:8787/api/books/1/progress
@@ -215,7 +194,7 @@ curl -b cookies.txt -X POST -H 'content-type: application/json' \
 # the UUID shape, any version (ADR-0037)
 ```
 
-The `id` is the client's (ADR-0037), which is what makes the create idempotent: a queued highlight
-replayed after a reconnect lands on the row it already made. An absent `id` is not a rejection —
+The `id` is the client's (ADR-0037), which is what makes the create idempotent: a replayed POST
+lands on the row it already made. An absent `id` is not a rejection —
 the repository mints one with `randomUUID()` for an older shell — but then a second send makes a
 second row.

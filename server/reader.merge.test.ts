@@ -528,7 +528,7 @@ test('a note edit captured before the stored one is refused with the stored row'
   assert.equal(won.applied, true)
   assert.equal(won.annotation.note, 'buy the sequel and the prequel')
 
-  /* the phone's editor was pre-filled at 09:00 and its text is captured at
+  /* the second session's editor was pre-filled at 09:00 and its text is captured at
    * 09:10, but the patch arrives at 10:05 on top of the newer note */
   const stale = await patch(app, cookieB, book.id, id, {
     note: 'buy the sequel, check the library',
@@ -648,19 +648,19 @@ test('a draft based on an older row version is refused, whatever its capture', a
   const openedAt = (await listed(app, cookieA, book.id))[0]?.updatedAt
   assert.equal(typeof openedAt, 'number')
 
-  /* the phone reads the same row and saves better text at 10:00 */
-  const phone = await patch(app, cookieB, book.id, id, {
-    note: 'the phone text',
+  /* the second session reads the same row and saves better text at 10:00 */
+  const later = await patch(app, cookieB, book.id, id, {
+    note: 'the later text',
     updatedAt: base + 2_000,
     baseUpdatedAt: openedAt,
   })
-  assert.equal(phone.statusCode, 200)
-  const kept = (phone.json() as UpdateAnnotationResponse).annotation
-  assert.equal((phone.json() as UpdateAnnotationResponse).applied, true)
-  assert.equal(kept.note, 'the phone text')
+  assert.equal(later.statusCode, 200)
+  const kept = (later.json() as UpdateAnnotationResponse).annotation
+  assert.equal((later.json() as UpdateAnnotationResponse).applied, true)
+  assert.equal(kept.note, 'the later text')
 
   /* at 10:05 the desktop saves the 09:00 draft. Its capture is *newer* than the
-   * phone's — it dates the save — so only the base can refuse it. */
+   * later session's — it dates the save — so only the base can refuse it. */
   const drafted = await patch(app, cookieA, book.id, id, {
     note: 'the 09:00 draft',
     updatedAt: base + 5_000,
@@ -672,14 +672,14 @@ test('a draft based on an older row version is refused, whatever its capture', a
   assert.deepEqual(refused.annotation, kept, 'the client is handed the row to adopt')
 
   const row = rowOf()
-  assert.equal(row.note, 'the phone text')
+  assert.equal(row.note, 'the later text')
   assert.equal(row.captured_at, base + 2_000)
   assert.equal(row.updated_at, kept.updatedAt, 'a refusal is not a write, timestamp included')
 
   /* a stale base with nothing to change is still a no-op that writes nothing */
   const before = rowOf()
   const noop = await patch(app, cookieB, book.id, id, {
-    note: 'the phone text',
+    note: 'the later text',
     updatedAt: base + 8_000,
     baseUpdatedAt: openedAt,
   })

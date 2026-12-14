@@ -1,6 +1,6 @@
 # ADR-0086 — A locator reopens on its chapter; another engine's fraction never places it
 
-**Status** Accepted · 2026-12-12 · completes the web's half of ADR-0084
+**Status** Superseded by ADR-0095 · 2026-12-12
 
 **Context.** ADR-0084 settled the phone: a saved position reopens in the chapter `section` names,
 and the fraction only places the page inside it. The web was left resuming the other dialect with

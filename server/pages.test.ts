@@ -522,7 +522,7 @@ test('a seeded library: the page is bounded, the request is one page of work', a
   const searchMs = performance.now() - searchStart
   const searchPage = search.json() as BookListResponse
 
-  /* the shelf is a JSON payload a phone downloads: gzip is part of the contract,
+  /* the shelf is a JSON payload a browser downloads: gzip is part of the contract,
      and it only reaches the API because its routes boot after `compress` */
   const compressed = await app.inject({
     method: 'GET',

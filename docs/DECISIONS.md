@@ -70,7 +70,7 @@ decision gets the next number and a new file, then a row here.
 | [ADR-0037](./adr/ADR-0037-an-annotations-id-is-minted-where.md) | 2026-12-06 | Accepted | An annotation's id is minted where the annotation is created |
 | [ADR-0038](./adr/ADR-0038-a-genre-is-a-closed-set.md) | 2026-12-07 | Accepted | A genre is a closed set derived once, and the owner can overrule it |
 | [ADR-0039](./adr/ADR-0039-the-shelf-is-a-page.md) | 2026-12-08 | Accepted | The shelf is a page, and the cursor is the last book it showed |
-| [ADR-0040](./adr/ADR-0040-two-offline-readers-converge-by-id.md) | 2026-12-08 | Accepted | Two offline readers converge by id, and a delete leaves a tombstone |
+| [ADR-0040](./adr/ADR-0040-two-offline-readers-converge-by-id.md) | 2026-12-08 | Amended | Two offline readers converge by id, and a delete leaves a tombstone |
 | [ADR-0041](./adr/ADR-0041-a-session-slides-on-a-budget.md) | 2026-12-08 | Accepted | A session slides on a budget, and a login failure is a row |
 | [ADR-0042](./adr/ADR-0042-a-compressed-pdf-cross-reference.md) | 2026-12-08 | Accepted | A compressed PDF cross-reference is decoded with `node:zlib`, not with a parser |
 | [ADR-0043](./adr/ADR-0043-a-saved-book-carries-its-annotated.md) | 2026-12-01 | Amended | A saved book carries its annotated set, and every accepted write keeps it current |
@@ -95,33 +95,34 @@ decision gets the next number and a new file, then a row here.
 | [ADR-0062](./adr/ADR-0062-a-slow-deliberate-swipe-turns.md) | 2026-12-11 | Accepted | A slow deliberate swipe turns the page; steady keeps its selection stand-downs |
 | [ADR-0063](./adr/ADR-0063-a-swipe-settles-with-a-slide.md) | 2026-12-11 | Accepted | A swipe settles with a slide, across sections too |
 | [ADR-0064](./adr/ADR-0064-the-browser-is-the-desktop-renderers.md) | 2026-12-11 | Accepted | The browser is the desktop renderer's surface; the PWA is retired |
-| [ADR-0065](./adr/ADR-0065-an-android-client-expo-prebuild.md) | 2026-12-11 | Accepted | An Android client: Expo prebuild, the native Readium engine, a token per device |
-| [ADR-0066](./adr/ADR-0066-two-position-dialects-share-one-shelf.md) | 2026-12-11 | Accepted | Two position dialects share one shelf |
-| [ADR-0067](./adr/ADR-0067-the-android-release-is-signed.md) | 2026-12-11 | Accepted | The Android release is signed in CI and publishes APK and AAB |
-| [ADR-0068](./adr/ADR-0068-no-emulators-on-this-pc-githubs.md) | 2026-12-11 | Accepted | No emulators on this PC; GitHub's runners may still use one |
-| [ADR-0069](./adr/ADR-0069-the-port-is-its-own-field.md) | 2026-12-11 | Accepted | The port is its own field, in both clients' setup |
+| [ADR-0065](./adr/ADR-0065-an-android-client-expo-prebuild.md) | 2026-12-11 | Superseded by ADR-0095 | An Android client: Expo prebuild, the native Readium engine, a token per device |
+| [ADR-0066](./adr/ADR-0066-two-position-dialects-share-one-shelf.md) | 2026-12-11 | Superseded by ADR-0095 | Two position dialects share one shelf |
+| [ADR-0067](./adr/ADR-0067-the-android-release-is-signed.md) | 2026-12-11 | Superseded by ADR-0095 | The Android release is signed in CI and publishes APK and AAB |
+| [ADR-0068](./adr/ADR-0068-no-emulators-on-this-pc-githubs.md) | 2026-12-11 | Superseded by ADR-0095 | No emulators on this PC; GitHub's runners may still use one |
+| [ADR-0069](./adr/ADR-0069-the-port-is-its-own-field.md) | 2026-12-11 | Amended | The port is its own field, in both clients' setup |
 | [ADR-0070](./adr/ADR-0070-a-written-scheme-keeps-its-own.md) | 2026-12-11 | Accepted | A written scheme keeps its own port; only a bare host gets 8787 |
 | [ADR-0071](./adr/ADR-0071-an-address-is-asked-before.md) | 2026-12-11 | Accepted | An address is asked before a password is |
-| [ADR-0072](./adr/ADR-0072-opening-a-book-reads-the-position.md) | 2026-12-11 | Accepted | Opening a book reads the position; a locator is listed by its text |
-| [ADR-0073](./adr/ADR-0073-an-offline-write-is-one-durable.md) | 2026-12-12 | Accepted | An offline write is one durable step, and a refused flush is said out loud |
+| [ADR-0072](./adr/ADR-0072-opening-a-book-reads-the-position.md) | 2026-12-11 | Amended | Opening a book reads the position; a locator is listed by its text |
+| [ADR-0073](./adr/ADR-0073-an-offline-write-is-one-durable.md) | 2026-12-12 | Superseded by ADR-0095 | An offline write is one durable step, and a refused flush is said out loud |
 | [ADR-0074](./adr/ADR-0074-a-commit-is-fsynced.md) | 2026-12-12 | Accepted | A commit is fsynced, and a backup is a snapshot, not a tar of a live WAL |
 | [ADR-0075](./adr/ADR-0075-a-blob-is-deleted-only-when.md) | 2026-12-13 | Accepted | A blob is deleted only when no row names it, and an orphan is reclaimed by a pass |
-| [ADR-0076](./adr/ADR-0076-a-locator-is-painted-only-where.md) | 2026-12-11 | Accepted | A locator is painted only where its context is unique |
-| [ADR-0077](./adr/ADR-0077-section-is-the-spine-index.md) | 2026-12-12 | Accepted | `section` is the spine index in both dialects |
+| [ADR-0076](./adr/ADR-0076-a-locator-is-painted-only-where.md) | 2026-12-11 | Superseded by ADR-0095 | A locator is painted only where its context is unique |
+| [ADR-0077](./adr/ADR-0077-section-is-the-spine-index.md) | 2026-12-12 | Amended | `section` is the spine index in both dialects |
 | [ADR-0078](./adr/ADR-0078-a-note-body-is-ordered.md) | 2026-12-13 | Accepted | A note body is ordered by its capture, like every other reader write |
-| [ADR-0079](./adr/ADR-0079-the-store-knows-its-server.md) | 2026-12-13 | Accepted | The store knows its server, and change-server is not how a write is lost |
+| [ADR-0079](./adr/ADR-0079-the-store-knows-its-server.md) | 2026-12-13 | Superseded by ADR-0095 | The store knows its server, and change-server is not how a write is lost |
 | [ADR-0080](./adr/ADR-0080-a-cover-write-names-the-version.md) | 2026-12-13 | Accepted | A cover write names the version it was decided against |
 | [ADR-0081](./adr/ADR-0081-a-sign-out-the-server-never.md) | 2026-12-14 | Accepted | A sign-out the server never saw is reported, not assumed |
 | [ADR-0082](./adr/ADR-0082-the-create-clamp-is-spent.md) | 2026-12-14 | Accepted | The create clamp is spent at the first insert, and a bound cannot revive a tombstone |
 | [ADR-0083](./adr/ADR-0083-an-annotation-says-where-it.md) | 2026-12-12 | Accepted | An annotation says where it is, never which reader made it |
-| [ADR-0084](./adr/ADR-0084-a-saved-position-reopens.md) | 2026-12-12 | Accepted | A saved position reopens in its chapter, and the fraction only places the page |
-| [ADR-0085](./adr/ADR-0085-an-opening-is-not-a-capture.md) | 2026-12-15 | Accepted | An opening is not a capture, and the rule is a tolerance, not a key |
-| [ADR-0086](./adr/ADR-0086-a-locator-reopens-on-its-chapter.md) | 2026-12-12 | Accepted | A locator reopens on its chapter; another engine's fraction never places it |
-| [ADR-0087](./adr/ADR-0087-a-position-carries-the-chapter-it.md) | 2026-12-12 | Accepted | A position carries the chapter it sits in, and an ordinal is not the chapter |
+| [ADR-0084](./adr/ADR-0084-a-saved-position-reopens.md) | 2026-12-12 | Amended | A saved position reopens in its chapter, and the fraction only places the page |
+| [ADR-0085](./adr/ADR-0085-an-opening-is-not-a-capture.md) | 2026-12-15 | Superseded by ADR-0095 | An opening is not a capture, and the rule is a tolerance, not a key |
+| [ADR-0086](./adr/ADR-0086-a-locator-reopens-on-its-chapter.md) | 2026-12-12 | Superseded by ADR-0095 | A locator reopens on its chapter; another engine's fraction never places it |
+| [ADR-0087](./adr/ADR-0087-a-position-carries-the-chapter-it.md) | 2026-12-12 | Amended | A position carries the chapter it sits in, and an ordinal is not the chapter |
 | [ADR-0088](./adr/ADR-0088-a-saves-answer-never-ends.md) | 2026-12-15 | Accepted | A save's answer never ends the selection the tap did not make |
-| [ADR-0089](./adr/ADR-0089-a-chapters-own-fraction.md) | 2026-12-12 | Accepted | A chapter's own fraction is the only page scale two engines share |
+| [ADR-0089](./adr/ADR-0089-a-chapters-own-fraction.md) | 2026-12-12 | Amended | A chapter's own fraction is the only page scale two engines share |
 | [ADR-0090](./adr/ADR-0090-a-cfi-is-painted-by-its-excerpt.md) | 2026-12-13 | Accepted | A CFI is painted by its excerpt, anchored to its chapter |
-| [ADR-0091](./adr/ADR-0091-a-drag-is-not-a-page-turn.md) | 2026-12-13 | Accepted | A drag is not a page turn |
+| [ADR-0091](./adr/ADR-0091-a-drag-is-not-a-page-turn.md) | 2026-12-13 | Superseded by ADR-0095 | A drag is not a page turn |
 | [ADR-0092](./adr/ADR-0092-lax-is-the-csrf-control.md) | 2026-12-13 | Accepted | No CSRF token, and `SameSite=Lax` is the control |
-| [ADR-0093](./adr/ADR-0093-a-patched-page-pins-itself.md) | 2026-12-13 | Accepted | A patched page pins itself while a selection is dragged |
-| [ADR-0094](./adr/ADR-0094-channel-builds-are-not-releases.md) | 2026-12-13 | Accepted | Channel builds are not releases |
+| [ADR-0093](./adr/ADR-0093-a-patched-page-pins-itself.md) | 2026-12-13 | Superseded by ADR-0095 | A patched page pins itself while a selection is dragged |
+| [ADR-0094](./adr/ADR-0094-channel-builds-are-not-releases.md) | 2026-12-13 | Superseded by ADR-0095 | Channel builds are not releases |
+| [ADR-0095](./adr/ADR-0095-the-product-is-web-and-desktop.md) | 2026-12-13 | Accepted | The product is web and desktop |

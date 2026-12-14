@@ -1,7 +1,7 @@
 # ADR-0012 — Offline is explicit per book, last write wins
 
-**Status** Accepted · 2026-11-29 · the web half retired by ADR-0064; offline reading is the
-Android app's (ADR-0065)
+**Status** Accepted · 2026-11-29 · the web half retired by ADR-0064; the offline half retired by
+ADR-0095
 
 **Context.** "PWA" can mean anything from an installable shell to a fully offline catalogue.
 Precaching everything is impossible (340 MB today) and full offline sync needs conflict resolution.

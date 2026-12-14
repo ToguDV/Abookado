@@ -1,6 +1,7 @@
 # ADR-0089 — A chapter's own fraction is the only page scale two engines share
 
-**Status** Accepted · 2026-12-12 · completes ADR-0084 and ADR-0087
+**Status** Accepted · 2026-12-12 · the phone's page placement retired by ADR-0095 · completes
+ADR-0084 and ADR-0087
 
 **Context.** Both readers resume by chapter now, and the owner reports that the chapter is right
 and the *page* is not:

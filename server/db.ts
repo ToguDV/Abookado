@@ -405,6 +405,15 @@ export const MIGRATIONS = [
   `
   alter table progress add column chapter_fraction real;
   `,
+  /* 19 — the device bearer token is gone with the native client it existed for
+   * (ADR-0095). Migration 14 stays where it is — migrations are append-only and
+   * an existing library ran it — so the drop is its own step: the owner's
+   * credential, its sessions and the cookie are the whole surface now, and a
+   * table nothing writes is a credential nobody rotates. `drop table` takes the
+   * index in migration 14 with it. */
+  `
+  drop table if exists device_token;
+  `,
 ]
 
 export function openDatabase(path: string): Db {
@@ -413,11 +422,11 @@ export function openDatabase(path: string): Db {
   const db = new Database(path)
   db.pragma('journal_mode = WAL')
   /* FULL, not NORMAL: WAL with `synchronous = NORMAL` does not fsync the log
-   * at commit, so an acknowledged write — a highlight the phone has already
-   * dropped from its queue, a position the drawer shows as saved — is gone
-   * when the host reboots or loses power mid-checkpoint (ADR-0074). The cost
-   * is one fsync per write transaction on a single-owner box whose progress
-   * writes are debounced to about one a second. */
+   * at commit, so an acknowledged write — a highlight the reader has already
+   * shown as saved, a position the drawer wrote down — is gone when the host
+   * reboots or loses power mid-checkpoint (ADR-0074). The cost is one fsync per
+   * write transaction on a single-owner box whose progress writes are debounced
+   * to about one a second. */
   db.pragma('synchronous = FULL')
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')

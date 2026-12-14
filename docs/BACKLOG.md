@@ -13,13 +13,9 @@ ticked — git keeps the history, and a backlog that grows a graveyard stops bei
 
 | # | Item | Size | The one-line reason | Done when |
 | --- | --- | --- | --- | --- |
-| 5 | Make PDFs annotable on Android (gap 5) | large | The phone reads PDFs read-only; highlights and notes are desktop-only there, and its PDF navigator paints no decoration. | A selection in a PDF on Android creates a highlight that paints after reload, syncs to the server, and shows in the annotations list; the read-only notice is gone because it is no longer true, and a desktop PDF highlight paints there too. |
-| 7 | Read AZW3 on Android (gap 7) | medium | AZW3 answers *can only be read on the desktop app* in the Android reader route. | An AZW3 book opens in the Android reader, turns pages and saves progress; the desktop-only message is removed because the route no longer needs it. |
-| 8 | Resume a paginated EPUB at the exact position (gap 8) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-device e2e asserts the exact resume, not only end-of-exchange convergence. |
+| 5 | Resume a paginated EPUB at the exact position (gap 5) | medium | A range CFI restores at the range's start, a page before where reading stopped. | Reopening lands at the saved fraction within the same page the readout showed, and the two-session e2e asserts the exact resume, not only end-of-exchange convergence. |
 
-Gap numbers cite `ARCHITECTURE.md` § *Known gaps*. Items 5 and 7 each change a decision in
-ADR-0066, so each carries its ADR in the same branch (`AGENTS.md`). Item 6 shipped as ADR-0072 and
-ADR-0076 on the web, ADR-0083 for placement and the jump, and ADR-0090 for the phone's paint.
+Gap numbers cite `ARCHITECTURE.md` § *Known gaps*.
 
 Sizes are rough: **small** is one sitting and one PR, **medium** is a branch with tests and a
 specimen or two, **large** is an ADR before a line of code.
@@ -38,8 +34,8 @@ none of it is mistaken for done:
   resolve a Windows path (#66) — and because nothing had published yet the tag was moved
   to the fixed commit and re-pushed; v0.3.0, v0.3.1 and v0.3.2 published clean on the first run.
   v0.4.0 was the first tag to run the `android` leg and that run failed; the tag moved to the CI
-  fix (#81) and passed, and every tag from v0.4.0 on carries the signed `.apk` and `.aab`. The
-  next release repeats the same two steps.
+  fix (#81) and passed. That leg was retired with the client (ADR-0095), so a tag now ships the
+  three desktop installers and nothing else. The next release repeats the same two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
@@ -59,24 +55,10 @@ none of it is mistaken for done:
   only a device can confirm. The magnifier a phone shows while a selection handle is dragged
   is native OS chrome — no page code draws it and no CSS removes it while the native handles
   stay (ADR-0059); it stays unless custom-drawn handles are ever decided on.
-- **Back up the Android keystore.** The keystore at `~/.config/abookado` (alias `abookado`)
-  and its passwords, in a second place outside this machine and outside the repo. If they are
-  lost, no APK can ever update an installed one (ADR-0067). Done when a restore from the backup
-  alone can sign a build — tested, not eyeballed.
-- **Run the APK on a real phone.** Install the signed APK on a physical Android device and walk
-  setup → login → EPUB → highlight synced → PDF → dark mode, then the paths only a real device
-  proves: long-press selection and the colour menu, dragging a highlight's handles, an offline
-  save + airplane-mode read + reconnect sync, and a PDF turning pages read-only. Read a book on
-  the phone after reading it on the desktop and confirm the desktop's position is not replaced;
-  make a note on the phone and see it listed — and painted at the passage — on the desktop
-  reader. There is no emulator pass to prepend locally — emulators are banned on this PC and
-  allowed only on GitHub's runners (ADR-0068); here a device is both the checklist and the
-  verdict.
 - **Eyeball the failure alert once.** In the packaged app, light and dark: point the shell at
   a dead address and read the connect window's danger alert (title, address, *Connect anyway*,
   prefilled field). It is verified through the DOM and by CI's xvfb smoke (ADR-0055), never by
   a human eye yet.
-
 
 ---
 

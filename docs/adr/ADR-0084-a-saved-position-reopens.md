@@ -1,6 +1,7 @@
 # ADR-0084 — A saved position reopens in its chapter, and the fraction only places the page
 
-**Status** Accepted · 2026-12-12 · amends ADR-0066 and ADR-0072
+**Status** Accepted · 2026-12-12 · the phone's resume retired by ADR-0095 · amends ADR-0066 and
+ADR-0072
 
 **Context.** A position crosses the two engines as `{ cfi, dialect, fraction, section }`, and the
 two engines do not compute `fraction` on the same scale. foliate weighs each spine section by its
