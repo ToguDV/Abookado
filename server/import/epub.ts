@@ -142,7 +142,14 @@ function readCover(
   }
   if (!entryPath) return null
 
-  const data = readZipEntry(archive, entryPath, LIMITS.cover)
+  /* The cover is optional; an oversized or unreadable image never costs the
+     book the title, authors and subjects the OPF already gave us. */
+  let data: Buffer | null
+  try {
+    data = readZipEntry(archive, entryPath, LIMITS.cover)
+  } catch {
+    return null
+  }
   if (!data) return null
 
   const type = imageType(data)

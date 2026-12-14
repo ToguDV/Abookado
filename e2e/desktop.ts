@@ -237,7 +237,7 @@ async function freePort(excluding?: number): Promise<number> {
   }
 }
 
-type SetupPage = { alert: string; host: string; port: string }
+type SetupPage = { alert: string; host: string; port: string; portHint: string }
 
 type CdpReply = { result?: { result?: { value?: unknown } } }
 
@@ -329,7 +329,10 @@ async function readSetupPage(port: number): Promise<SetupPage | null> {
     const written = await evaluate(
       "document.querySelector('input[name=\"port\"]')?.value ?? ''",
     )
-    return { alert, host, port: written }
+    const portHint = await evaluate(
+      "(() => { const input = document.querySelector('input[name=\"port\"]'); const id = input?.getAttribute('aria-describedby'); return id ? (document.getElementById(id)?.textContent ?? '') : '' })()",
+    )
+    return { alert, host, port: written, portHint }
   } catch {
     return null
   } finally {
@@ -504,6 +507,18 @@ async function main(): Promise<void> {
     if (shown !== deadOrigin) {
       throw new Error(
         `the setup fields hold ${JSON.stringify(shown)}, not the address that failed (${deadOrigin})`,
+      )
+    }
+    /* on the desktop shell a bare host is completed to https, so an empty
+       port lets the written scheme decide: https:// keeps 443 and http://
+       keeps 80 (ADR-0070) */
+    if (
+      page.portHint.includes('http gets 8787') ||
+      !page.portHint.includes('https:// keeps 443') ||
+      !page.portHint.includes('http:// keeps 80')
+    ) {
+      throw new Error(
+        `the setup port hint does not describe the desktop rule: ${JSON.stringify(page.portHint)}`,
       )
     }
     /* `startsWith`, not equality: `windowTitles` reads to a line's last quote, so its entries carry the class and instance behind the title — the title itself is the prefix */

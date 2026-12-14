@@ -1064,3 +1064,53 @@ test('the annotation list payload carries every field, newest first', async () =
 
   await app.close()
 })
+
+test('a CFI write clears a legacy locator dialect on progress and on a revived annotation', async () => {
+  const { app, db, cookie } = setup()
+  const book = await addBook(app, cookie, 'Legacy Dialect Book')
+
+  /* rows an Android reader left when ADR-0095 retired it: the string is a
+   * Readium locator and the column says so. A CFI write over either row makes
+   * the stored string a foliate CFI, so the dialect must say 'cfi' too. */
+  db.prepare(
+    `insert into progress (book_id, cfi, dialect, fraction, section, updated_at)
+     values (?, ?, 'locator', ?, ?, ?)`,
+  ).run(book.id, '{"href":"file:///OEBPS/ch1.xhtml"}', 0.2, 1, 1_000)
+
+  const id = randomUUID()
+  db.prepare(
+    `insert into annot (id, book_id, kind, cfi, dialect, color, created_at, updated_at, deleted_at)
+     values (?, ?, 'highlight', ?, 'locator', 'moss', ?, ?, ?)`,
+  ).run(id, book.id, '{"href":"file:///OEBPS/ch1.xhtml"}', 1_000, 1_000, 2_000)
+
+  const saved = await app.inject({
+    method: 'PUT',
+    url: `/api/books/${book.id}/progress`,
+    headers: { cookie },
+    payload: { cfi, fraction: 0.4, section: 0, updatedAt: 3_000 },
+  })
+  assert.equal(saved.statusCode, 200)
+
+  const revived = await app.inject({
+    method: 'POST',
+    url: `/api/books/${book.id}/annotations`,
+    headers: { cookie },
+    payload: { id, kind: 'highlight', cfi: 'epubcfi(/6/4!/4/2)', color: 'sage', createdAt: 3_000 },
+  })
+  assert.equal(revived.statusCode, 201)
+
+  const progressRow = db
+    .prepare('select dialect, cfi from progress where book_id = ?')
+    .get(book.id) as { dialect: string; cfi: string }
+  assert.equal(progressRow.cfi, cfi)
+  assert.equal(progressRow.dialect, 'cfi')
+
+  const annotRow = db
+    .prepare('select dialect, cfi, deleted_at from annot where id = ?')
+    .get(id) as { dialect: string; cfi: string; deleted_at: number | null }
+  assert.equal(annotRow.deleted_at, null)
+  assert.equal(annotRow.cfi, 'epubcfi(/6/4!/4/2)')
+  assert.equal(annotRow.dialect, 'cfi')
+
+  await app.close()
+})

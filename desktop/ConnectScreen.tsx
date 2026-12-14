@@ -40,7 +40,8 @@ function describe(error: unknown): string {
 }
 
 /* http is honest on a LAN box and a lie on the internet: the session cookie
-   loses Secure, and no worker registers outside a secure context */
+   loses its Secure flag, so a password typed into a plain-http address
+   crosses the network in the clear */
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$)/i
 const PLAIN_HTTP = /^http:\/\//i
 
@@ -289,8 +290,9 @@ export function ConnectScreen() {
 
               {/* The port is its own field because it is the part of an
                   address the deployment owns, not the domain (ADR-0069).
-                  Empty means the address decides: https keeps 443, http is
-                  whatever the host was given. */}
+                  Empty means the address decides: https:// keeps 443 and
+                  http:// keeps 80; a bare host is completed to https://
+                  (ADR-0070). */}
               <TextField
                 label="Port"
                 name="port"
@@ -301,7 +303,7 @@ export function ConnectScreen() {
                 maxLength={5}
                 placeholder="8787"
                 value={port}
-                hint="Leave it empty and the address decides: https keeps 443, http gets 8787."
+                hint="Leave it empty and the address decides: https:// keeps 443 and http:// keeps 80. A bare host is completed to https://."
                 readOnly={busy}
                 onChange={(event) => {
                   typed.current = true

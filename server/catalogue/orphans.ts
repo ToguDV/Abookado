@@ -49,7 +49,7 @@ export function reclaimable(blob: OrphanBlob, now = Date.now()): boolean {
 }
 
 /** Every path a row names, read fresh: the table is the authority. */
-function referencedPaths(db: Db): Set<string> {
+export function referencedPaths(db: Db): Set<string> {
   const rows = db.prepare('select path, cover_path, custom_cover_path from book').all() as Array<{
     path: string
     cover_path: string | null

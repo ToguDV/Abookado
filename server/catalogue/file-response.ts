@@ -50,10 +50,10 @@ export function etagMatches(header: string | undefined, etag: string): boolean {
     .some((value) => value === '*' || value === etag)
 }
 
-/** `If-Range` only accepts a matching entity tag; dates are not emitted by this server. */
+/** `If-Range` only accepts a matching strong entity tag; weak tags and dates are not emitted. */
 export function ifRangeMatches(header: string | undefined, etag: string): boolean {
   if (!header) return true
-  return header.trim().replace(/^W\//, '') === etag
+  return header.trim() === etag
 }
 
 const MIME: Record<BookFormat, string> = {

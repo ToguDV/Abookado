@@ -15,6 +15,10 @@ import { openDatabase } from '../db.ts'
 import { upsertOwner } from '../auth/service.ts'
 
 const MIN_PASSWORD_LENGTH = 10
+/* the login route (server/auth/routes.ts) rejects bodies outside these bounds:
+ * a credential stored longer than them could never sign in */
+const MAX_USERNAME_LENGTH = 64
+const MAX_PASSWORD_LENGTH = 256
 const MAX_ATTEMPTS = 3
 
 function parseArgs(argv: string[]) {
@@ -132,6 +136,9 @@ async function main() {
   try {
     const username = (args.username || (await askVisible('Username: '))).trim()
     if (!username) throw new Error('the username cannot be empty')
+    if (username.length > MAX_USERNAME_LENGTH) {
+      throw new Error(`the username cannot be longer than ${MAX_USERNAME_LENGTH} characters`)
+    }
 
     let password = ''
 
@@ -143,6 +150,14 @@ async function main() {
       if (password.length < MIN_PASSWORD_LENGTH) {
         console.error(
           `✖ Too short: ${password.length} character(s). At least ${MIN_PASSWORD_LENGTH} are required.`,
+        )
+        if (attempt === MAX_ATTEMPTS) throw new Error('no valid password was entered')
+        continue
+      }
+
+      if (password.length > MAX_PASSWORD_LENGTH) {
+        console.error(
+          `✖ Too long: ${password.length} character(s). At most ${MAX_PASSWORD_LENGTH} are allowed.`,
         )
         if (attempt === MAX_ATTEMPTS) throw new Error('no valid password was entered')
         continue

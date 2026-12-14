@@ -56,7 +56,7 @@ services:
     mem_limit: ${API_MEMORY:-512m}
     cpus: ${API_CPUS:-1.0}
     # loopback only, on purpose: the proxy reaches it, the LAN does not. A proxy
-    # in its own container joins the network below and talks to `library:8787`;
+    # in its own container joins the network below and talks to `api:8787`;
     # a proxy on the host uses 127.0.0.1. Publishing on 0.0.0.0 would let anyone
     # who reaches the port forge the address the login throttle counts (ADR-0049)
     ports:
@@ -66,7 +66,7 @@ services:
     # autoheal sidecar would be a second container for a single-user box.
 
 networks:
-  # a stable name, so a proxy container can join it and address `library:8787`
+  # a stable name, so a proxy container can join it and address `api:8787`
   # (`docs/DEPLOYMENT.md` § Your own proxy)
   default:
     name: ${LIBRARY_NETWORK:-library}

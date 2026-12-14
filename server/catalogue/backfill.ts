@@ -5,8 +5,8 @@
  * existed still serves the file the publisher shipped — and still renders the
  * speckle. This is the one pass that fixes them: every stored jacket over
  * `COVER_MAX_EDGE` is scaled down, re-encoded and re-pointed, and the row's
- * `cover_version` moves so the client's `?v=` (and the worker's cache) cannot
- * answer with the old pixels.
+ * `cover_version` moves so the client's `?v=` (and the browser's HTTP cache)
+ * cannot answer with the old pixels.
  *
  * It rewrites the database, so it is boring on purpose: per book, the new files
  * are written before the row points at them, and the files they replaced are

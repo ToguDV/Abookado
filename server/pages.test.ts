@@ -256,6 +256,20 @@ test('search folds diacritics and case, and hits title, authors, subjects and ge
   assert.deepEqual(await titles('🜁🜂'), ['Two 🜁🜂 Signs'])
 })
 
+test('a search carrying a NUL byte is refused instead of answering 500', async () => {
+  const { app, cookie } = setup()
+
+  const response = await get(app, cookie, 'q=a%00b')
+  assert.equal(response.statusCode, 400)
+  assert.deepEqual(response.json(), { error: 'invalid_request' })
+
+  /* the short-needle path refuses it too, instead of answering a page */
+  const short = await get(app, cookie, 'q=a%00')
+  assert.equal(short.statusCode, 400)
+  assert.deepEqual(short.json(), { error: 'invalid_request' })
+  await app.close()
+})
+
 test('the search index follows an edit and a delete, and stays a substring', async () => {
   const { app, db, cookie } = setup()
 

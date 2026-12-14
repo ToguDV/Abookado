@@ -266,7 +266,13 @@ test('the_two_fields_compose_into_the_origin_the_shell_parses', () => {
 })
 
 test('a_port_the_field_cannot_mean_gets_the_port_sentence', () => {
-  for (const raw of ['https://library.example:70000', 'library.example:70000']) {
+  for (const raw of [
+    'https://library.example:70000',
+    'http://library.example:0',
+    'https://library.example:0',
+    'library.example:999999',
+    'library.example:70000',
+  ]) {
     assert.equal(refusal(raw).reason.kind, 'port', raw)
     assert.equal(refusal(raw).message(), 'A port has to be a number between 1 and 65535.')
   }

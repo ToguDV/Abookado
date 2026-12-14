@@ -187,7 +187,7 @@ export const MIGRATIONS = [
   /* 10 — the owner may put their own image on a book (ADR-0044). The cover the
    * file carried stays in `cover_path`, so removing the owner's image restores
    * it instead of losing it; `cover_version` is what the client puts in the
-   * cover URL, because the service worker caches a jacket forever under one
+   * cover URL, because a browser may hold a jacket in its HTTP cache under one
    * address and a replacement has to be a new one. */
   `
   alter table book add column custom_cover_path text;

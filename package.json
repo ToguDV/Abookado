@@ -31,7 +31,7 @@
     "desktop:build:mac": "npm run desktop:assets && npm run desktop:bundle && electron-builder --mac dmg --publish never",
     "desktop:build:win": "npm run desktop:assets && npm run desktop:bundle && electron-builder --win nsis --publish never",
     "desktop:check": "tsc -p tsconfig.electron.json && tsx --test electron/*.test.ts",
-    "desktop:smoke": "node scripts/desktop-smoke.mjs e2e/desktop.ts",
+    "desktop:smoke": "node scripts/desktop-smoke.mjs e2e/desktop.ts && node scripts/desktop-smoke.mjs e2e/desktop-frame.ts",
     "desktop:covers": "node scripts/desktop-smoke.mjs e2e/desktop-covers.ts"
   },
   "dependencies": {

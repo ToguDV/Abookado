@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -71,6 +71,42 @@ test('rejects a short password with an explicit message', () => {
   assert.match(stderr, /Too short: 5 character\(s\)\. At least 10 are required\./)
   assert.doesNotMatch(stdout, /Created the credential/)
   assert.equal(ownerRow(database), undefined)
+})
+
+test('rejects a username or password longer than the login route accepts', () => {
+  const longUsername = runCli(['--username', 'a'.repeat(80)], 'correct-horse-battery\n')
+
+  assert.equal(longUsername.status, 1)
+  assert.match(longUsername.stderr, /username cannot be longer than 64 characters/)
+  assert.equal(ownerRow(longUsername.database), undefined)
+
+  const longPassword = runCli(['--username', 'owner'], `${'b'.repeat(300)}\n`)
+
+  assert.equal(longPassword.status, 1)
+  assert.match(longPassword.stderr, /Too long: 300 character\(s\)\. At most 256 are allowed\./)
+  assert.equal(ownerRow(longPassword.database), undefined)
+})
+
+test('the rotation command README documents passes --reset through npm', () => {
+  const readme = readFileSync(join(process.cwd(), 'README.md'), 'utf8')
+  const documented = readme.match(/rotate the password with `([^`]+)`/)
+  assert.ok(documented, 'README documents the rotation command')
+
+  const [command, ...args] = documented[1].split(' ')
+  assert.equal(command, 'npm')
+
+  const first = runCli(['--username', 'owner'], 'correct-horse-battery\n')
+  assert.equal(first.status, 0)
+
+  const rotation = spawnSync(command, args, {
+    encoding: 'utf8',
+    input: 'owner\nanother-long-password\n',
+    env: { ...process.env, DATABASE_PATH: first.database, DATA_DIR: first.dir, NODE_ENV: '' },
+  })
+
+  assert.equal(rotation.status, 0, rotation.stderr)
+  assert.match(rotation.stdout, /Replaced the credential for "owner"/)
+  assert.ok(verifyPassword('another-long-password', ownerRow(first.database)?.password_hash ?? ''))
 })
 
 test('refuses to overwrite and names the exact command to rotate', () => {

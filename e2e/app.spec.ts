@@ -2874,3 +2874,100 @@ test('a real touch drag of the second handle at the top of a page does not turn 
     await context.close()
   }
 })
+
+/**
+ * A saved CFI is resolved against the opened book before `init`; a CFI naming a
+ * spine item this book does not have answers index -1 (ADR-0022, ADR-0024) and
+ * must fall back to the text start instead of handing `init` a position the
+ * engine silently refuses, which leaves a blank page under "ready".
+ */
+test('a saved CFI that does not resolve opens at the text start', async ({ page }) => {
+  const title = `Smoke Bad CFI ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'smoke-bad-cfi.epub', buildReadableEpub({ title }))
+
+  const catalogue = (await (
+    await page.request.get(`/api/books?q=${encodeURIComponent(title)}&limit=60`)
+  ).json()) as { books: Array<{ id: number; title: string }> }
+  const book = catalogue.books.find((candidate) => candidate.title === title)
+  expect(book).toBeTruthy()
+
+  const saved = await page.request.put(`/api/books/${book!.id}/progress`, {
+    data: { cfi: 'epubcfi(/6/1000!/4/2)', fraction: 0, section: 0 },
+  })
+  expect(saved.ok()).toBe(true)
+
+  await shelf(page, 'All books').getByRole('button', { name: `Open ${title}` }).click()
+  await page.getByRole('button', { name: 'Read' }).click()
+  await expect.poll(() => readerText(page)).toContain('Chapter 1')
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})
+
+/**
+ * Opening a book is a read, not a write (ADR-0072). The engine keeps emitting
+ * relocates for the page it landed on after `init` resolves; none of those is a
+ * move the owner made, so no progress PUT may leave the reader without a turn.
+ */
+test('opening a book does not write a position', async ({ page }) => {
+  const title = `Smoke Open Only ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'smoke-open-only.epub', buildReadableEpub({ title }))
+
+  const writes: unknown[] = []
+  await page.route('**/api/books/*/progress', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    writes.push(route.request().postDataJSON())
+    return route.continue()
+  })
+
+  await openReader(page, title)
+  await page.waitForTimeout(1500)
+  expect(writes).toHaveLength(0)
+
+  /* close flushes any pending position; there must be none to flush */
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+  expect(writes).toHaveLength(0)
+
+  await page.unroute('**/api/books/*/progress')
+})
+
+/**
+ * The shelf holds no catalogue copy of its own: a page the server did not
+ * answer is an error, not the previous page under the new filter label
+ * (ADR-0039). A failed query must replace the stale shelf with the alert and
+ * its Try again action.
+ */
+test('a failed shelf load is an error, not the previous shelf', async ({ page }) => {
+  const title = `Smoke Failed Load ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'smoke-failed-load.epub', buildReadableEpub({ title }))
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toBeVisible()
+
+  await page.route('**/api/books**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() !== 'GET' || url.pathname !== '/api/books') return route.continue()
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: '{"error":"server_error"}',
+    })
+  })
+
+  await page
+    .getByRole('group', { name: 'Filter the shelf' })
+    .getByRole('button', { name: 'EPUB', exact: true })
+    .click()
+
+  const alert = page.getByRole('alert').filter({ hasText: 'The library could not load' })
+  await expect(alert).toBeVisible()
+  await expect(alert.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect(books.getByRole('button', { name: `Open ${title}` })).toHaveCount(0)
+
+  await page.unroute('**/api/books**')
+})

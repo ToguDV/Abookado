@@ -169,8 +169,8 @@ export function setupWindow(): BrowserWindow {
  *
  * Called on boot and again when the owner connects to a different server, which
  * is why it both creates and navigates. A navigation here is `loadURL`, a
- * programmatic one: `will-navigate` is not emitted for it, so the policy cannot
- * refuse the address the shell itself just accepted.
+ * programmatic one: `will-frame-navigate` is not emitted for it, so the policy
+ * cannot refuse the address the shell itself just accepted.
  */
 export function libraryWindow(origin: Origin): BrowserWindow {
   const open = live(library)
@@ -300,7 +300,9 @@ export function showAny(): void {
 function guard(window: BrowserWindow, permits: (url: string) => boolean): void {
   const contents = window.webContents
 
-  contents.on('will-navigate', (event) => {
+  /* `will-frame-navigate`, not `will-navigate`: the latter fires only for the
+     main frame, and ADR-0050's rule runs for subframe loads as well */
+  contents.on('will-frame-navigate', (event) => {
     if (permits(event.url)) return
     event.preventDefault()
     handoff.offer(event.url)

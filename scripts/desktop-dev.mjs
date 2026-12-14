@@ -36,7 +36,7 @@
  * usual.
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { stopDevLoop } from './lib/dev-processes.mjs'
@@ -54,9 +54,6 @@ const readyTimeoutMs = 90_000
 const bundleTimeoutMs = 60_000
 
 const bundleScript = resolve(root, 'scripts/electron-build.mjs')
-/* the binary the `electron` package downloads; `require('electron')` from a
-   script would only hand back this same path */
-const electronBinary = resolve(root, 'node_modules/electron/dist/electron')
 /* what `package.json`'s `main` points at, and what the watcher overwrites */
 const bundled = ['dist-electron/main.cjs', 'dist-electron/preload.cjs'].map((file) =>
   resolve(root, file),
@@ -76,6 +73,21 @@ function run(command, args, options = {}) {
     child.on('error', fail)
     child.on('exit', (code) => (code === 0 ? done() : fail(new Error(`${command} exited ${code}`))))
   })
+}
+
+/**
+ * The Electron executable the package downloaded.
+ *
+ * `node_modules/electron` is a launcher plus `path.txt`, which names the
+ * platform's binary inside its own `dist/` (see `e2e/desktop.ts`): joining the
+ * two is what works on Linux, macOS and Windows alike.
+ */
+function electronBinary() {
+  const name = resolve(root, 'node_modules/electron/path.txt')
+  if (!existsSync(name)) return null
+  const executable = readFileSync(name, 'utf8').trim()
+  if (executable === '') return null
+  return resolve(root, 'node_modules/electron/dist', executable)
 }
 
 /** Starts the Vite + API pair in its own process group, so it can be stopped whole. */
@@ -207,21 +219,25 @@ async function main() {
 
   await startBundle()
 
-  if (!existsSync(electronBinary)) {
+  let binary = electronBinary()
+  if (binary === null || !existsSync(binary)) {
     /* The `electron` package is a launcher, not a binary: version 45 has no
        postinstall, and its own `install.js` is what fetches the ~100 MB runtime.
        It is idempotent and instant once the download has happened once. */
     console.log('desktop: fetching the Electron binary (first run only)')
     await run(process.execPath, [resolve(root, 'node_modules/electron/install.js')])
-    if (!existsSync(electronBinary)) {
-      throw new Error(`the Electron download did not produce ${electronBinary}`)
+    binary = electronBinary()
+    if (binary === null || !existsSync(binary)) {
+      throw new Error(
+        `the Electron download did not produce the binary named by ${resolve(root, 'node_modules/electron/path.txt')}`,
+      )
     }
   }
 
   /* `electron .` resolves the entry through `package.json`'s `main`, which is
      exactly what a packaged run does: the dev loop differs in the address, not
      in how the window is built */
-  const child = spawn(electronBinary, ['.'], {
+  const child = spawn(binary, ['.'], {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, LIBRARY_URL: address },

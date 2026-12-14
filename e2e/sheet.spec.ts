@@ -131,6 +131,64 @@ test('an overlay traps the keyboard, closes on Escape and returns the focus', as
 })
 
 /**
+ * `DropdownMenu` is an overlay too: its menu has to leave the specimen's
+ * `overflow-hidden` card for `document.body`, take the focus, keep Tab inside
+ * itself, close on Escape and hand the focus back to the trigger.
+ */
+test('the dropdown menu portals into the body and keeps the keyboard inside', async ({ page }) => {
+  await page.goto('/components')
+
+  const opener = specimen(page, 'dropdown').getByRole('button', { name: 'Book actions' })
+  await opener.click()
+
+  const menu = page.getByRole('menu', { name: 'Book actions' })
+  await expect(menu).toBeVisible()
+
+  /* a portal child of the body, not a descendant of the specimen card */
+  const parent = await menu.evaluate((element) => element.parentElement?.tagName ?? null)
+  expect(parent, 'the menu is not a direct child of document.body').toBe('BODY')
+
+  /* fixed coordinates measured from the trigger: the menu sits in the viewport
+     and its last item is hit-testable, so no ancestor clipped it */
+  const geometry = await menu.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const item = element.querySelectorAll('[role="menuitem"]')[2]
+    const itemBox = item?.getBoundingClientRect()
+    const hit =
+      itemBox &&
+      document.elementFromPoint(
+        itemBox.left + itemBox.width / 2,
+        itemBox.top + itemBox.height / 2,
+      )
+    return {
+      position: getComputedStyle(element).position,
+      top: box.top,
+      bottom: box.bottom,
+      viewport: window.innerHeight,
+      lastItemHit: Boolean(item && hit && element.contains(hit)),
+    }
+  })
+  expect(geometry.position).toBe('fixed')
+  expect(geometry.top).toBeGreaterThanOrEqual(0)
+  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewport)
+  expect(geometry.lastItemHit, 'the last menu item is clipped').toBe(true)
+
+  /* the trap lands on the first item and Tab cannot leave the open menu */
+  await expect(menu.getByRole('menuitem', { name: 'Move to shelf' })).toBeFocused()
+  for (let step = 1; step <= 5; step += 1) {
+    await page.keyboard.press('Tab')
+    const inside = await page.evaluate(
+      () => document.querySelector('[role="menu"]')?.contains(document.activeElement) ?? false,
+    )
+    expect(inside, `Tab ${step} left the dropdown menu`).toBe(true)
+  }
+
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
+/**
  * The theme is two sets of CSS variables, not two sets of components: toggling
  * dark has to change the values a surface reads, which is what a class on
  * `<html>` alone would not prove.
