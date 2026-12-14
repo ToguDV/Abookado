@@ -27,15 +27,17 @@ specimen or two, **large** is an ADR before a line of code.
 What remains is not code an agent can write or verify from a Linux box. It is recorded here so
 none of it is mistaken for done:
 
-- **Cut releases by tag.** Done for v0.2.0 through v0.9.2: version bumped by PR (#65, #69, #72,
-  #75, #80, #84, #100, #104, #106, #109, #111, #114), tag pushed from the merged commit, and the
-  three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS` (ADR-0056).
+- **Cut releases by tag.** Done for v0.2.0 through v0.10.0: version bumped by PR (#65, #69, #72,
+  #75, #80, #84, #100, #104, #106, #109, #111, #114, #117, #118), tag pushed from the merged
+  commit, and the three-OS matrix published the deb, AppImage, dmg and exe with one `SHA256SUMS`
+  (ADR-0056).
   v0.2.0's first run failed every leg — the builder tried to publish itself and Vite could not
   resolve a Windows path (#66) — and because nothing had published yet the tag was moved
   to the fixed commit and re-pushed; v0.3.0, v0.3.1 and v0.3.2 published clean on the first run.
   v0.4.0 was the first tag to run the `android` leg and that run failed; the tag moved to the CI
-  fix (#81) and passed. That leg was retired with the client (ADR-0095), so a tag now ships the
-  three desktop installers and nothing else. The next release repeats the same two steps.
+  fix (#81) and passed. That leg was retired with the client (ADR-0095), so v0.10.0 is the first
+  tag that ships the three desktop installers and nothing else. The next release repeats the same
+  two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
