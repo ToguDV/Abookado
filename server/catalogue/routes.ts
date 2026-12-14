@@ -360,7 +360,7 @@ export function registerBookRoutes(
    * trusted. The imported cover is left on disk so `DELETE` can restore it.
    *
    * `?coverVersion=` is the write's precondition (ADR-0080): the version the
-   * client read. A client that sends none — an older shell, a phone — keeps the
+   * client read. A client that sends none — an older shell — keeps the
    * unconditional write it always had.
    */
   app.put<{ Params: IdParams; Querystring: CoverWriteQuery }>(

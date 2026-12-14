@@ -1,6 +1,6 @@
 # ADR-0066 — Two position dialects share one shelf
 
-**Status** Accepted · 2026-12-11
+**Status** Superseded by ADR-0095 · 2026-12-11
 
 **Context.** The web reader stores foliate CFIs; the Android reader's Readium engine produces
 locators — JSON with `href`, `type` and `locations`, meaningless to foliate and vice versa. One

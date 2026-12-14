@@ -6,18 +6,17 @@ Personal e-book library — self-hosted, single user, one small VPS.
 [![License: MIT](https://img.shields.io/badge/license-MIT-4F5D43.svg)](./LICENSE)
 
 Abookado keeps your EPUB, PDF and AZW3 files together with your reading progress and annotations
-on a server you own. Three clients read from it: the browser, the desktop shell's window over
-the server, and the Android app. Books, positions and highlights live server-side and sync, so
-a page opened on the phone continues on the laptop. The browser client is online-only — it is
-the renderer the desktop window loads — and offline reading lives in the Android app.
+on a server you own. One client reads them, in two places: the browser, and the desktop shell's
+window, which loads the server's own build. Books, positions and highlights live server-side, so
+two sessions on one book converge on the last capture (ADR-0040). That client is online-only —
+there is no offline reading anywhere (ADR-0064, ADR-0095).
 
-This repository holds all of it:
+This repository holds both parts:
 
 | Stage | State | Where |
 | --- | --- | --- |
 | **Design system** — 48 specimens, light and dark, token-guarded | built | `src/`, documented below |
 | **Application** — Node/TS + SQLite server, real reader | auth, catalogue, reader and memory live; the web client is online-only and is the desktop shell's renderer | `app/` + `server/`, shape in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) |
-| **Android app** — Expo (prebuild) + the native Readium engine | shelf, EPUB/PDF reader, per-book offline and sync live | `mobile/` |
 
 The component sheet is the project's visual contract: it runs as a catalogue of isolated
 specimens, not a mounted app. Upload and reading are **simulated on purpose** there — see
@@ -95,7 +94,7 @@ inside the book iframe; `Escape` closes the reader unless a drawer or popover is
 `GET /api/books/:id/file?download=1` is the download button.
 
 The reader remembers. On open it fetches the saved position and annotations, resolves the
-position against **this** book and drops it if it no longer resolves; when another device wrote a
+position against **this** book and drops it if it no longer resolves; when another session wrote a
 newer capture, that row is the one it opens (ADR-0072). Relocations are written back after 900 ms
 and flushed on close, `pagehide` and `visibilitychange`; the opening relocate and the programmatic
 resume are not written, so opening a book never replaces a position nobody moved (ADR-0072).
@@ -104,54 +103,6 @@ reflowed EPUB and inside a PDF's text layer. The annotations drawer lists bookma
 notes, jumps to them and edits/deletes them (ADR-0034); the list arrives in pages of 200 and the
 client walks them, so a book with a thousand notes is bounded answers rather than one (ADR-0047).
 A CFI is never reused across books (ADR-0010, ADR-0022).
-
-The Android reader writes positions in a second dialect, so the phone and the laptop still share
-one shelf on the same book; the rules are one place, [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
-§ *The reader*, with ADR-0066, ADR-0083, ADR-0086, ADR-0089 and ADR-0090.
-
-### The Android app
-
-`mobile/` is a native Android client: Expo SDK 58 with `expo prebuild` (the generated `android/`
-project is gitignored and rebuilt, never committed), React Native, and the Readium engine
-(`react-native-readium` 5.3.0 on Readium Kotlin 3.3.0 with pdfium; ADR-0065); no EAS.
-
-Connect once: address and port in the two fields the setup screen asks for (the port is optional —
-a bare host answers on 8787, a written `http://` keeps 80 — ADR-0069, ADR-0070), and the screen
-asks `/api/health` before anything is stored (ADR-0071). Sign in with username and password, and
-the server mints a per-device bearer token (`POST /api/auth/device`) kept in the platform secure
-store: a fixed 90-day life (`DEVICE_TOKEN_DAYS`, no sliding), listed and revoked from another
-device (`GET`/`DELETE /api/auth/devices[/:id]`), all revoked when the credential rotates, and the
-web's `httpOnly` cookie untouched (ADR-0065).
-
-Reading is Readium's navigator: native selection with Moss, Sage, Sand, Opal and Note as
-decorations, TOC jumps, and size, line height and light/sepia/dark persisted on the device
-(`expo-sqlite/kv-store`). A highlight or note made in the desktop reader is painted here too: the
-chapter its CFI names and its excerpt are the anchor (ADR-0090). Progress debounces 900 ms, flushes
-on background and unmount, and opening writes nothing (ADR-0072). A PDF is **read-only** — Android's
-PDF navigator exposes no selection —
-under the standing notice *PDFs are read-only on Android. Highlights and notes live in the desktop
-app*, with bookmarks in both formats; AZW3's route answers *AZW3 can only be read on the desktop
-app* (ADR-0066).
-
-Offline is Android-only and per book. Saving a book downloads its bytes to the document directory;
-an unsaved open lands in the cache directory instead. Catalogue, positions and annotations are
-local SQLite rows (`library.db`), and offline writes queue there: progress by capture time (newest
-wins), annotation creates before deletes, a `409` superseded create dropped, a `404` delete treated
-as done, a `401` stopping the flush; queues replay on reconnect, on foreground and every 30 s while
-work remains. **Sign out** forgets the token but keeps the store; **Change server** resets it,
-because the rows belong to the server that served them.
-
-```bash
-npm ci --prefix mobile && npm --prefix mobile run prebuild   # android/ is generated, gitignored
-npm run typecheck:mobile && npm run test:mobile
-(cd mobile/android && ./gradlew assembleDebug)   # compile-only: the local native proof, as CI does
-npm run tokens:mobile && npm run icons:mobile    # regenerate the tokens and launcher icons
-```
-
-Locally the app is compiled, never run in an emulator (ADR-0068): install the APK on a physical
-device. A build for that device without cutting a release is the *Android channel* workflow — the
-same signing key and recipe, an Actions artifact instead of a Release — `gh workflow run nightly.yml
---ref <branch>` (ADR-0094, and the keystore rules in `docs/DEPLOYMENT.md`).
 
 ### Desktop app
 
@@ -181,8 +132,8 @@ download policy, the menu, and why the library window gets no preload — is in
 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) § *Desktop shell*; why it is shaped that way is
 ADR-0050, and why it is Electron is ADR-0051.
 
-Releases are one `vX.Y.Z` tag and three OS runners; the `.deb`, AppImage, `.dmg`, `.exe`, `.apk`
-and `.aab` are attached to one GitHub Release with one `SHA256SUMS` — see
+Releases are one `vX.Y.Z` tag and three OS runners; the `.deb`, AppImage, `.dmg` and `.exe` are
+attached to one GitHub Release with one `SHA256SUMS` — see
 [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md#releasing).
 
 ## Themes
@@ -400,15 +351,10 @@ electron/
   assets/                 icon.png / icon.icns / icon.ico, redrawn by scripts/make-icons.mjs
 electron-builder.yml      deb + AppImage, dmg and NSIS installer, appId dev.library.desktop
 tsconfig.electron.json    the shell's own tsc project: ES2023, node types
-mobile/                   the Android client (Expo prebuild + Readium); android/ is generated
-  app.config.js app.json  version + derived versionCode, SDK levels, plugins, the R8 keeps
-  patches/                why no patch-package patch is needed; the desugaring fixes
-  screens/ reader/ lib/ test/ theme/tokens.ts assets/
 e2e/                      env.ts, seed.ts, app.spec.ts, sheet.spec.ts, covers.spec.ts, desktop.ts
 perf/                     fixtures.ts, load.mjs, import.mjs, upload.mjs, browser.mjs, cpu-cost.sh, run-phase.sh
-scripts/                  check-tokens, check-links, check-docs, make-icons, make-mobile-tokens,
-                          make-mobile-icons, electron-build, desktop-dev, desktop-smoke,
-                          dev-stop, docker-smoke, android/release.mjs, android/sign.mjs
+scripts/                  check-tokens, check-links, check-docs, make-icons, electron-build,
+                          desktop-dev, desktop-smoke, dev-stop, docker-smoke
 playwright.config.ts      two real servers, one Chromium project, trace on failure
 vite.desktop.config.ts    the shell's screen only, so the deployment's dist/ gains no page
 Dockerfile / docker-compose.yml  one container: api (Node + SQLite + the built client), the
@@ -423,8 +369,7 @@ docs/
   adr/                    ADR-####-<slug>.md, one file per decision
 .github/
   workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
-  workflows/nightly.yml   schedule or dispatch: the signed Android APK as a 14-day artifact, for the phone, with no release
-  workflows/release.yml   on a v*.*.* tag: version guard, then desktop packaging legs plus the signed Android job, one SHA256SUMS, GitHub Release
+  workflows/release.yml   on a v*.*.* tag: version guard, then the three desktop packaging legs, one SHA256SUMS, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
 ```
@@ -432,15 +377,14 @@ AGENTS.md                 the entry point for coding agents
 ## Continuous integration
 
 Each job runs only when it has something to say: `changes` diffs the branch against its base, and
-`build`, `smoke`, `docs`, `desktop`, `mobile` and `docker` are guarded by that decision.
+`build`, `smoke`, `docs`, `desktop` and `docker` are guarded by that decision.
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `e2e/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `playwright.config.ts`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → e2e types → server tests → `vite build`, one step per invariant |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `e2e/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `playwright.config.ts`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → e2e types → server tests → `vite build` → `build:server` (the bundle the image runs), one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
 | `docs` | any `*.md` changed, or `package.json`, `src/catalog/sections.ts` or `scripts/check-docs.mjs` changed | `node scripts/check-links.mjs`, then `npm run check:docs`: the ADR index over `docs/adr/`, each row's title, date and status read against its own file, every `ADR-####` citation, the specimen, section and component counts read from the registry and the `README.md` table, the budgets, the documented commands and the facts that must have one home. Both are dependency-free, a few seconds |
 | `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
-| `mobile` | `mobile/`, `scripts/make-mobile-tokens.mjs`, `scripts/make-mobile-icons.mjs`, `scripts/check-tokens.mjs`, `package*.json` or a workflow changed | JDK 17 → `npm ci` (root and `mobile/`) → token guard → `typecheck:mobile` → `test:mobile` → `expo prebuild` → `./gradlew assembleDebug`. The debug APK is uploaded as a 7-day artifact. A native link failure never reaches `tsc`, so the build is compiled for real (ADR-0065) |
 | `docker` | anything the image or the smoke depends on — the `docker` pattern in `ci.yml` | `docker compose build` and up, the throwaway credential, then `scripts/docker-smoke.sh` against the container |
 
 The workflow has no `paths:` filter on purpose: a check that never runs cannot report, so the

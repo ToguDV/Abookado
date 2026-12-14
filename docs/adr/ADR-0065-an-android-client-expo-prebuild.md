@@ -1,6 +1,6 @@
 # ADR-0065 — An Android client: Expo prebuild, the native Readium engine, a token per device
 
-**Status** Accepted · 2026-12-11
+**Status** Superseded by ADR-0095 · 2026-12-11
 
 **Context.** Offline reading needed a home that is not a browser cache (ADR-0064). The phone
 also needs what the web reader cannot give it: a native text-selection surface with real

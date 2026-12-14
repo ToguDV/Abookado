@@ -2,7 +2,7 @@
 
 Running and shipping the deployment: the compose stack, the backup and restore recipes, the proxy in
 front of it, what it measures, and how a release is cut. Using the app — the library screen, the reader,
-the Android client, the desktop window — is [`README.md`](../README.md); the routes it answers
+the desktop window — is [`README.md`](../README.md); the routes it answers
 are [`API.md`](./API.md); why it is shaped this way is [`DECISIONS.md`](./DECISIONS.md).
 
 ## Docker
@@ -121,9 +121,8 @@ files that were never moved.
 ### Durability
 
 **A write is durable when its answer leaves the server.** WAL stays, and `synchronous = FULL`
-fsyncs the log before a commit is acknowledged: a queued annotation the phone deleted on a 2xx
-(`mobile/lib/offline/sync.ts`) cannot be a frame a power cut rewinds. Shutdown folds the log back
-with `wal_checkpoint(TRUNCATE)`. `server/db.test.ts` pins the pragmas plus that checkpoint: a second
+fsyncs the log before a commit is acknowledged: a write answered `2xx` cannot be a frame a power cut
+rewinds. Shutdown folds the log back with `wal_checkpoint(TRUNCATE)`. `server/db.test.ts` pins the pragmas plus that checkpoint: a second
 connection is held open across the close, so the checkpoint and not the last-connection close is
 what the test proves (ADR-0074; the recipe is § Backups).
 
@@ -195,7 +194,7 @@ docker compose up -d --build
 ```
 
 Then repoint the proxy host at the port or the network above, and set `COOKIE_SECURE=true`. A browser
-client picks the new build up on its next load; offline reading is the Android app's (ADR-0064).
+client picks the new build up on its next load.
 
 The image is built in stages (`Dockerfile`), and the limits live in compose, so the same image runs
 on a laptop and on the 2 GB VPS (`API_MEMORY`, `API_CPUS`, `LIBRARY_PORT`, `LIBRARY_NETWORK`; see
@@ -283,8 +282,8 @@ the compression table), and no static file advertises a range at all (`acceptRan
 
 ## Releasing
 
-One tag ships both families: the desktop installers and the Android APK and AAB land in the same
-GitHub Release, with one `SHA256SUMS` over all of them.
+One tag ships the installers: the three OS legs land in one GitHub Release with one `SHA256SUMS`
+over all of them.
 
 ### Desktop installers
 
@@ -298,43 +297,10 @@ git push origin vX.Y.Z
 
 `.github/workflows/release.yml` refuses a tag that disagrees with `package.json`, runs
 `desktop:check` on each of three OS runners, packages with that OS's `desktop:build` script
-(`desktop:build`, `desktop:build:mac`, `desktop:build:win`), builds the signed Android APK and
-AAB in its own `android` job, and a publish job that needs `[package, android]` writes one
-`SHA256SUMS` over every installer and the Android artifacts and creates the GitHub Release with
-the `.deb`, the AppImage, the `.dmg`, the `.exe`, the `.apk`, the `.aab` and the sums attached;
-re-running it replaces the assets instead of duplicating the release. A pull-request build never
-packages — only the tag ships (ADR-0054, ADR-0056, ADR-0067; Android details under
-[Android APK and AAB](#android-apk-and-aab)). The installers are unsigned: macOS asks its usual
-unknown-developer question on first open and Windows SmartScreen warns about an unknown
-publisher, until the owner signs them with real certificates (ADR-0056).
-
-### Android APK and AAB
-
-Releasing is the same `vX.Y.Z` tag as the desktop installers. `release.yml`'s `android` job
-(JDK 17, the runner's preinstalled Android SDK, `npm ci` at the root and in `mobile/`, then
-`npm run android:release`) builds the signed APK and AAB; `publish` now needs `[package, android]`
-and adds both to `SHA256SUMS` and the GitHub Release. The artifacts are
-`Library-<version>-android.apk` (universal, ~117 MiB) and `Library-<version>-android.aab`
-(~77 MiB), with `versionName` from the root `package.json` and `versionCode` derived from it.
-
-The keystore never enters the repo. It arrives as the CI secrets
-`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD` (alias `abookado`), is decoded only into the runner's temp dir by
-`scripts/android/release.mjs`, and signs through `scripts/android/sign.mjs`. The keystore itself
-lives outside the repo (`~/.config/abookado`) with a local backup: **back it up** — if it is lost,
-an installed APK cannot be updated, because no other key can sign its successor.
-
-One release-only trap: R8 strips the Readium classes the native reader instantiates by
-reflection, and the release APK then crashes on entering the reader (`NoSuchMethodException` in
-`ReaderViewModel(Publication, Locator)`) while debug never reproduces it. `mobile/app.json` carries
-the keeps — `-keep class com.reactnativereadium.** { *; }` and `-keep class org.readium.** { *; }` —
-and they stay until a signed release build proves the reader opens without them (ADR-0067).
-
-### Channel builds
-
-A build for the phone that is not a release: `gh workflow run nightly.yml --ref <branch>` (the
-workflow must be on `main` first, and the ref carries its own copy). It signs with the release key
-through the same `npm run android:release` recipe, so it installs over the current app and keeps
-its data, and it uploads `library-android-channel-<sha7>` for 14 days instead of publishing.
-`versionCode` stays the one `package.json` derives: a run number would outrank the next real
-release, and Android would refuse it as a downgrade (ADR-0094).
+(`desktop:build`, `desktop:build:mac`, `desktop:build:win`), and a publish job writes one
+`SHA256SUMS` over every installer and creates the GitHub Release with the `.deb`, the AppImage,
+the `.dmg`, the `.exe` and the sums attached; re-running it replaces the assets instead of
+duplicating the release. A pull-request build never packages — only the tag ships (ADR-0054,
+ADR-0056). The installers are unsigned: macOS asks its usual unknown-developer question on first
+open and Windows SmartScreen warns about an unknown publisher, until the owner signs them with
+real certificates (ADR-0056).

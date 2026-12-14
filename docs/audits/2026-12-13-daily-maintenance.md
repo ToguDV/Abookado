@@ -1,5 +1,8 @@
 # Daily maintenance audit — 2026-12-13
 
+The Android client this audit exercised was retired by ADR-0095; the findings below are kept as
+written, because an audit is a record of what was found in the tree at the time.
+
 A scheduled audit of the tree at `0ced406` (v0.9.1): data persistence, documentation and
 architecture. It looked only for defects a green tree can hide — a promise a document makes that
 the code does not keep, work that can be lost or corrupted, a guard that does not guard what it

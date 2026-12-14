@@ -56,14 +56,6 @@ import {
 } from '../lib/reader/foliate'
 import { openPdfRange } from '../lib/reader/range'
 import { applyReaderSettings, defaultReaderSettings, readerThemeColor } from '../lib/reader/settings'
-import {
-  locatorResumeTarget,
-  locatorSectionIndex,
-  locateTextRange,
-  locatorTotalFraction,
-  parseReadiumLocator,
-} from '../lib/reader/locator'
-import type { LocatorResume } from '../lib/reader/locator'
 import { useSession } from '../lib/session'
 
 /**
@@ -245,12 +237,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   const fixedRef = useRef(false)
   fixedRef.current = fixedLayout
   const annotationsRef = useRef<ReaderAnnotation[]>([])
-  /* locator annotation id -> the CFI its selected text was found at, so an
-   * Android highlight can be painted and jumped to here (ADR-0066). */
-  const locatorCfiRef = useRef<Map<string, string>>(new Map())
-  /* one parsed document per spine index: a section with many Android rows is
-   * loaded once, not once per row */
-  const locatorDocsRef = useRef<Map<number, Promise<Document>>>(new Map())
   /* ids whose create is in flight, and the ones deleted while it was: the
    * answer must not put a deleted row back */
   const creatingRef = useRef<Set<string>>(new Set())
@@ -273,8 +259,8 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
   /* the block on writing is a password, not the library: only this one is
    * lifted by signing in again (ADR-0081) */
   const progressAwaitingSession = useRef(false)
-  /* the engine emits the opening position (and, for a locator progress, the
-   * start before the fraction jump): neither is a capture the owner made */
+  /* the engine emits the opening position before the fraction jump: it is not
+   * a capture the owner made */
   const progressArmed = useRef(false)
   const progressNotified = useRef(false)
   /* set on unmount: nothing may arm a timer once the reader is gone */
@@ -468,8 +454,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       setEditingNote(null)
       setSessionExpired(false)
       annotationsRef.current = []
-      locatorCfiRef.current.clear()
-      locatorDocsRef.current.clear()
       visibleRangeRef.current = null
       setAnnotations([])
       progressWritable.current = true
@@ -495,12 +479,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
-        /* Two position dialects share this shelf: the web reader writes CFIs
-         * (`dialect: 'cfi'`, the default), Android writes Readium locators
-         * (`dialect: 'locator'`). A locator is not a CFI, so it is never
-         * painted here (the engine would fail on it), but it is listed and it
-         * can be jumped to by its whole-book fraction — the rows are on the
-         * server either way (ADR-0066). */
         const loadAnnotations = async (): Promise<ReaderAnnotation[]> => {
           return listAnnotations(bookId)
         }
@@ -837,9 +815,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
            * annotations on the same passage land in the slot last. The list is
            * newest first, so walking it backwards is oldest first */
           const paintable = annotationsRef.current
-            .filter(
-              (annotation) => annotation.kind !== 'bookmark' && annotation.dialect !== 'locator',
-            )
+            .filter((annotation) => annotation.kind !== 'bookmark')
             .reverse()
 
           for (const annotation of paintable) {
@@ -855,33 +831,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
             void mounted
               .addAnnotation({ value: annotation.cfi, ...annotation })
               .catch(() => undefined)
-          }
-
-          /* Android rows are locators: find their selected text in this
-           * section, then paint the CFI that text resolves to. A row whose
-           * text is not here is simply not this section's to paint. */
-          const sectionIds = mounted.book?.sections.map((section) => String(section.id)) ?? []
-          for (const annotation of annotationsRef.current) {
-            if (annotation.kind === 'bookmark' || annotation.dialect !== 'locator') continue
-            const locator = parseReadiumLocator(annotation.cfi)
-            if (!locator) continue
-            if (locatorSectionIndex(sectionIds, locator.href) !== index) continue
-
-            void locatorCfi(annotation).then((cfi) => {
-              if (!cfi) return
-              /* the row may have been deleted while its text was being found */
-              if (!annotationsRef.current.some((row) => row.id === annotation.id)) return
-              let target: number | undefined
-              try {
-                target = mounted.resolveNavigation(cfi)?.index
-              } catch {
-                target = undefined
-              }
-              if (target !== index) return
-              void mounted
-                .addAnnotation({ value: cfi, ...annotation })
-                .catch(() => undefined)
-            })
           }
         })
 
@@ -913,13 +862,9 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         applyReaderSettings(mounted, settingsRef.current, fixed)
         setChapters(toChapters(mounted.book?.toc ?? []))
 
-        /* A saved CFI is only valid inside this book; resolve before trusting it.
-         * A locator progress carries no CFI to resolve, and its whole-book
-         * fraction is another engine's measurement: it reopens on the chapter
-         * its own locator names, placed by that locator's own progression
-         * (ADR-0086). */
+        /* A saved CFI is only valid inside this book; resolve before trusting it. */
         let lastLocation: string | undefined
-        if (savedProgress?.cfi && savedProgress.dialect !== 'locator') {
+        if (savedProgress?.cfi) {
           try {
             if (mounted.resolveNavigation(savedProgress.cfi)) lastLocation = savedProgress.cfi
           } catch {
@@ -927,37 +872,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           }
         }
 
-        let locatorTarget: LocatorResume | null = null
-        if (savedProgress?.dialect === 'locator') {
-          const locator = parseReadiumLocator(savedProgress.cfi)
-          const ids = mounted.book?.sections.map((section) => String(section.id)) ?? []
-          if (locator) {
-            locatorTarget = locatorResumeTarget(
-              locator,
-              ids,
-              savedProgress.section,
-              savedProgress.chapterFraction,
-            )
-          }
-        }
-
         await mounted.init({
           lastLocation,
           showTextStart: !lastLocation,
         })
-        if (!disposed && locatorTarget && mounted.renderer) {
-          /* the call `view.js` makes for a `{ index, anchor }` target: the
-           * locator's chapter, then the place inside it. `goToFraction` is
-           * the fallback only — its number was computed on the other engine's
-           * scale, so it names a chapter one or two away (ADR-0084) */
-          await mounted.renderer.goTo(locatorTarget)
-        } else if (
-          !disposed &&
-          savedProgress?.dialect === 'locator' &&
-          savedProgress.fraction > 0
-        ) {
-          await mounted.goToFraction(savedProgress.fraction)
-        }
         if (disposed) {
           releaseFoliateView(mounted)
           return
@@ -1146,7 +1064,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     if (
       view &&
       annotation.kind !== 'bookmark' &&
-      annotation.dialect !== 'locator' &&
       cfiResolves(annotation.cfi)
     ) {
       /* replaces the slot, so this annotation is the one painted */
@@ -1159,20 +1076,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const next = annotationsRef.current.filter((item) => item.id !== annotation.id)
     annotationsRef.current = next
     setAnnotations(next)
-
-    /* a locator is painted through a CFI this reader derived from its text;
-     * remove that paint unless another mapped row still points at it */
-    if (annotation.dialect === 'locator') {
-      const mapped = locatorCfiRef.current.get(annotation.id)
-      locatorCfiRef.current.delete(annotation.id)
-      if (mapped !== undefined) {
-        const shared = [...locatorCfiRef.current.values()].includes(mapped)
-        if (!shared) {
-          void viewRef.current?.deleteAnnotation({ value: mapped }).catch(() => undefined)
-        }
-      }
-      return
-    }
 
     if (annotation.kind !== 'bookmark') repaintCfi(annotation.cfi)
   }
@@ -1195,49 +1098,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
       return resolved != null && resolved.index >= 0
     } catch {
       return false
-    }
-  }
-
-  /**
-   * The CFI an Android locator names, found by the selected text in its own
-   * section. Cached: `create-overlay` asks once per section paint, and a jump
-   * from the panel asks for the same answer. `null` is an honest miss — the
-   * text moved or the resource is gone — and the row is listed, not painted.
-   */
-  async function locatorCfi(annotation: ReaderAnnotation): Promise<string | null> {
-    const cached = locatorCfiRef.current.get(annotation.id)
-    if (cached !== undefined) return cached
-
-    const view = viewRef.current?.book ? viewRef.current : null
-    if (!view?.book) return null
-    const locator = parseReadiumLocator(annotation.cfi)
-    if (!locator?.text?.highlight) return null
-
-    const index = locatorSectionIndex(
-      view.book.sections.map((section) => String(section.id)),
-      locator.href,
-    )
-    if (index < 0) return null
-    const section = view.book.sections[index]
-    if (!section?.createDocument) return null
-
-    try {
-      let pending = locatorDocsRef.current.get(index)
-      if (!pending) {
-        pending = section.createDocument()
-        locatorDocsRef.current.set(index, pending)
-      }
-      const doc = await pending.catch((failure: unknown) => {
-        locatorDocsRef.current.delete(index)
-        throw failure
-      })
-      const range = locateTextRange(doc, locator)
-      if (!range) return null
-      const cfi = view.getCFI(index, range)
-      locatorCfiRef.current.set(annotation.id, cfi)
-      return cfi
-    } catch {
-      return null
     }
   }
 
@@ -1264,9 +1124,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
    */
   function bookmarkOnCurrentPage(annotation: ReaderAnnotation): boolean {
     if (!ready || !position) return false
-    /* an Android bookmark is a locator, not a CFI: it is listed, never a page
-     * marker in this engine */
-    if (annotation.dialect === 'locator') return false
     /* fixed layout: the CFI *is* the base page CFI, so compare it verbatim */
     if (fixedLayout) return annotation.cfi === position.cfi
 
@@ -1314,7 +1171,7 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const survivor = newestAtCfi(annotationsRef.current, cfi)
     /* the engine's async body throws on a CFI it cannot use, and the caller does
      * not await: every paint call carries its own catch */
-    if (survivor && survivor.dialect !== 'locator' && cfiResolves(survivor.cfi)) {
+    if (survivor && cfiResolves(survivor.cfi)) {
       void view
         .addAnnotation({ value: survivor.cfi, ...survivor })
         .catch(() => undefined)
@@ -1515,27 +1372,6 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     const view = viewRef.current
     if (!view) return
 
-    /* An Android row is a locator, not a CFI: jump to the CFI its selected
-     * text resolves to, best effort; fall back to its whole-book fraction or
-     * its chapter when the text no longer matches. */
-    if (annotation.dialect === 'locator') {
-      void locatorCfi(annotation).then((cfi) => {
-        if (cfi) {
-          void view.goTo(cfi).then(() => setDrawer(null))
-          return
-        }
-        const locator = parseReadiumLocator(annotation.cfi)
-        if (!locator) return
-        const fraction = locatorTotalFraction(locator)
-        if (fraction !== null) {
-          void view.goToFraction(fraction).then(() => setDrawer(null))
-          return
-        }
-        void view.goTo(locator.href).then(() => setDrawer(null))
-      })
-      return
-    }
-
     void view.goTo(annotation.cfi).then(() => setDrawer(null))
   }
 
@@ -1587,37 +1423,20 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
     setNoteConflict(false)
   }
 
-  /* One card per annotation, whatever device wrote it (ADR-0083). A CFI names
-   * its spine item through the engine; a locator names its chapter through the
-   * resource it sits in, and only a row neither can place falls back to its
-   * whole-book fraction. */
+  /* One card per annotation (ADR-0083). A CFI names its spine item through the
+   * engine; a row the engine cannot place falls back to its whole-book
+   * fraction. */
   const annotationView = viewRef.current?.book ? viewRef.current : null
-  const sectionIds =
-    annotationView?.book?.sections.map((section) => String(section.id)) ?? []
   const panelAnnotations: PanelAnnotation[] = annotations.map((annotation) => {
-    const locator =
-      annotation.dialect === 'locator' ? parseReadiumLocator(annotation.cfi) : null
     let index: number | undefined
-    if (locator === null) {
-      try {
-        index = annotationView?.resolveNavigation(annotation.cfi)?.index
-      } catch {
-        index = undefined
-      }
-    } else {
-      const found = locatorSectionIndex(sectionIds, locator.href)
-      index = found < 0 ? undefined : found
+    try {
+      index = annotationView?.resolveNavigation(annotation.cfi)?.index
+    } catch {
+      index = undefined
     }
 
-    const fraction = locator ? locatorTotalFraction(locator) : null
     const location =
-      index !== undefined
-        ? fixedLayout
-          ? `p. ${index + 1}`
-          : `Ch. ${index + 1}`
-        : fraction !== null
-          ? `${Math.round(fraction * 100)}%`
-          : undefined
+      index !== undefined ? (fixedLayout ? `p. ${index + 1}` : `Ch. ${index + 1}`) : undefined
 
     return {
       id: annotation.id,

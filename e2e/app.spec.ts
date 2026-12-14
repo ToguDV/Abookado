@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Frame, type Page } from '@playwright/test'
 import Database from 'better-sqlite3'
 import { resolve } from 'node:path'
-import { locatorResumeTarget } from '../app/lib/reader/locator.ts'
 import { openDatabase } from '../server/db.ts'
 import { buildFixedLayoutEpub, buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
@@ -1970,75 +1969,10 @@ test('a failed compensating delete puts the annotation back', async ({ page }) =
 })
 
 /**
- * A saved locator reopens on its chapter, and the chapter is the resource its
- * `href` names — never the whole-book `fraction`, which the two engines compute
- * on different scales: foliate weighs a spine section by its uncompressed zip
- * entry, Readium 3.3.0 by its stored (compressed) length (ADR-0084,
- * ADR-0086). The resolver is pure and lives in `app/lib/reader/locator.ts`, so
- * it is pinned here without a browser; the test below pins what it does to the
- * reader.
- */
-test("a locator's chapter comes from its href, never from the fraction", () => {
-  const ids = ['OEBPS/text/ch1.xhtml', 'OEBPS/text/ch2.xhtml', 'OEBPS/text/ch3.xhtml']
-
-  /* the href names chapter three and the ordinal on the wire is shifted, as a
-   * row written before ADR-0077 carries it: the href wins */
-  expect(
-    locatorResumeTarget({ href: 'text/ch3.xhtml', locations: { progression: 0.4 } }, ids, 0),
-  ).toEqual({ index: 2, anchor: 0.4 })
-
-  /* an href this book does not have: the ordinal is all that is left */
-  expect(locatorResumeTarget({ href: 'text/ch9.xhtml' }, ids, 1)).toEqual({ index: 1, anchor: 0 })
-
-  /* and an ordinal that names no section of this book places nothing */
-  expect(locatorResumeTarget({ href: 'text/ch9.xhtml' }, ids, 3)).toBeNull()
-  expect(locatorResumeTarget({ href: 'text/ch9.xhtml' }, ids, -1)).toBeNull()
-  expect(locatorResumeTarget({ href: 'text/ch9.xhtml' }, ids, 1.5)).toBeNull()
-  expect(locatorResumeTarget({ href: 'text/ch9.xhtml' }, [], 0)).toBeNull()
-
-  /* the place inside the chapter is `locations.progression`, clamped; absent,
-   * the chapter opens at its start */
-  expect(
-    locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { progression: 1.4 } }, ids, 0),
-  ).toEqual({ index: 1, anchor: 1 })
-  expect(
-    locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { progression: -2 } }, ids, 0),
-  ).toEqual({ index: 1, anchor: 0 })
-
-  /* `totalProgression` is a whole-book number on the other engine's scale and
-   * is never the place inside the chapter (`locatorTotalFraction` says why) */
-  expect(
-    locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { totalProgression: 0.9 } }, ids, 0),
-  ).toEqual({ index: 1, anchor: 0 })
-
-  /* the place can also travel beside the position instead of inside it
-   * (ADR-0089): the row's `chapterFraction` answers when the locator carries no
-   * progression of its own… */
-  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, 0.62)).toEqual({
-    index: 1,
-    anchor: 0.62,
-  })
-  /* …and the locator's own progression wins when both are there, because it is
-   * the engine that will read it */
-  expect(
-    locatorResumeTarget({ href: 'text/ch2.xhtml', locations: { progression: 0.4 } }, ids, 0, 0.9),
-  ).toEqual({ index: 1, anchor: 0.4 })
-  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, 1.8)).toEqual({
-    index: 1,
-    anchor: 1,
-  })
-  expect(locatorResumeTarget({ href: 'text/ch2.xhtml' }, ids, 0, Number.NaN)).toEqual({
-    index: 1,
-    anchor: 0,
-  })
-})
-
-/**
- * The page a write has to carry for the phone, measured on the chapter instead
- * of the book (ADR-0089). `fraction` is foliate's whole-book measure and the two
- * engines disagree about it — by chapter 19 of a real book the drift is wider
- * than the chapter — so a resume that only had that number landed at the top of
- * the chapter the owner was reading.
+ * The page a write has to carry, measured on the chapter instead of the book
+ * (ADR-0089). `fraction` is foliate's whole-book measure, and by chapter 19 of a
+ * real book the whole-book total alone cannot recover a page: a resume that only
+ * had that number landed at the top of the chapter the owner was reading.
  *
  * The numbers are what tell the two apart here: the third chapter of the
  * fixture starts two thirds into the book, so one page into it is a large
@@ -2056,24 +1990,6 @@ test('the position the web writes carries the place inside its chapter', async (
   const book = catalogue.books.find((candidate) => candidate.title === title)
   expect(book).toBeTruthy()
 
-  /* open on chapter three at its start, the way the phone's row names it */
-  const locator = JSON.stringify({
-    href: 'text/ch3.xhtml',
-    type: 'application/xhtml+xml',
-    locations: { position: 90, progression: 0, totalProgression: 0.9 },
-  })
-  const seeded = await page.request.put(`/api/books/${book!.id}/progress`, {
-    data: {
-      cfi: locator,
-      dialect: 'locator',
-      fraction: 0.66,
-      section: 2,
-      href: 'OEBPS/text/ch3.xhtml',
-      updatedAt: Date.now(),
-    },
-  })
-  expect(seeded.ok()).toBe(true)
-
   const writes: Array<{
     fraction: number
     section: number
@@ -2086,6 +2002,8 @@ test('the position the web writes carries the place inside its chapter', async (
   })
 
   await openReader(page, title)
+  await page.getByRole('button', { name: 'Table of contents' }).click()
+  await page.getByRole('button', { name: 'Chapter 3' }).click()
   await expect
     .poll(async () => {
       const frame = await visibleBookFrame(page).catch(() => null)
@@ -2126,203 +2044,6 @@ test('the position the web writes carries the place inside its chapter', async (
   await expect.poll(() => typeof stored.progress?.chapterFraction).toBe('number')
 
   await page.unroute('**/api/books/*/progress')
-  await page.getByRole('button', { name: 'Close reader' }).click()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-})
-
-/**
- * A row Android wrote is a Readium locator, not a CFI (ADR-0066). The web
- * lists it and finds the passage by its selected text, so a note made on the
- * phone is visible — and painted — on the desktop reader instead of vanishing
- * behind a dialect filter. The row is made through the real route, under the
- * client id, exactly as the phone's queue would send it.
- *
- * The card says where the note is, never which device made it (ADR-0083): a
- * locator names its chapter through the resource it sits in, exactly as a CFI
- * does, and both go to the passage.
- *
- * The fixture repeats its prose every fourth paragraph, so the excerpt alone
- * names four paragraphs in the chapter and the context is what picks the
- * right one; a row without context cannot be placed and falls back to its
- * whole-book fraction instead of being painted on the first hit (ADR-0076).
- */
-test('an Android locator is listed and jumpable on the web', async ({ page }) => {
-  const title = `Smoke Android ${randomUUID()}`
-  const excerpt =
-    'A library is a slow machine: it remembers where you stopped and waits there.'
-  const repeated =
-    'The page turns under a thumb, which is the only progress bar that ever mattered.'
-
-  await signIn(page)
-  await importBook(page, 'smoke-android.epub', buildReadableEpub({ title }))
-
-  const catalogue = (await (await page.request.get('/api/books')).json()) as {
-    books: Array<{ id: number; title: string }>
-  }
-  const book = catalogue.books.find((candidate) => candidate.title === title)
-  expect(book).toBeTruthy()
-
-  const id = randomUUID()
-  const locator = JSON.stringify({
-    /* relative to the package, as Readium writes it; foliate's spine ids are
-     * relative to the zip root, which is what the suffix match is for */
-    href: 'text/ch1.xhtml',
-    type: 'application/xhtml+xml',
-    locations: { position: 1, progression: 0, totalProgression: 0 },
-    /* the prose sentence sits in paragraph 37 of the chapter; the paragraph
-     * numbers around it are what make this occurrence the only one */
-    text: {
-      before:
-        '36. Chapter breaks are promises that the next thing will be shorter than the last. 37.',
-      highlight: excerpt,
-      after:
-        '38. The page turns under a thumb, which is the only progress bar that ever mattered.',
-    },
-  })
-  const created = await page.request.post(`/api/books/${book!.id}/annotations`, {
-    data: {
-      id,
-      kind: 'note',
-      cfi: locator,
-      dialect: 'locator',
-      excerpt,
-      note: 'Written on the phone.',
-      color: 'sand',
-      createdAt: Date.now(),
-    },
-  })
-  expect(created.ok()).toBe(true)
-
-  /* a second row whose phrase repeats as the fixture's prose does, with no
-   * context to choose between the occurrences: an honest miss, not a guess */
-  const ambiguousId = randomUUID()
-  const ambiguous = JSON.stringify({
-    href: 'text/ch1.xhtml',
-    type: 'application/xhtml+xml',
-    locations: { position: 1, progression: 0, totalProgression: 0.5 },
-    text: { highlight: repeated },
-  })
-  const ambiguousCreated = await page.request.post(`/api/books/${book!.id}/annotations`, {
-    data: {
-      id: ambiguousId,
-      kind: 'highlight',
-      cfi: ambiguous,
-      dialect: 'locator',
-      excerpt: repeated,
-      color: 'sage',
-      createdAt: Date.now(),
-    },
-  })
-  expect(ambiguousCreated.ok()).toBe(true)
-
-  await openReader(page, title)
-
-  /* the passage is painted inside the engine's closed shadow root, which a
-   * page cannot inspect; the card is the observable contract, and the engine
-   * receiving a CFI is covered by the paint itself on a real screen. */
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  const panel = page.getByRole('dialog', { name: 'Annotations' })
-  const card = panel.getByRole('article').filter({ hasText: excerpt })
-  await expect(card).toBeVisible()
-  /* the place, the way the same note reads when the phone wrote it: no badge
-     saying where it came from (ADR-0083) */
-  await expect(card.getByText('Ch. 1')).toBeVisible()
-  await expect(card.getByText('Written on the phone.')).toBeVisible()
-
-  /* jumping resolves the locator through its selected text; the engine then
-   * lands on the passage and the drawer closes. The readout is what proves
-   * which occurrence: paragraph 37 of 120 is a third of the way in, and the
-   * first hit of the sentence is the opening paragraph (ADR-0076). */
-  await card.getByRole('button', { name: 'Go to page' }).click()
-  await expect(panel).toHaveCount(0)
-  await expect
-    .poll(async () => Number((await counter(page).innerText()).replace('%', '')))
-    .toBeGreaterThan(20)
-
-  /* the repeated phrase with no context is not placed: the jump falls back to
-   * the locator's whole-book fraction, which is the middle of the book, not
-   * the first paragraph the sentence appears in */
-  await page.getByRole('button', { name: 'Annotations' }).click()
-  const ambiguousCard = panel.getByRole('article').filter({ hasText: repeated })
-  await expect(ambiguousCard).toBeVisible()
-  await ambiguousCard.getByRole('button', { name: 'Go to page' }).click()
-  await expect(panel).toHaveCount(0)
-  await expect
-    .poll(async () => Number((await counter(page).innerText()).replace('%', '')))
-    .toBeGreaterThan(35)
-
-  const removed = await page.request.delete(`/api/books/${book!.id}/annotations/${id}`)
-  expect(removed.ok()).toBe(true)
-  const removedAmbiguous = await page.request.delete(
-    `/api/books/${book!.id}/annotations/${ambiguousId}`,
-  )
-  expect(removedAmbiguous.ok()).toBe(true)
-  await page.getByRole('button', { name: 'Close reader' }).click()
-  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
-})
-
-/**
- * A whole-book `fraction` is not the same number in the two engines: foliate
- * weighs a spine section by its uncompressed zip entry, Readium by its stored
- * (compressed) length, so a fraction written on the phone names a chapter one
- * or two away from the one it meant (ADR-0084). The row still carries what does
- * cross: the resource's `href` and the fraction *within* that resource. The web
- * used to resume it by `goToFraction` and land two chapters early (ADR-0086).
- *
- * The seeded row is a pre-ADR-0077 one on purpose: `section: 0` is a position
- * index, not a spine ordinal, and `fraction: 0.01` is foliate's scale — both
- * point at chapter one. Only the locator's own chapter can put the reader in
- * chapter three, which is what the engine's own heading proves.
- */
-test('a locator resume opens the chapter its href names, not the one its fraction does', async ({
-  page,
-}) => {
-  const title = `Smoke Resume ${randomUUID()}`
-
-  await signIn(page)
-  await importBook(page, 'smoke-resume.epub', buildReadableEpub({ title }))
-
-  const catalogue = (await (await page.request.get('/api/books')).json()) as {
-    books: Array<{ id: number; title: string }>
-  }
-  const book = catalogue.books.find((candidate) => candidate.title === title)
-  expect(book).toBeTruthy()
-
-  /* the third and last chapter of the fixture, halfway into it: `progression`
-   * is relative to the resource, which is what the renderer's anchor takes */
-  const locator = JSON.stringify({
-    href: 'text/ch3.xhtml',
-    type: 'application/xhtml+xml',
-    locations: { position: 90, progression: 0.5, totalProgression: 0.9 },
-  })
-  const seeded = await page.request.put(`/api/books/${book!.id}/progress`, {
-    data: {
-      cfi: locator,
-      dialect: 'locator',
-      fraction: 0.01,
-      section: 0,
-      updatedAt: Date.now(),
-    },
-  })
-  expect(seeded.ok()).toBe(true)
-
-  await openReader(page, title)
-
-  /* the heading of the frame on screen is the chapter the engine laid out,
-   * re-resolved on every attempt: the resume swaps the section frame */
-  await expect
-    .poll(async () => {
-      const frame = await visibleBookFrame(page).catch(() => null)
-      return frame ? await frame.locator('h1').innerText().catch(() => '') : ''
-    })
-    .toBe('Chapter 3')
-
-  /* and the readout agrees: chapter three starts two thirds in, so a resume
-   * that landed on page one — what the fraction alone names — cannot pass */
-  await expect
-    .poll(async () => Number((await counter(page).innerText()).replace('%', '')))
-    .toBeGreaterThan(60)
-
   await page.getByRole('button', { name: 'Close reader' }).click()
   await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
 })

@@ -1,7 +1,7 @@
 # ADR-0087 — A position carries the chapter it sits in, and an ordinal is not the chapter
 
-**Status** Accepted · 2026-12-12 · supersedes the limitation ADR-0084 records as *what is not
-fixed*
+**Status** Accepted · 2026-12-12 · the phone's writer retired by ADR-0095 · supersedes the
+limitation ADR-0084 records as *what is not fixed*
 
 **Context.** Both readers now resume by chapter (ADR-0084, ADR-0086), and on the phone that
 chapter is `section`: a spine ordinal. The ordinal is **derived**, not read off the spine —

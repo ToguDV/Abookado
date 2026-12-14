@@ -60,8 +60,7 @@ const deleteAnnotationQuery = {
 } as const
 
 /* a page, not the whole list: the drawer and the reader's first paint need the
- * newest rows, and a device replaying a queue must not be able to ask for an
- * unbounded answer (ADR-0047) */
+ * newest rows, and no caller may ask for an unbounded answer (ADR-0047) */
 const annotationListQuery = {
   type: 'object',
   additionalProperties: false,
@@ -77,17 +76,13 @@ const progressBody = {
   required: ['cfi', 'fraction', 'section'],
   properties: {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
-    /* which engine wrote `cfi`: a foliate CFI by default, a Readium locator
-     * from the Android reader; absent is the CFI every older client sends */
-    dialect: { type: 'string', enum: ['cfi', 'locator'] },
     fraction: { type: 'number', minimum: 0, maximum: 1 },
     section: { type: 'integer', minimum: 0, maximum: 100_000 },
     /* the resource of the chapter the position sits in (ADR-0087), in the
-     * form the writer's engine has it: foliate's zip-root path, Readium's
-     * absolute URL. Opaque here — the server never parses a book */
+     * form the writer's engine has it: foliate's zip-root path. Opaque here —
+     * the server never parses a book */
     href: { type: 'string', minLength: 1, maxLength: 2048 },
-    /* where inside that chapter the position sits (ADR-0089): the one page
-     * scale the two engines measure the same way. A PDF omits it */
+    /* where inside that chapter the position sits (ADR-0089). A PDF omits it */
     chapterFraction: { type: 'number', minimum: 0, maximum: 1 },
     /* the client's capture time in ms; 2100 is the ceiling, the repository
      * clamps anything ahead of the server clock */
@@ -105,7 +100,6 @@ const createAnnotationBody = {
     id: { type: 'string', pattern: ANNOTATION_ID },
     kind: { type: 'string', enum: ['bookmark', 'highlight', 'note'] },
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
-    dialect: { type: 'string', enum: ['cfi', 'locator'] },
     excerpt: { type: 'string', maxLength: 4000 },
     note: { type: 'string', maxLength: 4000 },
     color: { type: 'string', enum: ['moss', 'sage', 'sand', 'opal'] },
@@ -169,7 +163,6 @@ export function registerReaderRoutes(
 
       const saved = saveProgress(db, request.params.id, {
         cfi,
-        dialect: request.body.dialect,
         fraction: request.body.fraction,
         section: request.body.section,
         /* a blank href is no href: it names no chapter, and the column's NULL
@@ -214,7 +207,6 @@ export function registerReaderRoutes(
         id: request.body.id,
         kind: request.body.kind as AnnotationKind,
         cfi,
-        dialect: request.body.dialect,
         excerpt: cleanText(request.body.excerpt, 4000) ?? undefined,
         note: cleanMultilineText(request.body.note, 4000) ?? undefined,
         color: request.body.color as AnnotationColor | undefined,
@@ -223,9 +215,9 @@ export function registerReaderRoutes(
         createdAt: typeof request.body.createdAt === 'number' ? request.body.createdAt : undefined,
       })
       if (!created) return reply.code(404).send({ error: 'not_found' })
-      /* A tombstone newer than this create keeps the id deleted: the queued
-       * create lost to a delete made on another device, and the client has to
-       * be told rather than shown a row that is not there (ADR-0040). */
+      /* A tombstone newer than this create keeps the id deleted: the create
+       * lost to a delete made in another tab, and the client has to be told
+       * rather than shown a row that is not there (ADR-0040). */
       if (created.outcome === 'deleted') return reply.code(409).send({ error: 'deleted' })
       /* 200 when the id was already stored: the same annotation, sent twice */
       return reply
@@ -262,7 +254,7 @@ export function registerReaderRoutes(
       )
       if (!updated) return reply.code(404).send({ error: 'not_found' })
       /* 200 with the stored row either way: a refused patch is not an error,
-       * it is the news that another device captured a newer edit (ADR-0078) */
+       * it is the news that another tab captured a newer edit (ADR-0078) */
       return { annotation: updated.annotation, applied: updated.applied }
     },
   )

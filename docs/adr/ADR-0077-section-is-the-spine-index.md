@@ -1,6 +1,6 @@
 # ADR-0077 — `section` is the spine index in both dialects
 
-**Status** Accepted · 2026-12-12 · amends ADR-0066
+**Status** Accepted · 2026-12-12 · amends ADR-0066 · the phone's derivation retired by ADR-0095
 
 **Context.** ADR-0066 said `fraction` and `section` "mean the same thing in both dialects",
 but only `fraction` did. The web writes `detail.section.current` from foliate, its spine index;

@@ -1,6 +1,6 @@
 # ADR-0067 — The Android release is signed in CI and publishes APK and AAB
 
-**Status** Accepted · 2026-12-11
+**Status** Superseded by ADR-0095 · 2026-12-11
 
 **Context.** A release is a `v*.*.*` tag (ADR-0054), and since ADR-0056 that tag also packages
 macOS and Windows. Android adds a constraint none of those have: the signing key is the app's

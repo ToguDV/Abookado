@@ -101,15 +101,14 @@ const INTERNAL = {
  */
 const ONE_HOME = [
   { probe: '| Route | Cookie | Answers |', home: 'docs/API.md', fact: 'the auth route table' },
-  { probe: 'Authorization: Bearer', home: 'docs/API.md', fact: "the wire's auth header" },
   { probe: "pragma('integrity_check')", home: 'docs/DEPLOYMENT.md', fact: 'the backup verification' },
   { probe: '## Known gaps', home: 'docs/ARCHITECTURE.md', fact: 'the numbered gap list' },
 ]
 
 /** Directories never walked: build output, installs, and generated native code. */
 const SKIP_DIRS = new Set(['node_modules', '.git', '.tmp', 'build'])
-const SKIP_PATHS = new Set(['mobile/android'])
-const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'mobile', 'electron', 'scripts', 'e2e']
+const SKIP_PATHS = new Set()
+const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'electron', 'scripts', 'e2e']
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.json', '.yml']
 
 const failures = []
@@ -570,19 +569,22 @@ const multipartFiles = SOURCE_ROOTS.flatMap((dir) =>
     )
 }
 
-// 7c. The auth table is what a third client codes against: `me` answers whoever
-// authenticated — the cookie or a device token — so the row has to say both, in
-// any spelling the document uses for them.
+// 7c. The auth table is what a third client codes against, and there is now exactly
+// one credential: the session cookie. The `me` row has to exist, and the table must
+// not sell the device bearer token ADR-0095 retired as something a client can send.
 {
   const row = /^\|\s*`?GET \/api\/auth\/me`?\s*\|.*$/m.exec(apiText)
   if (!row) fail('docs/API.md', 0, 'api-auth-me', 'the auth table has no `GET /api/auth/me` row')
-  else if (/bearer|ldt_/i.test(row[0])) checks++
+  else checks++
+
+  const retired = /Authorization: Bearer|ldt_|\/api\/auth\/device/i.exec(apiText)
+  if (!retired) checks++
   else
     fail(
       'docs/API.md',
-      lineAt(apiText, row.index),
+      lineAt(apiText, retired.index),
       'api-auth-me',
-      `the \`GET /api/auth/me\` row says ${JSON.stringify(row[0].trim())}; the route answers \`request.device ?? request.session\`, so a device token opens it — the row must name it, as the two \`devices\` rows do`,
+      `${JSON.stringify(retired[0])} is a device credential ADR-0095 retired: the guard authenticates the session cookie alone, so the document must not offer a bearer`,
     )
 }
 
@@ -716,8 +718,8 @@ const multipartFiles = SOURCE_ROOTS.flatMap((dir) =>
 
 // 7i. The PWA was retired (ADR-0064): a comment in the web client or the shell
 // that still sells the worker as what makes an offline open possible describes a
-// capability this client does not have. `mobile/` is excluded on purpose — that
-// client's offline store is real, so the sentence is true there (ADR-0065).
+// capability this client does not have — and since ADR-0095 there is no other
+// client whose offline store could make the sentence true.
 {
   const stale = ['a saved book still opens while the server is down', 'the worker is what makes']
   const webRoots = ['src', 'app', 'desktop', 'electron', 'shared']

@@ -1,7 +1,6 @@
 # ADR-0079 — The store knows its server, and change-server is not how a write is lost
 
-**Status** Accepted · 2026-12-13 · amends ADR-0065's *Change server*, makes ADR-0039's saved-book
-promise true, narrows gap 4 in `docs/ARCHITECTURE.md`
+**Status** Superseded by ADR-0095 · 2026-12-13
 
 **Context.** ADR-0065 decided that **Change server** resets the Android store, "because the rows
 belong to the server that minted them", and ADR-0073 made that reset safe against a write that was

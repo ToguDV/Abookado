@@ -1,6 +1,7 @@
 # ADR-0072 — Opening a book reads the position; a locator is listed by its text
 
-**Status** Accepted · 2026-12-11 · amends ADR-0023 and the cross-engine half of ADR-0066
+**Status** Accepted · 2026-12-11 · the locator half retired by ADR-0095 · amends ADR-0023 and the
+cross-engine half of ADR-0066
 
 **Context.** Two bugs came from the same missing step.
 
