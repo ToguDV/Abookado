@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { readFile, unlink } from 'node:fs/promises'
+import { readFile, rename, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -39,6 +39,7 @@ import {
   type BookPatch,
 } from './repository.ts'
 import { sendBookFile } from './file-response.ts'
+import { referencedPaths } from './orphans.ts'
 import { coverEtag, coverRendition } from './rendition.ts'
 import {
   absolutePath,
@@ -46,8 +47,8 @@ import {
   coverRelativePath,
   customCoverRelativePath,
   moveIntoPlace,
-  removeFiles,
   replaceBytes,
+  type RemoveFailure,
   type Storage,
 } from './storage.ts'
 
@@ -171,9 +172,48 @@ export function registerBookRoutes(
    * unlink cannot undo the request — but it must not pass for a clean one either:
    * the bytes are a blob no row names, and `npm run gc` is what reclaims it
    * (ADR-0075).
+   *
+   * A path is content-addressed, so a concurrent request can commit a row naming
+   * this very path while cleanup is pending. Candidates are therefore staged in
+   * `tmp/` first, the table is read again, and a path a row now names is put back
+   * before anything is unlinked — the same two-phase rule `reclaimOrphans` uses.
    */
   async function discardFiles(relatives: Array<string | null>): Promise<void> {
-    for (const failure of await removeFiles(storage, relatives)) {
+    const failures: RemoveFailure[] = []
+    const staged: Array<{ relative: string; staged: string }> = []
+
+    for (const relative of new Set(relatives.filter((value): value is string => Boolean(value)))) {
+      const stagedPath = join(storage.tmpDir, `discard-${randomUUID()}`)
+      try {
+        await rename(absolutePath(storage, relative), stagedPath)
+        staged.push({ relative, staged: stagedPath })
+      } catch (error) {
+        const code = errorCode(error)
+        /* a missing file is already the desired state */
+        if (code !== 'ENOENT') failures.push({ path: relative, code: code || 'unknown' })
+      }
+    }
+
+    const referenced = referencedPaths(db)
+    for (const entry of staged) {
+      if (referenced.has(entry.relative)) {
+        try {
+          await rename(entry.staged, absolutePath(storage, entry.relative))
+        } catch (error) {
+          failures.push({ path: entry.relative, code: errorCode(error) || 'unknown' })
+        }
+        continue
+      }
+
+      try {
+        await unlink(entry.staged)
+      } catch (error) {
+        const code = errorCode(error)
+        if (code !== 'ENOENT') failures.push({ path: entry.relative, code: code || 'unknown' })
+      }
+    }
+
+    for (const failure of failures) {
       app.log.warn({ path: failure.path, code: failure.code }, 'stored file left behind')
     }
   }
@@ -184,6 +224,12 @@ export function registerBookRoutes(
     async (request, reply) => {
       const { q, format, genre, needsReview, sort, limit } = request.query
       const after = request.query.cursor ? decodeCursor(request.query.cursor) : null
+
+      /* FTS5 treats an embedded NUL as the end of its query string: refuse it
+         consistently on both the trigram and the short-needle path */
+      if (q?.includes('\u0000')) {
+        return reply.code(400).send({ error: 'invalid_request' })
+      }
 
       /* a cursor the server did not mint points into an order that does not exist */
       if (request.query.cursor && !after) {

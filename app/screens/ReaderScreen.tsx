@@ -541,6 +541,13 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
          * page on screen stays the page on screen. */
         let selectionGeneration = 0
         let lastPageIdentity: string | null = null
+        /* The engine keeps settling on the page the book opened on after
+         * `init` resolves. Those relocates are not captures: remember the
+         * landing identity and ignore it until a relocate names another page
+         * (ADR-0072). The gate is one-time, so turning back to the opening
+         * page later still writes. */
+        let opening = false
+        let openingIdentity: string | null = null
 
         const onRelocate = (event: Event) => {
           const detail = (event as CustomEvent<FoliateRelocateDetail>).detail
@@ -573,7 +580,19 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           /* the opening relocate and the resume's own relocate are not a
            * position the owner moved to; writing one with a fresh capture is
            * how a reader overwrites the other device's newer row */
-          if (progressArmed.current) {
+          let capture = progressArmed.current
+          if (!capture && opening) {
+            if (openingIdentity === null) {
+              /* no relocate landed before `init` resolved: the first one after
+               * it is the landing */
+              openingIdentity = pageIdentity
+            } else if (openingIdentity !== pageIdentity) {
+              opening = false
+              progressArmed.current = true
+              capture = true
+            }
+          }
+          if (capture) {
             /* the chapter's resource as foliate names it, relative to the zip
              * root. `section` is a derived ordinal on the phone, so a spine
              * item its positions list does not report shifts it; the href names
@@ -862,11 +881,15 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
         applyReaderSettings(mounted, settingsRef.current, fixed)
         setChapters(toChapters(mounted.book?.toc ?? []))
 
-        /* A saved CFI is only valid inside this book; resolve before trusting it. */
+        /* A saved CFI is only valid inside this book; resolve before trusting it.
+         * `resolveNavigation` is not an oracle: index -1 names a spine item
+         * this book does not have, so only a real position may be resumed
+         * (ADR-0022, ADR-0024). */
         let lastLocation: string | undefined
         if (savedProgress?.cfi) {
           try {
-            if (mounted.resolveNavigation(savedProgress.cfi)) lastLocation = savedProgress.cfi
+            const resolved = mounted.resolveNavigation(savedProgress.cfi)
+            if (resolved && resolved.index >= 0) lastLocation = savedProgress.cfi
           } catch {
             lastLocation = undefined
           }
@@ -880,8 +903,10 @@ export function ReaderScreen({ bookId, onClose }: { bookId: number; onClose: () 
           releaseFoliateView(mounted)
           return
         }
-        /* the resume has landed; a relocate from here on is a real move */
-        progressArmed.current = true
+        /* `init` has landed, but the engine settles with a few more relocates
+         * for that same page; arm on the first relocate that actually moves */
+        opening = true
+        openingIdentity = lastPageIdentity
         setPhase('ready')
       } catch (failure) {
         if (disposed || controller.signal.aborted) {

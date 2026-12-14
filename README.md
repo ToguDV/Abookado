@@ -59,7 +59,7 @@ npm run check:tokens  # token guard (runs as part of build)
 terminal — a `tsx watch` still holding `:8787`, or a Vite whose port is taken.
 The **app** (`/`) is the library; the **sheet** lives at `/components`, so the visual contract
 stays browsable without being the product. Credentials and sessions live in `data/library.db`
-(git-ignored); rotate the password with `npm run auth:create --reset`, which revokes every open
+(git-ignored); rotate the password with `npm run auth:create -- --reset`, which revokes every open
 session.
 
 Production runs the API with `NODE_ENV=production npm run start` behind a reverse proxy, with
@@ -287,7 +287,7 @@ drawn for. Read ADR-0029 (which supersedes ADR-0028) before bringing a second la
 | `TableOfContents` | `components/TableOfContents.tsx` | `chapters`, `currentId`, `onSelect`, `collapsible`, `title` |
 | `ReaderSettings` | `components/ReaderSettings.tsx` | `value` (`pageSwipe`: `steady`/`sensitive`), `onChange`, `presets`, `variant` (`text`/`pdf`) |
 | `AnnotationsPanel` | `components/AnnotationsPanel.tsx` | `annotations`, `filter`, `onFilter`, `onJump`, `onEdit`, `onDelete`, `emptyDescription` |
-| `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation` (`pending` marks one made on this device and not yet in the library: it carries a badge, offers no Edit and reduces Delete to dropping the queue entry), `onJump`, `onEdit`, `onDelete` |
+| `AnnotationCard` | `components/AnnotationsPanel.tsx` | `annotation`, `onJump`, `onEdit`, `onDelete` |
 | `PreviewSheet` | `components/PreviewSheet.tsx` | `book`, `compact`, `onClose`, `onExpand`, `keyboard` |
 | `PreviewModal` | `components/PreviewModal.tsx` | `book`, `onClose` |
 | `Button` | `components/Button.tsx` | `variant`, `icon` |
@@ -368,7 +368,7 @@ docs/
   BACKLOG.md              what is left, ordered by return
   adr/                    ADR-####-<slug>.md, one file per decision
 .github/
-  workflows/ci.yml        path-scoped checks: build when code changed, links when docs changed
+  workflows/ci.yml        path-scoped checks: build when code changed, docs when docs or their sources changed
   workflows/release.yml   on a v*.*.* tag: version guard, then the three desktop packaging legs, one SHA256SUMS, GitHub Release
   PULL_REQUEST_TEMPLATE.md
 AGENTS.md                 the entry point for coding agents
@@ -381,10 +381,10 @@ Each job runs only when it has something to say: `changes` diffs the branch agai
 
 | Job | Runs when | Does |
 | --- | --- | --- |
-| `build` | `src/`, `app/`, `server/`, `shared/`, `public/`, `e2e/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `playwright.config.ts`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → e2e types → server tests → `vite build` → `build:server` (the bundle the image runs), one step per invariant |
+| `build` | `src/`, `app/`, `server/`, `shared/`, `desktop/`, `public/`, `e2e/`, `components/`, `scripts/`, `index.html`, `tailwind.config.js`, `postcss.config.js`, `tsconfig*.json`, `playwright.config.ts`, `vite.config.ts`, `package.json`, `package-lock.json` or a workflow changed | `npm ci` → token guard → client types → server types → e2e types → server tests → `vite build` → `build:server` (the bundle the image runs), one step per invariant |
 | `smoke` | the same as `build` | Chromium via `npx playwright install --with-deps` (cached on the lockfile) → `npm run test:smoke`: the real API, Vite and the engine open a generated EPUB and a generated PDF, and the sheet at `/components` renders every specimen its registry lists, traps a dialog's keyboard and swaps the theme variables. Traces are uploaded when it fails |
-| `docs` | any `*.md` changed, or `package.json`, `src/catalog/sections.ts` or `scripts/check-docs.mjs` changed | `node scripts/check-links.mjs`, then `npm run check:docs`: the ADR index over `docs/adr/`, each row's title, date and status read against its own file, every `ADR-####` citation, the specimen, section and component counts read from the registry and the `README.md` table, the budgets, the documented commands and the facts that must have one home. Both are dependency-free, a few seconds |
-| `desktop` | `electron/`, `shared/desktop.ts`, `electron-builder.yml`, `desktop/`, `src/`, `tailwind.config.js`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
+| `docs` | any `*.md` changed, or `package.json`, `.github/workflows/` or any file under `src/`, `app/`, `server/`, `shared/`, `electron/`, `desktop/`, `scripts/` or `e2e/` changed | `node scripts/check-links.mjs`, then `npm run check:docs`: the ADR index over `docs/adr/`, each row's title, date and status read against its own file, every `ADR-####` citation, the specimen, section and component counts read from the registry and the `README.md` table, the budgets, the documented commands and the facts that must have one home. Both are dependency-free, a few seconds |
+| `desktop` | `electron/`, `shared/desktop.ts`, `shared/serverAddress.ts`, `electron-builder.yml`, `desktop/`, `src/`, `e2e/`, `scripts/`, `tailwind.config.js`, `vite.config.ts`, `vite.desktop.config.ts`, `tsconfig*.json`, `package*.json` or a workflow changed | the Chromium system libraries and Xvfb → `npm ci` → `npm run desktop:assets` → shell types (`tsc -p tsconfig.electron.json`) → `tsx --test electron/*.test.ts` (the address, probe, policy and asset tables) → `npm run desktop:bundle` → `vite build` → `xvfb-run npm run desktop:smoke`, which opens a window and reads its title back with `xwininfo`. Nothing is packaged here: `release.yml` builds the `deb`, AppImage, `dmg` and NSIS installer when a `v*.*.*` tag is pushed |
 | `docker` | anything the image or the smoke depends on — the `docker` pattern in `ci.yml` | `docker compose build` and up, the throwaway credential, then `scripts/docker-smoke.sh` against the container |
 
 The workflow has no `paths:` filter on purpose: a check that never runs cannot report, so the

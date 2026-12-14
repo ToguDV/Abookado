@@ -36,7 +36,7 @@ const RULES = [
  * property that paints one.
  */
 const HEX_IN_COLOUR =
-  /(?:color|background(?:-?color|-?image)?|border(?:-?\w+)?|fill|stroke|box-?shadow|text-?shadow|caret-?color|stop-?color|flood-?color)\s*[:=][^;\n]*?(?<!url\()#[0-9A-Fa-f]{3,8}\b/g
+  /(?:color|background(?:-?color|-?image)?|border(?:-?\w+)?|fill|stroke|box-?shadow|text-?shadow|caret-?color|stop-?color|flood-?color)['"]?\s*[:=][^;\n]*?(?<!url\()#[0-9A-Fa-f]{3,8}\b/gi
 
 /*
  * Reading themes are objects, like covers and spines: the preview a reader
@@ -55,7 +55,7 @@ function walk(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) return walk(path)
-    return /\.(tsx?|css)$/.test(entry.name) ? [path] : []
+    return /\.(tsx?|css|html)$/.test(entry.name) ? [path] : []
   })
 }
 

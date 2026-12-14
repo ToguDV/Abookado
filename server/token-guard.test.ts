@@ -136,3 +136,29 @@ test('a token read through rgb() is a reader token', () => {
   )
   assert.equal(status, 0, output)
 })
+
+/* ------------------------------------------------- camelCase inline style -- */
+
+test('a camelCase inline style hex in a .tsx fails the guard', () => {
+  const lines = [
+    `style={{ backgroundColor: '#fff' }}`,
+    `style={{ boxShadow: '0 0 0 #fff' }}`,
+    `style={{ backgroundImage: 'linear-gradient(#fff,#000)' }}`,
+    `style={{ textShadow: '0 0 0 #fff' }}`,
+    `style={{ 'background-color': '#fff' }}`,
+  ]
+  for (const line of lines) {
+    const { status, output } = runGuard(probe(line))
+    assert.equal(status, 1, `${line}\n${output}`)
+    assert.match(output, /inline hex/)
+  }
+})
+
+/* --------------------------------------------------- nested html targets -- */
+
+test('an html file under desktop is scanned like the top-level entries', () => {
+  const { status, output } = runGuard({
+    'desktop/index.html': '<div class="text-[13px]">x</div>\n',
+  })
+  assert.equal(status, 1, output)
+})

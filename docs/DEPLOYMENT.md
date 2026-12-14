@@ -81,16 +81,18 @@ the one to use.
 ```bash
 docker compose stop api
 docker run --rm -v library_library-data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/library.tgz -C /data library.db books covers
+  sh -c 'cp /data/library.db /data/backup.db && tar czf /backup/library.tgz -C /data backup.db books covers; rm -f /data/backup.db'
 docker compose start api
 ```
 
 ### Restore
 
-The archive is the library: the database it carries, plus the `books/` and `covers/` the volume
-already holds. A restore replaces the database and keeps those files — a book's bytes are addressed
-by their own digest, and a cover is a whole file under a name that survives a rewrite — so the ones
-on disk are the bytes the restored rows name.
+The archive is the library: the database it carries, plus the `books/` and `covers/` from the same
+snapshot. A restore replaces the database and extracts those files with it — a book deleted after
+the snapshot no longer has its bytes on the volume, and a cover replaced or capped since then moved
+to a new path while the old one was unlinked — so the restored rows name the bytes the archive
+holds, not whatever the volume happens to carry now. Files added after the snapshot stay on the
+volume as orphans, and `npm run gc -- --delete` reclaims them.
 
 ```bash
 # 1. nothing may be writing while the database is swapped
@@ -102,7 +104,7 @@ docker compose stop api
 #    so the restored database starts without one. The `chown` is to the image's
 #    own user, because `tar` run as root restores the archive's ownership
 docker run --rm --user root -v library_library-data:/data -v "$PWD":/backup:ro library-api sh -c '
-  tar xzf /backup/library.tgz -C /data backup.db &&
+  tar xzf /backup/library.tgz -C /data backup.db books covers &&
   rm -f /data/library.db /data/library.db-wal /data/library.db-shm &&
   mv /data/backup.db /data/library.db &&
   chown node:node /data/library.db'
@@ -110,13 +112,13 @@ docker run --rm --user root -v library_library-data:/data -v "$PWD":/backup:ro l
 docker compose start api
 ```
 
-`books/` and `covers/` are not extracted on purpose: the volume's files stay as they are. Onto an
-empty volume, drop the member name to unpack them too — a book is named by the digest of its own
-bytes, so restoring them beside the database is the same bytes rather than a merge.
+The archive's `backup.db`, `books/` and `covers/` are extracted together, so the database and the
+files its rows name come from the same snapshot; `tar` overwrites the paths it carries and leaves
+newer files alone for `npm run gc -- --delete` to reclaim.
 
 Then verify: `docker compose ps` healthy (the image's own healthcheck), `/api/health` answering, and
 one book open — its shelf entry and its pages come from the restored database, its bytes from the
-files that were never moved.
+snapshot's `books/` and `covers/`.
 
 ### Durability
 
@@ -149,7 +151,7 @@ networks:
 | Field | Value |
 | --- | --- |
 | Domain Names | `library.example.com` |
-| Forward Hostname / IP | `library` — the service name on the shared network |
+| Forward Hostname / IP | `api` — the service name on the shared network |
 | Forward Port | `8787` |
 | Websockets Support | off — nothing here upgrades |
 | Block Common Exploits | on |

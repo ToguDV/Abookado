@@ -7,7 +7,7 @@ import { openPdfRange } from './reader/range'
  * picture is drawn where it is opened: in the browser, with no dependency and
  * no rasteriser on the VPS. The bytes land in the book's own image slot through
  * the route ADR-0044 already ships, which means the shelf, the drawer, the
- * worker's cover cache and Remove image all work unchanged.
+ * browser's HTTP cover cache and Remove image all work unchanged.
  */
 
 /** Where the pinned renderer and its assets live, as `public/` paths. */

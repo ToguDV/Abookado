@@ -29,9 +29,10 @@
  *
  * Deliberately dependency-free — `node:` imports only — because the `docs` CI job runs
  * it without `npm ci`. It is not part of `npm run build`: the build job runs on code
- * changes and this job on Markdown — plus the three inputs that are not Markdown: the
- * script table in `package.json`, the registry it counts and this file. The guard needs
- * the source tree, which the docs job checks out anyway.
+ * changes and this job on Markdown plus every non-Markdown input the guard reads — the
+ * source tree, the workflows, the script table in `package.json`, the registry it counts
+ * and the checker scripts. The guard needs the source tree, which the docs job checks out
+ * anyway.
  *
  * Every failure names the file and the rule, and any failure is a non-zero exit. A budget is
  * fixed in the file; a canary that has moved is fixed by deciding where the fact lives.
@@ -108,7 +109,7 @@ const ONE_HOME = [
 /** Directories never walked: build output, installs, and generated native code. */
 const SKIP_DIRS = new Set(['node_modules', '.git', '.tmp', 'build'])
 const SKIP_PATHS = new Set()
-const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'electron', 'scripts', 'e2e']
+const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'electron', 'scripts', 'e2e', 'desktop']
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.json', '.yml']
 
 const failures = []
@@ -722,22 +723,24 @@ const multipartFiles = SOURCE_ROOTS.flatMap((dir) =>
 // client whose offline store could make the sentence true.
 {
   const stale = ['a saved book still opens while the server is down', 'the worker is what makes']
-  const webRoots = ['src', 'app', 'desktop', 'electron', 'shared']
+  const staleClaim = /service worker|worker's (?:cover )?cache|worker claims|no worker registers/i
+  const retirement = /\bretired\b|\bsuperseded\b|ADR-0064|ADR-0095/i
   let found = 0
-  for (const dir of webRoots) {
+  for (const dir of SOURCE_ROOTS) {
     for (const path of walk(dir, (candidate) => /\.(ts|tsx)$/.test(candidate))) {
-      const text = read(path)
-      for (const phrase of stale) {
-        const at = text.indexOf(phrase)
-        if (at === -1) continue
+      const lines = read(path).split('\n')
+      lines.forEach((line, index) => {
+        if (retirement.test(line)) return
+        const phrase = stale.find((candidate) => line.includes(candidate)) ?? line.match(staleClaim)?.[0]
+        if (!phrase) return
         found++
         fail(
           path,
-          lineAt(text, at),
+          index + 1,
           'source-worker',
           `"${phrase}" describes the service worker ADR-0064 retired — the web client is online-only, and this comment is the reason a reader believes otherwise`,
         )
-      }
+      })
     }
   }
   if (found === 0) checks++

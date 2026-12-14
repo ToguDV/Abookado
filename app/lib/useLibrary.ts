@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  genreLabel,
   type BookFormat,
   type BookSummary,
   type Genre,
@@ -33,20 +32,20 @@ export type LibraryQuery = {
  * The fields and the folding the server's `q` searches, over one book. It is the
  * client's copy of that rule, kept for `add`, which must decide locally whether
  * a freshly imported book belongs on the shelf the server is showing.
- * The hyphen spelling is part of it: the server reads `Body-Mind-Spirit` for
- * "body mind", so the copy must not be stricter than the query (ADR-0039).
+ * The server keeps title, authors and tags in separate columns joined with
+ * newlines (`book_search`), so a typed phrase cannot cross a field boundary; the
+ * copy must not be looser than that. The hyphen spelling is part of it: the
+ * server reads `Body-Mind-Spirit` for "body mind" (ADR-0039, ADR-0046).
  */
-function searchableText(book: BookSummary): string {
-  const spellings = (value: string) => [value, value.replaceAll('-', ' ')]
+function searchableColumns(book: BookSummary): string[] {
+  const tags = [...book.subjects, ...(book.genres ?? [])]
 
-  return foldForSearch(
-    [
-      book.title,
-      ...book.authors,
-      ...book.subjects.flatMap(spellings),
-      ...(book.genres ?? []).flatMap((name) => [...spellings(name), genreLabel(name)]),
-    ].join(' '),
-  )
+  return [
+    foldForSearch(book.title),
+    book.authors.map(foldForSearch).join('\n'),
+    tags.map(foldForSearch).join('\n'),
+    tags.map((tag) => foldForSearch(tag).replaceAll('-', ' ')).join('\n'),
+  ]
 }
 
 /** Exactly the set `GET /api/books` would answer for this query, over one book. */
@@ -57,7 +56,7 @@ export function matchesQuery(book: BookSummary, query: LibraryQuery): boolean {
   if (query.needsReview === false && book.needsReview) return false
 
   const needle = foldForSearch(query.q)
-  return !needle || searchableText(book).includes(needle)
+  return !needle || searchableColumns(book).some((column) => column.includes(needle))
 }
 
 /** One book written where it sits, in a list the caller already holds. */
@@ -153,6 +152,14 @@ export function useLibrary({
         return
       }
 
+      /* a page the server did not answer is an error, not the shelf's
+         previous page under the new filter label (ADR-0039) */
+      setBooks(null)
+      setRail([])
+      setTotal(0)
+      setTotalBytes(0)
+      setFacets([])
+      setCursor(null)
       setError(libraryErrorMessage(failure))
     } finally {
       if (id === requestId.current) setLoading(false)

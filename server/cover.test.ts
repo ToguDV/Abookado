@@ -5,6 +5,8 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -419,6 +421,64 @@ test('a refused write does not unlink bytes the winning row names', async () => 
   assert.deepEqual(storedCovers(dir), [basename(stored.custom_cover_path)])
 
   await app.close()
+})
+
+test('a stale cover write never unlinks the picture a concurrent upload commits', async () => {
+  const { app, db, dir, cookie } = coverSetup()
+  const book = await importBareBook(app, cookie)
+
+  const originalUnlink = fsp.unlink
+  let release!: () => void
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let reached!: () => void
+  const reachedUnlink = new Promise<void>((resolve) => {
+    reached = resolve
+  })
+  let pending = true
+  fsp.unlink = (async (...args: Parameters<typeof originalUnlink>) => {
+    if (pending) {
+      pending = false
+      reached()
+      await released
+    }
+    return originalUnlink(...args)
+  }) as typeof fsp.unlink
+  syncBuiltinESMExports()
+
+  try {
+    /* stale write expects version 1 while the row is at 0; both upload the
+       same image, so both name the same content-addressed path */
+    const stale = putCover(app, cookie, book.id, TINY_GIF, 1)
+    await reachedUnlink
+
+    const current = await putCover(app, cookie, book.id, TINY_GIF, 0)
+    assert.equal(current.statusCode, 200)
+    release()
+
+    const late = await stale
+    assert.equal(late.statusCode, 409)
+    assert.equal((late.json() as { error: string }).error, 'cover_conflict')
+
+    const stored = coverWrite(db, book.id)
+    assert.ok(stored.custom_cover_path)
+    assert.equal(stored.cover_version, 1)
+    assert.ok(existsSync(join(dir, stored.custom_cover_path)), 'the winning row still has its cover')
+
+    const served = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/cover`,
+      headers: { cookie },
+    })
+    assert.equal(served.statusCode, 200)
+    assert.ok(served.rawPayload.equals(TINY_GIF))
+  } finally {
+    release()
+    fsp.unlink = originalUnlink
+    syncBuiltinESMExports()
+    await app.close()
+  }
 })
 
 test('a cover write carrying the current version replaces the image it displaced', async () => {

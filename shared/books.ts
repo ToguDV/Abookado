@@ -92,9 +92,9 @@ export type BookSummary = {
   hasCover: boolean
   /**
    * Which jacket the cover route answers with, `0` being the one imported from
-   * the file. The client puts it in the URL because a service worker may cache
-   * a cover forever under one address: a replaced image has to be a new one
-   * (ADR-0044).
+   * the file. The client puts it in the URL because a browser may hold a cover
+   * in its HTTP cache (private, max-age=86400, ETag-revalidated) under one
+   * address: a replaced image has to be a new one (ADR-0044).
    */
   coverVersion: number
   /** The jacket on screen is the owner's image, not the file's cover. */

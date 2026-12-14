@@ -160,6 +160,12 @@ test('one generator writes every desktop icon, and no install surface', () => {
   assert.doesNotMatch(icons, /public\/icons/)
 })
 
+test('the dev loop resolves the Electron binary through path.txt', () => {
+  const dev = read('scripts/desktop-dev.mjs')
+  assert.match(dev, /node_modules\/electron\/path\.txt/)
+  assert.doesNotMatch(dev, /['"`]node_modules\/electron\/dist\/electron['"`]/)
+})
+
 test('each OS has its own build script, named after its target', () => {
   const { scripts } = JSON.parse(read('package.json')) as { scripts: Record<string, string> }
   assert.match(scripts['desktop:build'], /electron-builder --linux deb appimage/)

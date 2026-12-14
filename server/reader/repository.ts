@@ -137,6 +137,7 @@ export function saveProgress(
        values (?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(book_id) do update set
          cfi = excluded.cfi,
+         dialect = 'cfi',
          fraction = excluded.fraction,
          section = excluded.section,
          href = excluded.href,
@@ -317,6 +318,7 @@ export function createAnnotation(
        on conflict(id) do update set
          kind = excluded.kind,
          cfi = excluded.cfi,
+         dialect = 'cfi',
          excerpt = excluded.excerpt,
          note = excluded.note,
          color = excluded.color,

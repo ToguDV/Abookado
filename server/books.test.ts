@@ -792,6 +792,103 @@ test('a failed insert leaves the bytes a committed row already owns', async () =
   await app.close()
 })
 
+test('deleting a book never unlinks bytes a re-import committed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-delete-race-'))
+  dirs.push(dir)
+
+  const bytes = Buffer.from('the book bytes')
+  const hash = createHash('sha256').update(bytes).digest('hex')
+  const path = bookRelativePath(hash, 'epub')
+  mkdirSync(dirname(join(dir, path)), { recursive: true })
+  writeFileSync(join(dir, path), bytes)
+
+  const db = openDatabase(':memory:')
+  const config = loadConfig({
+    databasePath: ':memory:',
+    dataDir: dir,
+    cookieSecure: false,
+    sessionTtlMs: 60_000,
+  })
+  upsertOwner(db, USERNAME, PASSWORD)
+  const { token } = createSession(db, 1, config.sessionTtlMs)
+
+  const first = insertBook(db, {
+    title: 'Again',
+    authors: [],
+    format: 'epub',
+    path,
+    size: bytes.length,
+    hash,
+    originalName: 'again.epub',
+    language: null,
+    coverPath: null,
+    coverMime: null,
+    titleSource: 'file',
+    subjects: [],
+    genres: [],
+  })
+
+  /* A second POST of the same bytes commits its row immediately after the
+     delete's transaction returns, while the delete's cleanup is still pending. */
+  let reimported = false
+  const racing = new Proxy(db, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target)
+      if (typeof value !== 'function') return value
+      if (property !== 'transaction') return value.bind(target)
+
+      return (fn: (...args: never[]) => unknown) => {
+        const run = target.transaction(fn)
+        return (...args: never[]) => {
+          const result = (run as (...values: never[]) => unknown)(...args)
+          if (!reimported) {
+            reimported = true
+            insertBook(db, {
+              title: 'Again (re-import)',
+              authors: [],
+              format: 'epub',
+              path,
+              size: bytes.length,
+              hash,
+              originalName: 'again.epub',
+              language: null,
+              coverPath: null,
+              coverMime: null,
+              titleSource: 'file',
+              subjects: [],
+              genres: [],
+            })
+          }
+          return result
+        }
+      }
+    },
+  }) as Db
+
+  const app = buildApp({ db: racing, config })
+  const cookie = `library_session=${token}`
+  const response = await app.inject({
+    method: 'DELETE',
+    url: `/api/books/${first.id}`,
+    headers: { cookie },
+  })
+  assert.equal(response.statusCode, 204)
+
+  const rows = db.prepare('select id, path from book').all() as Array<{ id: number; path: string }>
+  assert.equal(rows.length, 1, 'the re-imported row exists')
+  assert.equal(rows[0].path, path)
+  assert.ok(existsSync(join(dir, path)), 'the re-imported row still has its bytes')
+
+  const file = await app.inject({
+    method: 'GET',
+    url: `/api/books/${rows[0].id}/file`,
+    headers: { cookie },
+  })
+  assert.equal(file.statusCode, 200)
+  assert.ok(file.rawPayload.equals(bytes))
+  await app.close()
+})
+
 test('a file without metadata keeps a title from its name and asks for review', async () => {
   const { app, cookie } = setup()
 
@@ -1283,6 +1380,31 @@ test('serves the imported file whole, by range and with an entity tag', async ()
   })
   assert.equal(missing.statusCode, 404)
 
+  await app.close()
+})
+
+test('a weak If-Range validator gets the whole file', async () => {
+  const { app, cookie } = setup()
+  const epub = buildEpub({ title: 'Weak Range', authors: ['A. Writer'] })
+  const uploaded = await upload(app, cookie, 'weak-range.epub', epub)
+  const { book } = uploaded.json() as UploadBookResponse
+
+  const whole = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie },
+  })
+  assert.equal(whole.statusCode, 200)
+  const etag = whole.headers.etag as string
+
+  const weak = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/file`,
+    headers: { cookie, range: 'bytes=0-9', 'if-range': `W/${etag}` },
+  })
+  assert.equal(weak.statusCode, 200)
+  assert.equal(weak.headers['content-range'], undefined)
+  assert.ok(weak.rawPayload.equals(epub))
   await app.close()
 })
 

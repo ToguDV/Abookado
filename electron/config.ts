@@ -12,7 +12,8 @@
  *   address in a BrowserWindow that holds a saved login is an exfiltration
  *   path, not a typo, and `new URL()` alone accepts all three.
  * - **The origin root.** The client asks for absolute `/api/…` paths and the
- *   worker claims `/` (ADR-0031), so a library served under a sub-path would
+ *   built bundle requests its assets from `/` as well (the web client is one
+ *   plain online page, ADR-0064), so a library served under a sub-path would
  *   half-work. It is refused with a message that says why, because "it loads
  *   and then every request 404s" is worse than "that address has a folder in
  *   it".
@@ -151,7 +152,7 @@ export function parseOrigin(raw: string): Origin {
       /* a scheme and a port out of range is the owner's number, not an
          unreadable address — the URL parser throws before it can say which
          (ADR-0069) */
-      const written = /:\/\/[^/?#]*:(\d{1,5})(?:[/?#]|$)/.exec(trimmed)?.[1]
+      const written = /:\/\/[^/?#]*:(\d+)(?:[/?#]|$)/.exec(trimmed)?.[1]
       if (written !== undefined && (Number(written) < 1 || Number(written) > 65535)) {
         throw new OriginError({ kind: 'port' })
       }
@@ -162,7 +163,7 @@ export function parseOrigin(raw: string): Origin {
 
   /* the same question for a `host:port` that parsed as a scheme: `nas:70000`
      is a port, and the sentence has to be about the port */
-  if (!isWebScheme(url) && /^[0-9]{1,5}$/.test(url.pathname.replace(/^\//, ''))) {
+  if (!isWebScheme(url) && /^[0-9]+$/.test(url.pathname.replace(/^\//, ''))) {
     const written = Number(url.pathname.replace(/^\//, ''))
     if (!trimmed.includes('://') && (written < 1 || written > 65535)) {
       throw new OriginError({ kind: 'port' })
@@ -197,6 +198,9 @@ export function parseOrigin(raw: string): Origin {
   if (!isWebScheme(url)) {
     throw new OriginError({ kind: 'unsupported-scheme', scheme: schemeOf(url) })
   }
+  /* `new URL('http://host:0')` parses with port `0`, which is outside the
+     range the refusal states (ADR-0069) */
+  if (url.port === '0') throw new OriginError({ kind: 'port' })
   if (url.hostname === '') throw new OriginError({ kind: 'no-host' })
   if (url.username !== '' || url.password !== '') throw new OriginError({ kind: 'credentials' })
   /* a query or a fragment the URL parser kept is a page, not an origin. An
