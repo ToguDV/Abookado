@@ -53,6 +53,7 @@ test('the docs job runs for every non-Markdown input the docs guard reads', () =
     'scripts/check-docs.mjs',
     'e2e/app.spec.ts',
     'desktop/ConnectScreen.tsx',
+    'public/vendor/foliate-js/paginator.js',
   ]
   for (const path of inputs) {
     assert.match(path, docs, `docs filter must match ${path}`)
@@ -67,6 +68,11 @@ test('the desktop filter matches the suites, scripts and configs its job runs', 
     'scripts/electron-build.mjs',
     'vite.config.ts',
     'shared/serverAddress.ts',
+    'app/screens/LibraryScreen.tsx',
+    'app/main.tsx',
+    'index.html',
+    'components/index.html',
+    'public/vendor/foliate-js/paginator.js',
   ]
   for (const path of inputs) {
     assert.match(path, desktop, `desktop filter must match ${path}`)

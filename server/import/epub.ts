@@ -33,7 +33,7 @@ export function readEpubMetadata(path: string): ExtractedMetadata {
     const opfBytes = readZipEntry(archive, opfPath, LIMITS.opf)
     if (!opfBytes) return emptyMetadata()
 
-    const document = parseXml(opfBytes.toString('utf8'))
+    const document = parseXml(decodeXml(opfBytes))
     const metadata: ExtractedMetadata = {
       title: firstField(document, 'title'),
       authors: allFields(document, 'creator'),
@@ -64,9 +64,15 @@ export function readEpubMetadata(path: string): ExtractedMetadata {
 }
 
 function findOpfPath(archive: ReturnType<typeof openZip>): string | null {
-  const container = readZipEntry(archive, 'META-INF/container.xml', LIMITS.container)
+  /* an unreadable container is like a missing one: try the archive's first OPF */
+  let container: Buffer | null
+  try {
+    container = readZipEntry(archive, 'META-INF/container.xml', LIMITS.container)
+  } catch {
+    container = null
+  }
   if (container) {
-    const rootfile = findFirst(parseXml(container.toString('utf8')), 'rootfile')
+    const rootfile = findFirst(parseXml(decodeXml(container)), 'rootfile')
     const declared = rootfile?.attrs['full-path']
     if (declared) {
       const safe = safeZipPath(declared)
@@ -75,6 +81,30 @@ function findOpfPath(archive: ReturnType<typeof openZip>): string | null {
   }
 
   return [...archive.entries.keys()].find((name) => name.toLowerCase().endsWith('.opf')) ?? null
+}
+
+function decodeXml(bytes: Buffer): string {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(bytes.subarray(2))
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(bytes.subarray(2))
+    }
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3))
+  }
+  /* XML 1.0 requires a BOM for UTF-16, but real files sometimes omit it */
+  if (bytes.length >= 4) {
+    if (bytes[0] === 0x3c && bytes[1] === 0x00 && bytes[2] === 0x3f && bytes[3] === 0x00) {
+      return new TextDecoder('utf-16le').decode(bytes)
+    }
+    if (bytes[0] === 0x00 && bytes[1] === 0x3c && bytes[2] === 0x00 && bytes[3] === 0x3f) {
+      return new TextDecoder('utf-16be').decode(bytes)
+    }
+  }
+  return bytes.toString('utf8')
 }
 
 function metadataNode(document: XmlNode): XmlNode | null {

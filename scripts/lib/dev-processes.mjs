@@ -59,10 +59,11 @@ export function findDevProcesses({ root, ports = DEV_PORTS }) {
     if (shape && runsIn(pid, root)) found.set(pid, describe(command))
   }
 
-  /* a port that is taken is a process this exists to stop, whether or not its
-     command line looks like ours — a `npm start` in production mode, say */
+  /* a port that is taken in this checkout is a process this exists to stop,
+     whether or not its command line looks like ours — a `npm start` in
+     production mode, say */
   for (const pid of listenersOn(ports)) {
-    if (protected_.has(pid) || found.has(pid)) continue
+    if (protected_.has(pid) || found.has(pid) || !runsIn(pid, root)) continue
     found.set(pid, `${describe(readCommand(pid))} (listening)`)
   }
 

@@ -272,6 +272,10 @@ test('a_port_the_field_cannot_mean_gets_the_port_sentence', () => {
     'https://library.example:0',
     'library.example:999999',
     'library.example:70000',
+    '192.168.1.10:70000',
+    '192.168.1.10:999999',
+    '127.0.0.1:70000',
+    '[::1]:70000',
   ]) {
     assert.equal(refusal(raw).reason.kind, 'port', raw)
     assert.equal(refusal(raw).message(), 'A port has to be a number between 1 and 65535.')

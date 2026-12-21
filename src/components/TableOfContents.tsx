@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { cn } from '../lib/cn'
 import { EmptyState } from './EmptyState'
 import { IconButton } from './Button'
@@ -58,6 +58,7 @@ export function TableOfContents({
   className?: string
 }) {
   const tree = buildTree(chapters)
+  const baseId = useId()
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(parentIds(tree)))
 
   const toggle = (id: string) => {
@@ -87,6 +88,7 @@ export function TableOfContents({
     const open = expanded.has(node.id)
     const hasChildren = node.children.length > 0
     const progress = Math.min(1, Math.max(0, node.progress ?? 0))
+    const listId = `${baseId}-${node.id}`
 
     return (
       <li key={node.id}>
@@ -126,6 +128,8 @@ export function TableOfContents({
               label={open ? `Collapse ${node.title}` : `Expand ${node.title}`}
               size="sm"
               className="shrink-0"
+              aria-expanded={open}
+              aria-controls={listId}
               onClick={() => toggle(node.id)}
             >
               <ChevronDown
@@ -138,7 +142,7 @@ export function TableOfContents({
         </div>
 
         {hasChildren && (
-          <ul className="collapse-grid" data-open={collapsible ? open : true}>
+          <ul id={listId} className="collapse-grid" data-open={collapsible ? open : true}>
             <li className="min-h-0 overflow-hidden">
               <ul className="mt-0.5 space-y-0.5 border-l border-line pl-2">
                 {node.children.map(renderNode)}

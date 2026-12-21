@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '../lib/cn'
 import { useControllableState } from '../lib/useControllableState'
+import { useFocusTrap } from '../lib/useFocusTrap'
 
 export type PopoverPlacement =
   | 'bottom-start'
@@ -46,7 +47,6 @@ export function Popover({
   const panelRef = useRef<HTMLDivElement>(null)
   const panelId = useId()
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
-  const focusedRef = useRef(false)
 
   const focusTrigger = useCallback(() => {
     triggerRef.current?.querySelector<HTMLElement>(focusableSelector)?.focus()
@@ -108,60 +108,22 @@ export function Popover({
     }
   }, [open, placement])
 
-  /* focus once the panel is visible (a hidden panel cannot take focus) */
-  useEffect(() => {
-    if (!open) {
-      focusedRef.current = false
-      return
-    }
-    if (focusedRef.current || !position) return
-    const panel = panelRef.current
-    const focusTarget = panel?.querySelector<HTMLElement>('[data-autofocus]') ?? panel
-    focusTarget?.focus()
-    focusedRef.current = true
-  }, [open, position])
+  /* the shared trap activates once the panel is measured and visible */
+  useFocusTrap(panelRef, open && position !== null, () => close())
 
-  /* Escape, outside click and (optionally) focus trap */
+  /* outside click closes and returns focus to the trigger through the trap */
   useEffect(() => {
     if (!open) return
 
-    const panel = panelRef.current
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        close()
-        return
-      }
-      if (!panel || event.key !== 'Tab') return
-      const items = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-        (element) => element.offsetParent !== null,
-      )
-      if (items.length === 0) return
-      const firstItem = items[0]
-      const lastItem = items[items.length - 1]
-      if (event.shiftKey && document.activeElement === firstItem) {
-        event.preventDefault()
-        lastItem.focus()
-      } else if (!event.shiftKey && document.activeElement === lastItem) {
-        event.preventDefault()
-        firstItem.focus()
-      }
-    }
-
-    const onPointerDown = (event: MouseEvent) => {
+    const onOutsideClick = (event: MouseEvent) => {
       const target = event.target as Node
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
-      setOpen(false)
+      close()
     }
 
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('mousedown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [open, modal, close, setOpen])
+    document.addEventListener('click', onOutsideClick)
+    return () => document.removeEventListener('click', onOutsideClick)
+  }, [open, close])
 
   const triggerNode = isValidElement(trigger)
     ? cloneElement(trigger as ReactElement<Record<string, unknown>>, {
@@ -189,7 +151,7 @@ export function Popover({
             {modal && (
               <div
                 aria-hidden="true"
-                onClick={() => close(false)}
+                onClick={() => close()}
                 className="fixed inset-0 z-popover bg-scrim/20 dark:bg-scrim/40"
               />
             )}

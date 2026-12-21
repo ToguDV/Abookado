@@ -92,7 +92,7 @@ snapshot. A restore replaces the database and extracts those files with it — a
 the snapshot no longer has its bytes on the volume, and a cover replaced or capped since then moved
 to a new path while the old one was unlinked — so the restored rows name the bytes the archive
 holds, not whatever the volume happens to carry now. Files added after the snapshot stay on the
-volume as orphans, and `npm run gc -- --delete` reclaims them.
+volume as orphans, and `docker compose exec api node server/scripts/gc.js --delete` reclaims them.
 
 ```bash
 # 1. nothing may be writing while the database is swapped
@@ -114,7 +114,7 @@ docker compose start api
 
 The archive's `backup.db`, `books/` and `covers/` are extracted together, so the database and the
 files its rows name come from the same snapshot; `tar` overwrites the paths it carries and leaves
-newer files alone for `npm run gc -- --delete` to reclaim.
+newer files alone for `docker compose exec api node server/scripts/gc.js --delete` to reclaim.
 
 Then verify: `docker compose ps` healthy (the image's own healthcheck), `/api/health` answering, and
 one book open — its shelf entry and its pages come from the restored database, its bytes from the

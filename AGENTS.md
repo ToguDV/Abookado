@@ -108,7 +108,7 @@ npm run dev:server     # only the API, watch mode
 npm run dev:stop       # kill whatever the dev loop left behind (-- --dry-run to only look)
 npm run start          # API only (NODE_ENV=production on the VPS)
 npm run gc             # list the books/ and covers/ files nothing points at (-- --delete removes)
-npm run covers:cap     # scale the jackets already stored to the 1200 px cap (--dry-run / --force)
+npm run covers:cap     # scale the jackets already stored to the 1200 px cap (-- --dry-run / -- --force)
 npm run preview        # serve the built dist/ locally (vite preview)
 npm run test           # server suite, node:test + fastify.inject
 npm run test:smoke     # browser suite, Playwright against the real app and API
@@ -117,6 +117,7 @@ npm run typecheck      # tsc for src/ + app/, server/ + shared/, e2e/, and the d
 npm run build          # check:tokens && typecheck && vite build
 npm run build:server   # esbuild server/ + shared/ into build/server/ — what the container runs
 npm run check:tokens   # token guard; also runs as part of build
+node scripts/check-links.mjs # relative-link guard; the docs job's first step
 npm run check:docs     # docs guard: ADR index, counts, budgets, documented commands (CI docs job)
 npm run icons          # redraws the desktop icons (electron/assets/) from the palette (committed output)
 npm run desktop:assets # the shell's first-run screen, into dist-desktop/ (not in dist/)

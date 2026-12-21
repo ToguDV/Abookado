@@ -56,10 +56,10 @@ export function verifyPassword(password: string, stored: string): boolean {
 
 /**
  * A real scrypt call for usernames that do not exist, so "wrong user" and
- * "wrong password" cost the same time. Computed once, lazily.
+ * "wrong password" cost the same time. Computed once at module load so the
+ * first unknown lookup costs one scrypt call, not two.
  */
-let decoy: string | null = null
+const decoy = hashPassword(randomBytes(24).toString('hex'))
 export function verifyDecoy(password: string): void {
-  decoy ??= hashPassword(randomBytes(24).toString('hex'))
   verifyPassword(password, decoy)
 }

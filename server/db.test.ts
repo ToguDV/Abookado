@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import Database from 'better-sqlite3'
+import { foldForSearch } from '../shared/search.ts'
 import { listBooks } from './catalogue/repository.ts'
 import { MIGRATIONS, closeDatabase, openDatabase } from './db.ts'
 
@@ -291,6 +292,58 @@ test('a version-10 library becomes searchable when the index is backfilled', () 
   assert.deepEqual(found('sebald'), ['The Emigrants'])
   assert.deepEqual(found('body mind'), ['The Emigrants'])
   assert.deepEqual(found('biography'), ['The Emigrants'])
+
+  db.close()
+})
+
+/**
+ * A stored genre outside the closed set is hidden from the summary (ADR-0038),
+ * so the search index an existing library already built cannot keep answering
+ * for it: migration 20 clears the stale text and filters the triggers.
+ */
+test('a version-19 library loses a stale genre from the search index', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'library-migrate-'))
+  dirs.push(dir)
+  const path = join(dir, 'library.db')
+
+  const before = new Database(path)
+  /* migration 11's triggers call `fold`, which `openDatabase` registers */
+  before.function('fold', { deterministic: true }, (value) =>
+    typeof value === 'string' ? foldForSearch(value) : '',
+  )
+  for (const migration of MIGRATIONS.slice(0, 19)) before.exec(migration)
+  before.pragma('user_version = 19')
+
+  const now = Date.UTC(2026, 0, 2)
+  before
+    .prepare(
+      `insert into book (id, title, format, path, size, hash, original_name, title_source, added_at, updated_at)
+       values (1, 'Old Shelf', 'epub', 'books/old.epub', 42, 'hash', 'old.epub', 'file', ?, ?)`,
+    )
+    .run(now, now)
+  before.prepare("insert into tag (id, name, kind) values (1, 'biography', 'genre')").run()
+  before.prepare("insert into tag (id, name, kind) values (2, 'western', 'genre')").run()
+  before
+    .prepare("insert into tag (id, name, kind) values (3, 'Body-Mind-Spirit', 'subject')")
+    .run()
+  before.prepare('insert into book_tag (book_id, tag_id) values (1, 1)').run()
+  before.prepare('insert into book_tag (book_id, tag_id) values (1, 2)').run()
+  before.prepare('insert into book_tag (book_id, tag_id) values (1, 3)').run()
+  before.close()
+
+  const db = openDatabase(path)
+  assert.equal(db.pragma('user_version', { simple: true }), MIGRATIONS.length)
+
+  const found = (q: string) => listBooks(db, { q }).books.map((book) => book.title)
+  assert.deepEqual(found('western'), [], 'the stale genre is gone from the backfill')
+  assert.deepEqual(found('biography'), ['Old Shelf'])
+  assert.deepEqual(found('body mind'), ['Old Shelf'])
+
+  /* and a link written after the migration does not put it back */
+  db.prepare("insert into tag (id, name, kind) values (4, 'cowboy', 'genre')").run()
+  db.prepare('insert into book_tag (book_id, tag_id) values (1, 4)').run()
+  assert.deepEqual(found('cowboy'), [], 'the rebuilt trigger skips a stale genre')
+  assert.deepEqual(found('body mind'), ['Old Shelf'])
 
   db.close()
 })

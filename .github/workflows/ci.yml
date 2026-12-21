@@ -72,17 +72,19 @@ jobs:
           # the script table in `package.json`, the registry it counts, the route
           # tables, and the two checker scripts — so a change to any of them has to
           # run it. Nothing here needs `npm ci`.
-          echo "$files" | grep -Eq '(\.md$|^package\.json$|^scripts/check-docs\.mjs$|^scripts/check-links\.mjs$|^\.github/workflows/|^(src|app|server|shared|electron|desktop|scripts|e2e)/)' \
+          echo "$files" | grep -Eq '(\.md$|^package\.json$|^scripts/check-docs\.mjs$|^scripts/check-links\.mjs$|^\.github/workflows/|^(src|app|server|shared|electron|desktop|scripts|e2e|public)/)' \
             && docs=true || true
           # The shell has its own runtime, its own bundle and its own screen — which
           # is assembled from `src/` and `tailwind.config.js`, so a token or a
-          # component change has to rebuild it as well. `electron/` is the shell
-          # process, `shared/desktop.ts` the types it shares with its screen,
+          # component change has to rebuild it as well. The client its job builds
+          # and smokes reads `app/`, `index.html`, `components/` and `public/` too.
+          # `electron/` is the shell process, `shared/desktop.ts` the types it
+          # shares with its screen,
           # `shared/serverAddress.ts` an input to its tests and types, and
           # `electron-builder.yml` the package the job is here to build (ADR-0050,
           # ADR-0051). Its suites (`e2e/desktop*`) and build/smoke scripts (`scripts/`)
           # are inputs too, as is the client `vite.config.ts` its smoke loads.
-          echo "$files" | grep -Eq '^(electron/|shared/desktop\.ts|shared/serverAddress\.ts|electron-builder\.yml|desktop/|src/|e2e/|scripts/|vite\.config\.ts|tailwind\.config\.js|postcss\.config\.js|vite\.desktop\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
+          echo "$files" | grep -Eq '^(electron/|shared/desktop\.ts|shared/serverAddress\.ts|electron-builder\.yml|desktop/|src/|app/|index\.html|components/|public/|e2e/|scripts/|vite\.config\.ts|tailwind\.config\.js|postcss\.config\.js|vite\.desktop\.config\.ts|tsconfig.*\.json|package\.json|package-lock\.json|\.github/workflows/)' \
             && desktop=true || true
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "docs=$docs" >> "$GITHUB_OUTPUT"

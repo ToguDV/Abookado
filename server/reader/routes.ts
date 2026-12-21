@@ -76,17 +76,23 @@ const progressBody = {
   required: ['cfi', 'fraction', 'section'],
   properties: {
     cfi: { type: 'string', minLength: 1, maxLength: 4096 },
-    fraction: { type: 'number', minimum: 0, maximum: 1 },
-    section: { type: 'integer', minimum: 0, maximum: 100_000 },
+    /* `null` is in the union on purpose: without it Ajv's coercion turns an
+     * explicit null into 0, a position at the book's start */
+    fraction: { type: ['number', 'null'], minimum: 0, maximum: 1 },
+    section: { type: ['integer', 'null'], minimum: 0, maximum: 100_000 },
     /* the resource of the chapter the position sits in (ADR-0087), in the
      * form the writer's engine has it: foliate's zip-root path. Opaque here —
      * the server never parses a book */
     href: { type: 'string', minLength: 1, maxLength: 2048 },
-    /* where inside that chapter the position sits (ADR-0089). A PDF omits it */
-    chapterFraction: { type: 'number', minimum: 0, maximum: 1 },
+    /* where inside that chapter the position sits (ADR-0089). A PDF omits it.
+     * `null` is in the union on purpose: without it Ajv's coercion turns an
+     * explicit null into 0, the chapter's first page (ADR-0089) */
+    chapterFraction: { type: ['number', 'null'], minimum: 0, maximum: 1 },
     /* the client's capture time in ms; 2100 is the ceiling, the repository
-     * clamps anything ahead of the server clock */
-    updatedAt: { type: 'integer', minimum: 0, maximum: 4_102_444_800_000 },
+     * clamps anything ahead of the server clock. `null` is in the union on
+     * purpose: without it Ajv's coercion turns an explicit null into 0, which
+     * would order the write as 1970 and refuse it against a stored row */
+    updatedAt: { type: ['integer', 'null'], minimum: 0, maximum: 4_102_444_800_000 },
   },
 } as const
 
@@ -160,6 +166,12 @@ export function registerReaderRoutes(
     async (request, reply) => {
       const cfi = cleanText(request.body.cfi, 4096)
       if (!cfi) return reply.code(400).send({ error: 'invalid_request' })
+      /* the schema admits `null` on the optional fields on purpose (Ajv would
+       * otherwise coerce it to 0, the epoch or the chapter's first page), but
+       * the required position cannot be null: a zero would be believed */
+      if (request.body.fraction === null || request.body.section === null) {
+        return reply.code(400).send({ error: 'invalid_request' })
+      }
 
       const saved = saveProgress(db, request.params.id, {
         cfi,
@@ -168,8 +180,9 @@ export function registerReaderRoutes(
         /* a blank href is no href: it names no chapter, and the column's NULL
          * is what a row without one holds (ADR-0087) */
         href: cleanText(request.body.href, 2048) ?? undefined,
-        chapterFraction: request.body.chapterFraction,
-        updatedAt: request.body.updatedAt,
+        chapterFraction:
+          typeof request.body.chapterFraction === 'number' ? request.body.chapterFraction : undefined,
+        updatedAt: typeof request.body.updatedAt === 'number' ? request.body.updatedAt : undefined,
       })
       if (!saved) return reply.code(404).send({ error: 'not_found' })
       return { progress: saved.progress, applied: saved.applied }

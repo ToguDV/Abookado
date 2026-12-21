@@ -228,15 +228,16 @@ export function useLibrary({
    */
   const add = useCallback(
     (book: BookSummary, { duplicate = false }: { duplicate?: boolean } = {}) => {
-      /* the query on screen is a set the server chose: a book it excludes is not
-         on this shelf, so it is not in the count either */
-      if (matchesQuery(book, latest.current)) {
+      if (duplicate) {
+        /* a duplicate import wrote no row: it was already counted, and its
+           place on the shelf is the one it had (ADR-0039) */
+        setBooks((current) => (current ? patchBook(current, book) : current))
+      } else if (matchesQuery(book, latest.current)) {
+        /* the query on screen is a set the server chose: a book it excludes is
+           not on this shelf, so it is not in the count either */
         setBooks((current) => [book, ...(current ?? []).filter((item) => item.id !== book.id)])
-        /* a duplicate import wrote no row: it was already counted */
-        if (!duplicate) {
-          setTotal((current) => current + 1)
-          setTotalBytes((current) => current + book.size)
-        }
+        setTotal((current) => current + 1)
+        setTotalBytes((current) => current + book.size)
       }
 
       setRail((current) => patchBook(current, book))
@@ -247,13 +248,38 @@ export function useLibrary({
   const replace = useCallback(
     (book: BookSummary) => {
       const previous = books?.find((item) => item.id === book.id) ?? null
+      /* the rail holds the old row of a book that is not on the loaded shelf,
+         so the query can still be re-applied across the edit */
+      const prior = previous ?? rail.find((item) => item.id === book.id) ?? null
       const next = patchBook(books ?? [], book)
+      const matched = matchesQuery(book, latest.current)
+      const wasMatched = previous
+        ? true
+        : prior
+          ? matchesQuery(prior, latest.current)
+          : matched
 
-      setBooks((current) => patchBook(current ?? [], book))
+      setBooks((current) => {
+        const list = current ?? []
+        if (!matched) return list.filter((item) => item.id !== book.id)
+        if (list.some((item) => item.id === book.id)) return patchBook(list, book)
+        return wasMatched ? list : [book, ...list]
+      })
+
+      if (matched !== wasMatched) {
+        if (matched) {
+          setTotal((current) => current + 1)
+          setTotalBytes((current) => current + book.size)
+        } else {
+          setTotal((current) => Math.max(0, current - 1))
+          setTotalBytes((current) => Math.max(0, current - (prior?.size ?? book.size)))
+        }
+      }
+
       setRail((current) => patchBook(current, book))
       if (previous) setFacets((current) => trimFacets(current, previous, next))
     },
-    [books],
+    [books, rail],
   )
 
   const remove = useCallback(
