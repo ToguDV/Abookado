@@ -189,6 +189,95 @@ test('the dropdown menu portals into the body and keeps the keyboard inside', as
 })
 
 /**
+ * `Popover` is an overlay too: the shared trap takes the first control inside
+ * the panel, `Shift+Tab` cannot escape to the page behind it, and an outside
+ * click closes the panel and hands focus back to the trigger.
+ */
+test('the popover keeps the keyboard inside and returns focus on an outside click', async ({ page }) => {
+  await page.goto('/components')
+
+  const opener = specimen(page, 'popover').getByRole('button', { name: 'Filter library' })
+  await opener.click()
+
+  const panel = page.getByRole('dialog', { name: 'Filter library' })
+  await expect(panel).toBeVisible()
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"][aria-label="Filter library"]')
+        return Boolean(dialog && dialog.contains(document.activeElement))
+      }),
+    )
+    .toBe(true)
+
+  await page.keyboard.press('Shift+Tab')
+  const inside = await page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="Filter library"]')
+    return dialog ? dialog.contains(document.activeElement) : false
+  })
+  expect(inside, 'Shift+Tab left the popover panel').toBe(true)
+
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(opener).toBeFocused()
+
+  await opener.click()
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Close' })).toBeFocused()
+  await page.locator('h1').first().click()
+  await expect(panel).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
+/**
+ * The crescent motif cuts its shape out with the jacket's own tone; the
+ * cut-out circle has to paint that background, not inherit `fill="none"`.
+ */
+test('the crescent cover cut-out paints the jacket tone', async ({ page }) => {
+  await page.goto('/components')
+
+  const result = await specimen(page, 'cover').evaluate((section) => {
+    const circle = section.querySelector<SVGCircleElement>('circle[fill="var(--cover-bg)"]')
+    const cover = circle?.closest<HTMLElement>('.cover')
+    return {
+      computedFill: circle ? getComputedStyle(circle).fill : null,
+      coverBackground: cover ? getComputedStyle(cover).backgroundColor : null,
+    }
+  })
+  expect(result.coverBackground).toBeTruthy()
+  expect(result.computedFill, 'the crescent cut-out must paint the jacket tone').toBe(
+    result.coverBackground,
+  )
+})
+
+/**
+ * A chapter with children is a disclosure: the collapse button reads out its
+ * state and points at the nested list it controls.
+ */
+test('the table of contents collapse button is an accessible disclosure', async ({ page }) => {
+  await page.goto('/components')
+
+  const toc = specimen(page, 'toc')
+  const collapse = toc.getByRole('button', { name: 'Collapse Part One' })
+  await expect(collapse).toBeVisible()
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true')
+
+  const controls = await collapse.getAttribute('aria-controls')
+  expect(controls, 'the collapse button has no aria-controls').toBeTruthy()
+  const listId = await collapse.evaluate((button) => {
+    const id = button.getAttribute('aria-controls')
+    const list = id ? document.getElementById(id) : null
+    return list?.tagName === 'UL' ? id : null
+  })
+  expect(listId, 'aria-controls does not name the nested list').toBe(controls)
+
+  await collapse.click()
+  const expand = toc.getByRole('button', { name: 'Expand Part One' })
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
+  await expect(expand).toHaveAttribute('aria-controls', controls!)
+})
+
+/**
  * The theme is two sets of CSS variables, not two sets of components: toggling
  * dark has to change the values a surface reads, which is what a class on
  * `<html>` alone would not prove.

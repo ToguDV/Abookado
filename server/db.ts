@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { isGenre } from '../shared/books.ts'
 import { foldForSearch } from '../shared/search.ts'
 
 export type Db = Database.Database
@@ -414,6 +415,91 @@ export const MIGRATIONS = [
   `
   drop table if exists device_token;
   `,
+  /* 20 — a stored genre outside the closed set is not on the wire (ADR-0038),
+   * but migration 11's tag triggers indexed every `kind = 'genre'` row, so an
+   * older library could still be found by a genre its summary hides. The
+   * tag subqueries ask the same guard the repository does, and the backfill is
+   * recomputed once so a row already written loses the stale text. */
+  `
+  drop trigger book_search_tag_ai;
+  drop trigger book_search_tag_ad;
+  drop trigger book_search_tag_name_au;
+
+  create trigger book_search_tag_ai after insert on book_tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = new.book_id
+           and (t.kind = 'subject' or is_genre(t.name))
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = new.book_id
+           and (t.kind = 'subject' or is_genre(t.name))
+      )
+     where rowid = new.book_id;
+  end;
+
+  create trigger book_search_tag_ad after delete on book_tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = old.book_id
+           and (t.kind = 'subject' or is_genre(t.name))
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = old.book_id
+           and (t.kind = 'subject' or is_genre(t.name))
+      )
+     where rowid = old.book_id;
+  end;
+
+  create trigger book_search_tag_name_au after update of name on tag begin
+    update book_search set
+      tags = (
+        select coalesce(group_concat(fold(t.name), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = book_search.rowid
+           and (t.kind = 'subject' or is_genre(t.name))
+      ),
+      tags_spaced = (
+        select coalesce(group_concat(replace(fold(t.name), '-', ' '), char(10)), '')
+          from book_tag bt join tag t on t.id = bt.tag_id
+         where bt.book_id = book_search.rowid
+           and (t.kind = 'subject' or is_genre(t.name))
+      )
+     where rowid in (select book_id from book_tag where tag_id = new.id);
+  end;
+
+  delete from book_search;
+
+  insert into book_search (rowid, title, authors, tags, tags_spaced)
+  select b.id,
+         fold(b.title),
+         coalesce((
+           select group_concat(fold(p.name), char(10))
+             from book_author ba join person p on p.id = ba.person_id
+            where ba.book_id = b.id
+         ), ''),
+         coalesce((
+           select group_concat(fold(t.name), char(10))
+             from book_tag bt join tag t on t.id = bt.tag_id
+            where bt.book_id = b.id
+              and (t.kind = 'subject' or is_genre(t.name))
+         ), ''),
+         coalesce((
+           select group_concat(replace(fold(t.name), '-', ' '), char(10))
+             from book_tag bt join tag t on t.id = bt.tag_id
+            where bt.book_id = b.id
+              and (t.kind = 'subject' or is_genre(t.name))
+         ), '')
+    from book b;
+  `,
 ]
 
 export function openDatabase(path: string): Db {
@@ -434,6 +520,11 @@ export function openDatabase(path: string): Db {
    * (ADR-0039); deterministic, so SQLite may reuse an answer within a statement */
   db.function('fold', { deterministic: true }, (value) =>
     typeof value === 'string' ? foldForSearch(value) : '',
+  )
+  /* the search triggers ask this guard, so a genre tag outside the closed set
+   * is not indexed either (ADR-0038) */
+  db.function('is_genre', { deterministic: true }, (value) =>
+    typeof value === 'string' && isGenre(value) ? 1 : 0,
   )
   migrate(db)
   return db

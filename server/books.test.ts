@@ -210,6 +210,25 @@ test('imports an EPUB: metadata, subjects, cover and the file itself', async () 
      time (ADR-0020). The tag and the policy are one answer, on both branches. */
   assert.equal(notModified.headers['cache-control'], cover.headers['cache-control'])
 
+  /* `If-None-Match` is the HTTP comparison, not string equality: weak tags, lists
+     and `*` match; a stale tag still sends the jacket (ADR-0044). */
+  const etag = cover.headers.etag as string
+  for (const ifNoneMatch of [`W/${etag}`, `"other", ${etag}`, '*']) {
+    const matched = await app.inject({
+      method: 'GET',
+      url: `/api/books/${book.id}/cover`,
+      headers: { cookie, 'if-none-match': ifNoneMatch },
+    })
+    assert.equal(matched.statusCode, 304, ifNoneMatch)
+    assert.equal(matched.rawPayload.length, 0, ifNoneMatch)
+  }
+  const staleTag = await app.inject({
+    method: 'GET',
+    url: `/api/books/${book.id}/cover`,
+    headers: { cookie, 'if-none-match': '"stale"' },
+  })
+  assert.equal(staleTag.statusCode, 200, 'a stale validator still sends the jacket')
+
   await app.close()
 })
 

@@ -78,7 +78,6 @@ export function buildApp({ db, config, logger = false, now }: AppOptions): Fasti
     customTypes: COMPRESSIBLE,
   })
 
-  /* JSON only: no browser form can post it cross-site without a preflight. */
   app.addHook('onSend', async (request, reply, payload) => {
     /* a route may choose a cache policy (covers); everything else — `no-store` for the
        API, a year for hashed assets — comes from the one table in site.ts, and an

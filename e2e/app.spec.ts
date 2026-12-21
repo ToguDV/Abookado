@@ -3,7 +3,7 @@ import { expect, test, type Frame, type Page } from '@playwright/test'
 import Database from 'better-sqlite3'
 import { resolve } from 'node:path'
 import { openDatabase } from '../server/db.ts'
-import { buildFixedLayoutEpub, buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
+import { buildEpub, buildFixedLayoutEpub, buildReadableEpub, buildReadablePdf, TINY_GIF } from '../server/test/fixtures.ts'
 import { smoke, webOrigin } from './env'
 
 /**
@@ -2970,4 +2970,152 @@ test('a failed shelf load is an error, not the previous shelf', async ({ page })
   await expect(books.getByRole('button', { name: `Open ${title}` })).toHaveCount(0)
 
   await page.unroute('**/api/books**')
+})
+
+/**
+ * Overlays nest: the book drawer stays open while the delete confirmation sits
+ * over it. One Escape belongs to the confirmation alone, and the page scroll
+ * lock belongs to the drawer until the drawer itself closes.
+ */
+test('nested overlays close one at a time and release the scroll lock', async ({ page }) => {
+  const title = `Smoke Nested Overlay ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'smoke-nested-overlay.epub', buildReadableEpub({ title }))
+
+  const opener = shelf(page, 'All books').getByRole('button', { name: `Open ${title}` })
+  await opener.click()
+
+  const drawer = page.getByRole('dialog', { name: title })
+  await expect(drawer).toBeVisible()
+  await expect(page.locator('body')).toHaveCSS('overflow', 'hidden')
+
+  await drawer.getByRole('button', { name: 'Delete', exact: true }).click()
+  const confirm = page.getByRole('dialog', { name: `Delete "${title}"?` })
+  await expect(confirm).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  const afterFirst = await page.evaluate(() => ({
+    dialogs: document.querySelectorAll('[role="dialog"]').length,
+    overflow: document.body.style.overflow,
+  }))
+  expect(afterFirst, 'one Escape closes only the top overlay and keeps the lock').toEqual({
+    dialogs: 1,
+    overflow: 'hidden',
+  })
+  await expect(drawer).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  const afterSecond = await page.evaluate(() => ({
+    dialogs: document.querySelectorAll('[role="dialog"]').length,
+    overflow: document.body.style.overflow,
+  }))
+  expect(afterSecond).toEqual({ dialogs: 0, overflow: '' })
+  await expect(page.locator('body')).toHaveCSS('overflow', 'visible')
+})
+
+/**
+ * Re-importing bytes already in the library writes no row: the shelf keeps its
+ * order and the header keeps its count. Prepending the duplicate would move an
+ * older book to the head of `(added_at desc, id desc)` (ADR-0039).
+ */
+test('a duplicate import leaves the shelf order and count unchanged', async ({ page }) => {
+  const older = `Smoke Duplicate Older ${randomUUID()}`
+  const newer = `Smoke Duplicate Newer ${randomUUID()}`
+  const olderBytes = buildReadableEpub({ title: older })
+
+  await signIn(page)
+  await importBook(page, 'duplicate-older.epub', olderBytes)
+  await importBook(page, 'duplicate-newer.epub', buildReadableEpub({ title: newer }))
+
+  const books = shelf(page, 'All books')
+  const cards = books.getByRole('button', { name: /^Open / })
+  const header = page.locator('main p').filter({ hasText: 'on the server' })
+
+  await expect(cards.nth(0)).toHaveAttribute('aria-label', `Open ${newer}`)
+  await expect(cards.nth(1)).toHaveAttribute('aria-label', `Open ${older}`)
+  const beforeHeader = await header.innerText()
+
+  await importBook(page, 'duplicate-older-again.epub', olderBytes)
+
+  await expect(cards.nth(0)).toHaveAttribute('aria-label', `Open ${newer}`)
+  await expect(cards.nth(1)).toHaveAttribute('aria-label', `Open ${older}`)
+  await expect(header).toHaveText(beforeHeader)
+})
+
+/**
+ * A duplicate of a book that lives on page two wrote no row: it must not be
+ * stitched onto page one, where the count above the shelf would disagree with
+ * the 60 covers the server answered.
+ */
+test('a duplicate from another page is not inserted onto page one', async ({ page }) => {
+  const older = `Smoke Duplicate Deep ${randomUUID()}`
+  const bytes = buildReadableEpub({ title: older })
+
+  await signIn(page)
+  await importBook(page, 'duplicate-deep.epub', bytes)
+
+  const total = seedFiller(70)
+  expect(total).toBeGreaterThan(60)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+
+  const books = shelf(page, 'All books')
+  const cards = books.getByRole('button', { name: /^Open / })
+  const header = page.locator('main p').filter({ hasText: 'on the server' })
+
+  await expect(cards).toHaveCount(60)
+  await expect(books.getByRole('button', { name: `Open ${older}` })).toHaveCount(0)
+  await expect(header).toContainText(`60 of ${total} books ·`)
+
+  await importBook(page, 'duplicate-deep-again.epub', bytes)
+
+  await expect(cards).toHaveCount(60)
+  await expect(books.getByRole('button', { name: `Open ${older}` })).toHaveCount(0)
+  await expect(header).toContainText(`60 of ${total} books ·`)
+})
+
+/**
+ * The shelf is the server's answer to the active query: an edit that clears
+ * `needsReview` while the Unclassified chip is pressed removes the card and
+ * drops the header count with it, instead of leaving a row the query excludes.
+ */
+test('an edit that leaves the active filter takes the card and count with it', async ({
+  page,
+}) => {
+  const stem = `Smoke Unclassified ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, `${stem}.epub`, buildEpub({ cover: false }))
+
+  await page
+    .getByRole('group', { name: 'Filter the shelf' })
+    .getByRole('button', { name: 'Unclassified', exact: true })
+    .click()
+
+  const books = shelf(page, 'All books')
+  await expect(books.getByRole('button', { name: `Open ${stem}` })).toBeVisible()
+
+  const before = (await (
+    await page.request.get('/api/books?needsReview=true&limit=60')
+  ).json()) as { total: number }
+  expect(before.total).toBeGreaterThanOrEqual(1)
+  const header = page.locator('main p').filter({ hasText: 'on the server' })
+  const beforeCount = `${before.total} ${before.total === 1 ? 'book' : 'books'} ·`
+  await expect(header).toContainText(beforeCount)
+
+  await books.getByRole('button', { name: `Open ${stem}` }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Edit details' })
+  const editedTitle = `Edited ${randomUUID()}`
+  await dialog.getByLabel('Title', { exact: true }).fill(editedTitle)
+  await dialog.getByLabel('Authors', { exact: true }).fill('A. Author')
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  await expect(books.getByRole('button', { name: `Open ${editedTitle}` })).toHaveCount(0)
+  const after = before.total - 1
+  const afterCount = `${after} ${after === 1 ? 'book' : 'books'} ·`
+  await expect(header).toContainText(afterCount)
 })

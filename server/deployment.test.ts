@@ -79,3 +79,21 @@ test('the compose comments point the proxy at a service hostname', () => {
     )
   }
 })
+
+test('the documented orphan reclaim command runs in the api image', () => {
+  const doc = readFileSync(DOC, 'utf8')
+  const start = doc.indexOf('### Restore')
+  assert.notEqual(start, -1, 'docs/DEPLOYMENT.md has a Restore section')
+  const end = doc.indexOf('\n### ', start + 1)
+  const restore = doc.slice(start, end === -1 ? undefined : end)
+
+  const commands = [...restore.matchAll(/`([^`]*--delete[^`]*)`/g)].map((match) => match[1].trim())
+  assert.ok(commands.length >= 2, 'the Restore section documents the orphan reclaim command')
+  for (const command of commands) {
+    assert.match(
+      command,
+      /^docker compose exec api node server\/scripts\/gc\.js --delete$/,
+      `docs/DEPLOYMENT.md tells the owner to reclaim orphans with \`${command}\`; the api image drops tsx and only carries the bundled \`node server/scripts/gc.js\``,
+    )
+  }
+})

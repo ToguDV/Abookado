@@ -170,6 +170,31 @@ test('a rendition is exactly the width the ladder asked for', async () => {
   assert.ok(Math.abs(width / height - 2100 / 2756) < 0.01, 'the jacket keeps its shape')
 })
 
+test('a rendition carries the unsharp mask the encoder promises', async () => {
+  const stripes = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1350">
+       <rect width="900" height="1350" fill="#fff"/>
+       ${Array.from({ length: 30 }, (_, index) => `<rect x="${index * 30}" y="0" width="15" height="1350" fill="#000"/>`).join('')}
+     </svg>`,
+  )
+  const source = await sharp(stripes).png().toBuffer()
+  const rendered = await renderCover(source, 192)
+  assert.ok(rendered)
+
+  const encoded = (sharpen: boolean) => {
+    const pipeline = sharp(source, { failOn: 'none' })
+      .resize({ width: 192, kernel: 'lanczos3' })
+      .flatten({ background: { r: 255, g: 255, b: 255 } })
+    if (sharpen) pipeline.sharpen({ sigma: 0.5 })
+    return pipeline
+      .jpeg({ quality: 88, mozjpeg: true, chromaSubsampling: '4:4:4' })
+      .toBuffer()
+  }
+
+  assert.ok(rendered.equals(await encoded(true)), 'the rendition applies the σ 0.5 unsharp mask')
+  assert.ok(!rendered.equals(await encoded(false)), 'not a plain unsharpened downscale')
+})
+
 test('every rung of the ladder renders, smallest to largest', async () => {
   const jacket = await coverImage(1400, 2100)
 

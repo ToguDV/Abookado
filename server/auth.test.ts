@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -630,4 +631,58 @@ test('clientAddress takes the last forwarded entry, unwrapping a bracketed IPv6 
   assert.equal(clientAddress(request('172.18.0.2', ''), true), '172.18.0.2')
   /* no proxy: the socket address is the only thing that cannot be forged */
   assert.equal(clientAddress(request('192.0.2.7', '10.0.0.1, 203.0.113.9'), false), '192.0.2.7')
+})
+
+test('no server comment repeats the JSON-only CSRF claim ADR-0092 retired', () => {
+  const source = readFileSync(join(process.cwd(), 'server/app.ts'), 'utf8')
+  assert.doesNotMatch(
+    source,
+    /JSON only: no browser form can post it cross-site without a preflight/,
+  )
+})
+
+test('a failed lookup costs one scrypt call, even on the first unknown username', () => {
+  const script = `
+import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+(async () => {
+  const original = crypto.scryptSync;
+  let calls = 0;
+  crypto.scryptSync = (...args) => {
+    calls += 1;
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  const { openDatabase } = await import('./server/db.ts');
+  const { upsertOwner, verifyOwner } = await import('./server/auth/service.ts');
+  const db = openDatabase(':memory:');
+  upsertOwner(db, 'owner', 'correct-horse-battery');
+  calls = 0;
+  verifyOwner(db, 'owner', 'wrong-password');
+  const existingWrongPassword = calls;
+  calls = 0;
+  verifyOwner(db, 'nobody', 'wrong-password');
+  const firstUnknownUsername = calls;
+  calls = 0;
+  verifyOwner(db, 'nobody', 'wrong-password');
+  const secondUnknownUsername = calls;
+  console.log(JSON.stringify({ existingWrongPassword, firstUnknownUsername, secondUnknownUsername }));
+})();
+`
+  const child = spawnSync(join(process.cwd(), 'node_modules/.bin/tsx'), ['-e', script], {
+    encoding: 'utf8',
+    cwd: process.cwd(),
+  })
+  assert.equal(child.status, 0, child.stderr)
+  const lines = child.stdout.trim().split('\n')
+  const calls = JSON.parse(lines[lines.length - 1]) as {
+    existingWrongPassword: number
+    firstUnknownUsername: number
+    secondUnknownUsername: number
+  }
+  assert.deepEqual(calls, {
+    existingWrongPassword: 1,
+    firstUnknownUsername: 1,
+    secondUnknownUsername: 1,
+  })
 })

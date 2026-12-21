@@ -38,7 +38,7 @@ import {
   updateBook,
   type BookPatch,
 } from './repository.ts'
-import { sendBookFile } from './file-response.ts'
+import { etagMatches, sendBookFile } from './file-response.ts'
 import { referencedPaths } from './orphans.ts'
 import { coverEtag, coverRendition } from './rendition.ts'
 import {
@@ -103,7 +103,7 @@ const listQuery = {
     genre: { type: 'string', enum: [...GENRES] },
     needsReview: { type: 'boolean' },
     sort: { type: 'string', enum: ['added', 'reading'] },
-    cursor: { type: 'string', maxLength: 200 },
+    cursor: { type: 'string', minLength: 1, maxLength: 200 },
     limit: { type: 'integer', minimum: 1, maximum: PAGE_SIZE_MAX },
   },
 } as const
@@ -532,7 +532,7 @@ export function registerBookRoutes(
          keep (ADR-0020). The read below can fail, and an error is never
          cacheable: a 404 that carried this tag and this `max-age` would be a
          cached "no cover" the client revalidates for a day. */
-      if (request.headers['if-none-match'] === etag) {
+      if (etagMatches(header(request.headers['if-none-match']), etag)) {
         return reply
           .code(304)
           .header('etag', etag)

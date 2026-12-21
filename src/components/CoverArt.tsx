@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import type { CSSProperties, ReactElement } from 'react'
 import type { LibraryBook, Motif } from '../lib/books'
 import { tones } from '../lib/books'
 import { cn } from '../lib/cn'
@@ -63,7 +63,7 @@ export function CoverArt({ book, className }: { book: LibraryBook; className?: s
   return (
     <div
       className={cn('cover relative h-full w-full overflow-hidden', className)}
-      style={{ backgroundColor: tone.bg, color: tone.ink }}
+      style={{ backgroundColor: tone.bg, color: tone.ink, '--cover-bg': tone.bg } as CSSProperties}
     >
       <svg
         viewBox="0 0 100 150"

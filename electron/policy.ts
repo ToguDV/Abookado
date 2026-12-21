@@ -250,7 +250,8 @@ export function file_name_for(suggested: string, rawUrl: string): string {
   const candidates = [lastComponent(suggested), url === null ? null : lastSegment(url)]
   for (const candidate of candidates) {
     const cleaned = candidate === null ? '' : candidate.replace(CONTROL, '_').trim()
-    if (cleaned !== '') return cleaned
+    /* trimming can turn ` .. ` into a directory's own name again */
+    if (cleaned !== '' && cleaned !== '.' && cleaned !== '..') return cleaned
   }
   return 'download'
 }

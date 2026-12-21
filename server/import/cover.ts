@@ -81,6 +81,7 @@ export async function renderCover(source: Buffer, width: number): Promise<Buffer
     return await image
       .resize({ width, kernel: 'lanczos3' })
       .flatten({ background: PAPER })
+      .sharpen(SHARPEN)
       .jpeg({ quality: JPEG_QUALITY, mozjpeg: true, chromaSubsampling: '4:4:4' })
       .toBuffer()
   } catch {

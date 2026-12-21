@@ -193,6 +193,16 @@ test('a limit is bounded by the schema, and a cursor the server did not mint is 
   assert.equal(badGenre.statusCode, 400)
 })
 
+test('an empty cursor is refused instead of answering the first page', async () => {
+  const { app, db, cookie } = setup()
+  seed(db, { title: 'A Book' })
+
+  const response = await get(app, cookie, 'cursor=')
+  assert.equal(response.statusCode, 400)
+  assert.deepEqual(response.json(), { error: 'invalid_request' })
+  await app.close()
+})
+
 test('search folds diacritics and case, and hits title, authors, subjects and genres', async () => {
   const { app, db, cookie } = setup()
 

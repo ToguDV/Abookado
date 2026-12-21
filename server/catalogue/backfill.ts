@@ -15,17 +15,18 @@
  * the update itself, because this pass runs while the server is serving
  * (ADR-0075).
  */
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFile, rename, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fitCover } from '../import/cover.ts'
 import { imageType } from '../import/image.ts'
 import type { Db } from '../db.ts'
 import type { CoverImage } from '../import/types.ts'
+import { referencedPaths } from './orphans.ts'
 import {
   absolutePath,
   coverRelativePath,
   customCoverRelativePath,
-  removeFiles,
   replaceBytes,
   type Storage,
 } from './storage.ts'
@@ -144,6 +145,54 @@ export async function capStoredCovers(options: {
     return result.changes > 0
   }
 
+  /**
+   * Removes files this pass replaced or took back, but never a path a row can
+   * name while it does it. The pass runs beside a live server, so an owner
+   * upload between the repoint and this cleanup can point the row back at the
+   * file being removed: each candidate is staged in `tmp/`, the table is read
+   * again, and a path a row now names is renamed back before the rest are
+   * unlinked — the same two-phase rule `reclaimOrphans` follows (ADR-0075).
+   */
+  async function discardFiles(relatives: Array<string | null>): Promise<string[]> {
+    const failures: string[] = []
+    const staged: Array<{ relative: string; staged: string }> = []
+
+    for (const relative of new Set(
+      relatives.filter((value): value is string => Boolean(value)),
+    )) {
+      const stagedPath = join(storage.tmpDir, `cap-${randomUUID()}`)
+      try {
+        await rename(absolutePath(storage, relative), stagedPath)
+        staged.push({ relative, staged: stagedPath })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        /* a missing file is already the desired state */
+        if (code !== 'ENOENT') failures.push(relative)
+      }
+    }
+
+    const referenced = referencedPaths(db)
+    for (const entry of staged) {
+      if (referenced.has(entry.relative)) {
+        try {
+          await rename(entry.staged, absolutePath(storage, entry.relative))
+        } catch {
+          failures.push(entry.relative)
+        }
+        continue
+      }
+
+      try {
+        await unlink(entry.staged)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT') failures.push(entry.relative)
+      }
+    }
+
+    return failures
+  }
+
   for (const row of rows) {
     const stored = await cap(await readCover(storage, row.cover_path), force)
     const custom = await cap(await readCover(storage, row.custom_cover_path), force)
@@ -191,26 +240,20 @@ export async function capStoredCovers(options: {
     if (!repoint(row, storedPath, customPath, stored?.mime ?? null, custom?.mime ?? null)) {
       report.skipped += 1
       /* The columns moved under the write. What was written is a capped copy of
-         a picture the row may no longer name — and when the extension did not
-         change it is the file the row still names, so ask before removing: a
-         jacket reverted is bad, a book's own cover deleted is worse. */
-      const now = currentPair(row.id)
-      const named = new Set([now?.cover_path, now?.custom_cover_path])
-      const failures = await removeFiles(
-        storage,
-        writes.map((write) => write.path).filter((path) => !named.has(path)),
-      )
-      report.leftovers.push(...failures.map((failure) => failure.path))
+         a picture the row may no longer name, so remove only what no row names
+         once the candidates are staged out of the way. */
+      report.leftovers.push(...(await discardFiles(writes.map((write) => write.path))))
       continue
     }
 
     tally(row, stored, custom)
 
-    const failures = await removeFiles(storage, [
-      stored && row.cover_path !== storedPath ? row.cover_path : null,
-      custom && row.custom_cover_path !== customPath ? row.custom_cover_path : null,
-    ])
-    report.leftovers.push(...failures.map((failure) => failure.path))
+    report.leftovers.push(
+      ...(await discardFiles([
+        stored && row.cover_path !== storedPath ? row.cover_path : null,
+        custom && row.custom_cover_path !== customPath ? row.custom_cover_path : null,
+      ])),
+    )
   }
 
   return report

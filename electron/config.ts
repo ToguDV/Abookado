@@ -121,6 +121,13 @@ function withDefaultScheme(raw: string): URL {
   try {
     return new URL(`https://${raw}`)
   } catch {
+    /* a scheme-less host with a port out of range is the owner's number, not
+       an unreadable address — the URL parser throws before it can say which
+       (ADR-0069) */
+    const written = /^[^/?#]*:(\d+)(?:[/?#]|$)/.exec(raw)?.[1]
+    if (written !== undefined && (Number(written) < 1 || Number(written) > 65535)) {
+      throw new OriginError({ kind: 'port' })
+    }
     throw new OriginError({ kind: 'unparsable' })
   }
 }

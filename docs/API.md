@@ -60,11 +60,11 @@ Upload, import, browse, edit and delete — all behind the session.
 | `GET /api/books/:id/file` | the book bytes: session-guarded stream, `ETag`, single ranges |
 | `PUT /api/books/:id/cover` | multipart `cover`: the owner's image, sniffed, replacing the previous one; `?coverVersion=` is the precondition, `409 cover_conflict` when it moved (ADR-0044, ADR-0080) |
 | `DELETE /api/books/:id/cover` | drops the owner's image; the file's own cover comes back |
-| `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width (ADR-0053) |
+| `GET /api/books/:id/cover` | the jacket in force (owner's image, else the file's) with a versioned `ETag`, `private` cache; `?w=` one of `COVER_WIDTHS` renders it at that width, never enlarged: a jacket already narrower than the rung is returned byte for byte (ADR-0053) |
 | `GET /api/books/:id/progress` | the saved position or `null`, carrying the client capture as `capturedAt` when the write had one (ADR-0072), the chapter's resource as `href` when the row names one (ADR-0087), and the place inside that chapter as `chapterFraction` when the writer measured one (ADR-0089) |
 | `PUT /api/books/:id/progress` | upsert `cfi`, `fraction`, `section`, `href` (the chapter's resource) and `chapterFraction` (the place inside it), the last two cleared by a winning write that omits them; forward-only on `captured_at`; answers the stored row and `applied` |
 | `GET /api/books/:id/annotations` | one page of this book's bookmarks, highlights and notes, newest first: keyset `cursor`, `limit` (200 by default, at most 500); answers `nextCursor` (ADR-0047) |
-| `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay, `409` on a tombstone) |
+| `POST /api/books/:id/annotations` | create one annotation, idempotent on the client's id (`201`, `200` on a replay, `409` when the create cannot beat a tombstone; ADR-0040, ADR-0082) |
 | `PATCH /api/books/:id/annotations/:annotationId` | edit note or colour; forward-only on `captured_at` and on the row version the draft was read from (`baseUpdatedAt`); answers the stored row and `applied` (ADR-0078) |
 | `DELETE /api/books/:id/annotations/:annotationId` | remove one annotation |
 
@@ -96,9 +96,11 @@ vendored pdf.js in the browser and kept as the owner's image (ADR-0045); an AZW3
 from the palette until the owner puts an image on the book. `PUT /api/books/:id/cover` takes that
 image (JPEG, PNG, WebP or GIF, sniffed by magic bytes, at most `MAX_COVER_MB`), keeps it beside
 the file's own cover, and `DELETE` drops it again (ADR-0044).
-`GET /api/books/:id/cover?w=<128|192|320|448>` answers the jacket rendered at that width, so the
-shelf, the drawer and the edit form each get the size they paint instead of downscaling 1200 px
-nine times over (ADR-0053); with no `w` the stored file is served untouched.
+`GET /api/books/:id/cover?w=<128|192|320|448>` answers the jacket rendered at that width — never
+enlarged: a jacket already narrower than the rung is returned byte for byte with its own type,
+and one that does not decode is served as stored — so the shelf, the drawer and the edit form
+each get the size they paint instead of downscaling 1200 px nine times over (ADR-0053);
+with no `w` the stored file is served untouched.
 `GET /api/books/:id/file` streams the bytes behind the session, with the SHA-256 as `ETag`,
 `If-None-Match` support, one `Range` at a time and `?download=1` for an attachment. The reader is
 the range client: a PDF asks for windows, an EPUB downloads the file.
@@ -189,7 +191,7 @@ curl -b cookies.txt -X POST -H 'content-type: application/json' \
   http://localhost:8787/api/books/1/annotations
 # 201 {"annotation":{…}} · 200 with the stored row when that id is already there
 # 404 {"error":"not_found"} when the book does not exist
-# 409 {"error":"deleted"} when the id is a tombstone newer than this create (ADR-0040)
+# 409 {"error":"deleted"} when the id is a tombstone and this create is not strictly newer — captured at or before the tombstone, with no capture time or a capture clamped past the 24 h skew (ADR-0040, ADR-0082)
 # 400 {"error":"invalid_request"} for an empty `cfi` or an id that is not lowercase hex in
 # the UUID shape, any version (ADR-0037)
 ```

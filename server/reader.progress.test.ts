@@ -446,6 +446,69 @@ test('a position carries where inside its chapter it sits, and only a winning wr
   await app.close()
 })
 
+test('a null progress field is not coerced to zero or the epoch', async () => {
+  const { app, cookie } = setup()
+  const book = await addBook(app, cookie, 'Null Progress Book')
+
+  const seed = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.5,
+    section: 1,
+    chapterFraction: 0.4,
+    updatedAt: 1_000,
+  })
+  assert.equal(seed.applied, true)
+  assert.equal(seed.progress?.capturedAt, 1_000)
+
+  /* an explicit null capture is absent, not the epoch: the write is last-write-
+   * wins and replaces the stored row instead of being refused as 1970 */
+  const nullCapture = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/8!/4/2)',
+    fraction: 0.8,
+    section: 3,
+    updatedAt: null,
+  })
+  assert.equal(nullCapture.applied, true)
+  assert.equal(nullCapture.progress?.cfi, 'epubcfi(/6/8!/4/2)')
+  assert.equal(nullCapture.progress?.capturedAt, undefined)
+
+  /* a null chapter fraction is an absence, not the chapter's first page */
+  const withPage = await put(app, cookie, book.id, {
+    cfi,
+    fraction: 0.5,
+    section: 2,
+    chapterFraction: 0.3,
+    updatedAt: 2_000,
+  })
+  assert.equal(withPage.applied, true)
+  const nullChapter = await put(app, cookie, book.id, {
+    cfi: 'epubcfi(/6/8!/4/2)',
+    fraction: 0.7,
+    section: 3,
+    chapterFraction: null,
+    updatedAt: 3_000,
+  })
+  assert.equal(nullChapter.applied, true)
+  assert.equal(nullChapter.progress?.chapterFraction, undefined)
+
+  /* the required pair cannot be null: it is a client error, not position 0 */
+  for (const payload of [
+    { cfi, fraction: null, section: 0 },
+    { cfi, fraction: 0.1, section: null },
+  ]) {
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/books/${book.id}/progress`,
+      headers: { cookie },
+      payload,
+    })
+    assert.equal(response.statusCode, 400, JSON.stringify(payload))
+    assert.equal(response.json().error, 'invalid_request')
+  }
+
+  await app.close()
+})
+
 test('a chapter fraction outside 0–1 is a client error', async () => {
   const { app, cookie } = setup()
   const book = await addBook(app, cookie, 'Fraction Range Book')

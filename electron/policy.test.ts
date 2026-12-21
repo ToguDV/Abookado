@@ -92,6 +92,13 @@ test('a download keeps one component of the name it was given', () => {
   assert.equal(name('../../.config/autostart/x.desktop'), 'x.desktop')
   /* `..` has no file name, so the URL's last segment answers */
   assert.equal(name('..'), 'file')
+  /* whitespace around a directory's own name does not make it a file name */
+  assert.equal(file_name_for('/home/owner/Downloads/ .. ', 'https://x/file'), 'file')
+  assert.equal(file_name_for('/home/owner/Downloads/ . ', 'https://x/'), 'download')
+  assert.equal(
+    join(download, file_name_for(' .. ', 'https://x/file')).startsWith(`${download}/`),
+    true,
+  )
   /* a path with no file name of its own: the URL's last segment answers */
   assert.equal(file_name_for('/', 'https://library.example/api/books/7/file'), 'file')
   /* nothing at all anywhere: the window still needs a name */

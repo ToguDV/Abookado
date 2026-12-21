@@ -22,7 +22,7 @@
  *      listed in `INTERNAL` below with the reason a contributor does not run it.
  *   5. No document outgrows its budget (`BUDGETS` below).
  *   6. A fact with one home is not restated in a second file (`ONE_HOME` below).
- *   7. A document's claim about the code is checked against the code, in nine
+ *   7. A document's claim about the code is checked against the code, in eleven
  *      checks: the CI jobs run the suites and projects they say they run, the wire
  *      contract's sentences hold for every route that exists, and a retired
  *      mechanism is not described as a live one.
@@ -109,8 +109,8 @@ const ONE_HOME = [
 /** Directories never walked: build output, installs, and generated native code. */
 const SKIP_DIRS = new Set(['node_modules', '.git', '.tmp', 'build'])
 const SKIP_PATHS = new Set()
-const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'electron', 'scripts', 'e2e', 'desktop']
-const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.json', '.yml']
+const SOURCE_ROOTS = ['src', 'app', 'server', 'shared', 'electron', 'scripts', 'e2e', 'desktop', 'public']
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.json', '.yml', '.html']
 
 const failures = []
 let checks = 0
@@ -260,6 +260,7 @@ const referenceFiles = [
   'README.md',
   'AGENTS.md',
   ...walk('docs', isMarkdown),
+  ...walk('public', isMarkdown),
   ...SOURCE_ROOTS.flatMap((dir) => walk(dir, isSource)),
 ]
 
@@ -442,7 +443,7 @@ for (const { probe, home, fact } of ONE_HOME) {
 // ---------------------------------------------------------------------------
 
 /**
- * Nine checks, each one a sentence this repository states and a place the code
+ * Eleven checks, each one a sentence this repository states and a place the code
  * answers it. A rule here is a canary, not a proof: it reads the shape of the
  * sentence it knows, so a paraphrase escapes it. Two things are deliberately
  * avoided, because a guard that cries wolf gets switched off:
@@ -744,6 +745,54 @@ const multipartFiles = SOURCE_ROOTS.flatMap((dir) =>
     }
   }
   if (found === 0) checks++
+}
+
+// 7j. The cover route's `?w=` promise is the width it paints, not a promise to
+// enlarge: a jacket already narrower than the rung is returned byte for byte
+// with its own type, and one that does not decode is served as stored
+// (ADR-0053). Promising only "rendered at that width" would have a client or
+// its test expect an upscaled 448 px jacket from a 120 px one.
+{
+  const promise = 'cover?w='
+  const index = apiText.indexOf(promise)
+  if (index === -1) checks++
+  else if (
+    /never\s+enlarged|not\s+(?:enlarged|upscaled)|narrower\s+than\s+the\s+rung|smaller\s+than\s+the\s+rung|byte\s+for\s+byte/i.test(
+      paragraphAt(apiText, index),
+    )
+  )
+    checks++
+  else
+    fail(
+      'docs/API.md',
+      lineAt(apiText, index),
+      'api-cover-enlarged',
+      'the `?w=` promise says the jacket is rendered at that width; it is never enlarged — a jacket already narrower than the rung is returned byte for byte with its own type (ADR-0053) — name the never-enlarged exception',
+    )
+}
+
+// 7k. The annotation create's `409 deleted` refuses a create the route cannot
+// prove is strictly newer than the tombstone: captured at or before the
+// tombstone, with no capture time, or with a capture clamped past the 24 h skew
+// all answer 409 (ADR-0040, ADR-0082). "A tombstone newer than this create"
+// describes a narrower refusal the route does not perform.
+{
+  const promise = '409 {"error":"deleted"}'
+  const index = apiText.indexOf(promise)
+  if (index === -1) checks++
+  else {
+    const paragraph = paragraphAt(apiText, index)
+    const strict = /strictly\s+newer|at\s+or\s+before|not\s+newer|cannot\s+beat|cannot\s+prove/i.test(paragraph)
+    const capture = /no\s+capture|captured?\s+at\s+or\s+before|without\s+a\s+capture|clamped|skew|uncaptured/i.test(paragraph)
+    if (strict && capture && /\bADR-0082\b/.test(paragraph)) checks++
+    else
+      fail(
+        'docs/API.md',
+        lineAt(apiText, index),
+        'api-annotation-tombstone',
+        'the `409 deleted` rule must say the create has to be strictly newer than the tombstone and name the uncaptured or skewed-capture cases (ADR-0040, ADR-0082)',
+      )
+  }
 }
 
 // ---------------------------------------------------------------------------

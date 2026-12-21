@@ -73,6 +73,30 @@ test('the client shelf predicate agrees with the server query', async () => {
       now: 3,
     })
 
+    /* a tag row could name a genre outside the closed set (ADR-0038): the
+       summary drops it, so the index cannot keep it searchable either */
+    const legacy = insertBook(db, {
+      title: 'Unclassified',
+      authors: ['Anon'],
+      format: 'epub',
+      path: 'books/legacy.epub',
+      size: 1024,
+      hash: 'hash-legacy',
+      originalName: 'legacy.epub',
+      language: 'en',
+      coverPath: null,
+      coverMime: null,
+      titleSource: 'file',
+      subjects: [],
+      genres: [],
+      now: 4,
+    })
+    db.prepare("insert into tag (name, kind) values ('western', 'genre')").run()
+    const western = db
+      .prepare("select id from tag where name = 'western' and kind = 'genre'")
+      .get() as { id: number }
+    db.prepare('insert into book_tag (book_id, tag_id) values (?, ?)').run(legacy.id, western.id)
+
     const summaries = new Map<number, BookSummary>(
       listBooks(db, { limit: 60 }).books.map((book) => [book.id, book]),
     )
@@ -101,6 +125,9 @@ test('the client shelf predicate agrees with the server query', async () => {
     assert.equal(agrees(something.id, 'body mind spirit'), true)
     assert.equal(agrees(something.id, 'science fiction'), true)
     assert.equal(agrees(something.id, 'science-fiction'), true)
+
+    /* a stored genre outside the set is not on the wire, so it is not a hit */
+    assert.equal(agrees(legacy.id, 'western'), false)
   } finally {
     db.close()
   }
