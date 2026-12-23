@@ -36,8 +36,10 @@ none of it is mistaken for done:
   to the fixed commit and re-pushed; v0.3.0, v0.3.1 and v0.3.2 published clean on the first run.
   v0.4.0 was the first tag to run the `android` leg and that run failed; the tag moved to the CI
   fix (#81) and passed. That leg was retired with the client (ADR-0095), so v0.10.0 is the first
-  tag that ships the three desktop installers and nothing else. The next release repeats the same
-  two steps.
+  tag that ships the three desktop installers and nothing else. v0.11.0's first run failed the
+  Windows leg in the shell tests — one download-name assertion was written in POSIX separators
+  (#124) — and the tag moved to the fix and passed; `ci.yml` runs those tests on Linux only, which
+  is why only the tag could see it. The next release repeats the same two steps.
 - **Sign the macOS build.** A paid Apple Developer ID, a Developer ID Application certificate
   and notarization credentials as CI secrets, then the `mac.identity`/`notarize` lines in
   `electron-builder.yml` they unlock (ADR-0056). Until then the dmg is unsigned and Gatekeeper
