@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after, test } from 'node:test'
 import {
   allows,
@@ -95,9 +95,11 @@ test('a download keeps one component of the name it was given', () => {
   /* whitespace around a directory's own name does not make it a file name */
   assert.equal(file_name_for('/home/owner/Downloads/ .. ', 'https://x/file'), 'file')
   assert.equal(file_name_for('/home/owner/Downloads/ . ', 'https://x/'), 'download')
+  /* the answer is one component on either platform: joined by the platform's
+     own separator it lands in the directory it was given, not beside it */
   assert.equal(
-    join(download, file_name_for(' .. ', 'https://x/file')).startsWith(`${download}/`),
-    true,
+    relative(download, join(download, file_name_for(' .. ', 'https://x/file'))),
+    'file',
   )
   /* a path with no file name of its own: the URL's last segment answers */
   assert.equal(file_name_for('/', 'https://library.example/api/books/7/file'), 'file')
