@@ -3119,3 +3119,70 @@ test('an edit that leaves the active filter takes the card and count with it', a
   const afterCount = `${after} ${after === 1 ? 'book' : 'books'} ·`
   await expect(header).toContainText(afterCount)
 })
+
+/**
+ * A book's own stylesheet does not own the reading theme's colours: a
+ * publisher that boxes its headings in a pale fill (Calibre conversions do)
+ * must not leave light boxes carrying the night theme's pale ink. The after
+ * sheet flattens the paint on every descendant, keeps the publisher's border,
+ * and leaves links on the theme's accent.
+ */
+test('the reading theme overrides a book that paints its own headings', async ({ page }) => {
+  const title = `Smoke Painted ${randomUUID()}`
+  await signIn(page)
+  await importBook(page, 'painted.epub', buildReadableEpub({ title, publisherPaint: true }))
+  await openReader(page, title)
+
+  await page.getByRole('button', { name: 'Reading settings' }).click()
+  await page.getByRole('tab', { name: 'Night' }).click()
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  const night = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement)
+    const color = (property: string) => {
+      const probe = document.createElement('span')
+      probe.style.color = root.getPropertyValue(property).trim()
+      document.body.append(probe)
+      const value = getComputedStyle(probe).color
+      probe.remove()
+      return value
+    }
+    return {
+      background: color('--reader-night-bg'),
+      ink: color('--reader-night-ink'),
+      accent: color('--reader-night-accent'),
+    }
+  })
+
+  const frame = await visibleBookFrame(page)
+  const paint = () =>
+    frame.evaluate(() => {
+      const read = (selector: string) => {
+        const element = document.querySelector(selector)
+        if (!element) throw new Error(`missing ${selector}`)
+        const style = getComputedStyle(element)
+        return { background: style.backgroundColor, color: style.color }
+      }
+      const heading = document.querySelector('h1')
+      if (!heading) throw new Error('missing h1')
+      return {
+        body: read('body'),
+        heading: read('h1'),
+        subtitle: read('h2'),
+        link: read('a'),
+        headingBorder: getComputedStyle(heading).borderTopWidth,
+      }
+    })
+
+  await expect.poll(async () => (await paint()).body.background).toBe(night.background)
+  const colors = await paint()
+  expect(colors.heading.background).toBe('rgba(0, 0, 0, 0)')
+  expect(colors.heading.color).toBe(night.ink)
+  expect(colors.subtitle.background).toBe('rgba(0, 0, 0, 0)')
+  expect(colors.subtitle.color).toBe(night.ink)
+  expect(colors.link.color).toBe(night.accent)
+  expect(colors.headingBorder).toBe('1px')
+
+  await page.getByRole('button', { name: 'Close reader' }).click()
+  await expect(page.getByRole('heading', { name: 'Shelf', exact: true })).toBeVisible()
+})

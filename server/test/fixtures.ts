@@ -479,13 +479,30 @@ function paragraphs(count: number, offset = 0): string {
   ).join('')
 }
 
-function chapterDocument(title: string, paragraphsInChapter: number, offset: number): string {
+function chapterDocument(
+  title: string,
+  paragraphsInChapter: number,
+  offset: number,
+  publisherPaint = false,
+): string {
+  const style = publisherPaint
+    ? `<style type="text/css">
+      body { background-color: #fefefe; color: #000000; }
+      .painted-heading { background-color: #e7e7e7 !important; border: 1px solid #333333; }
+      .publisher-link { color: #0000cc !important; }
+    </style>`
+    : ''
+  const painted = publisherPaint
+    ? `<h2 class="painted-subtitle" style="background-color: #f4f4f4; color: #222222">A painted subtitle</h2>
+    <p><a class="publisher-link" href="#top">A publisher link</a></p>`
+    : ''
   return `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
-  <head><title>${escapeXml(title)}</title></head>
+  <head><title>${escapeXml(title)}</title>${style}</head>
   <body>
-    <h1>${escapeXml(title)}</h1>
+    <h1${publisherPaint ? ' class="painted-heading"' : ''}>${escapeXml(title)}</h1>
+    ${painted}
     ${paragraphs(paragraphsInChapter, offset)}
   </body>
 </html>`
@@ -502,6 +519,8 @@ export function buildReadableEpub(
     subjects?: string[]
     chapters?: number
     paragraphsPerChapter?: number
+    /** a publisher sheet that boxes headings in pale fills and inks, as Calibre conversions do */
+    publisherPaint?: boolean
   } = {},
 ): Buffer {
   const {
@@ -511,6 +530,7 @@ export function buildReadableEpub(
     chapters = 3,
     /* long enough that a chapter is several pages, so a position inside it is not "finished" */
     paragraphsPerChapter = 40,
+    publisherPaint = false,
   } = options
 
   const chapterIds = Array.from({ length: chapters }, (_, index) => `ch${index + 1}`)
@@ -569,6 +589,7 @@ export function buildReadableEpub(
         `Chapter ${index + 1}`,
         paragraphsPerChapter,
         index * paragraphsPerChapter,
+        publisherPaint,
       ),
       deflate: true,
     })),
