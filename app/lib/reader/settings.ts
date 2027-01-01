@@ -64,22 +64,34 @@ export function applyReaderSettings(
   const ink = readerColor(value.theme, 'ink')
   const accent = readerColor(value.theme, 'accent')
 
+  /* An absent id repeated in `:not()` raises specificity by (1,0,0) each time
+     without matching any element, so the theme outranks publisher classes,
+     ids and `!important` declarations alike. */
+  const guard = ':not(#__abookado_theme__):not(#__abookado_theme__):not(#__abookado_theme__)'
+
   const after = `
-    html {
+    html${guard} {
       font-size: ${value.size}% !important;
       background: ${background} !important;
       color: ${ink} !important;
       color-scheme: ${value.theme === 'night' ? 'dark' : 'light'};
     }
-    body {
+    body${guard} {
       background: ${background} !important;
       color: ${ink} !important;
       line-height: ${value.lineHeight} !important;
     }
+    /* the publisher's fill and ink are not the reading surface: a Calibre
+       conversion boxes headings in pale grey, which in night theme would sit
+       under the theme's own pale ink. Flatten the paint, keep the details. */
+    body *${guard}, body *${guard}::before, body *${guard}::after {
+      background-color: transparent !important;
+      color: inherit !important;
+    }
     p, li, blockquote, dd, dt, figcaption {
       line-height: ${value.lineHeight} !important;
     }
-    a:link, a:visited {
+    body a${guard}:link, body a${guard}:visited {
       color: ${accent} !important;
     }
     img, svg, video {

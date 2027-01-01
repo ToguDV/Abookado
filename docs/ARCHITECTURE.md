@@ -106,12 +106,13 @@ Three independent surfaces, controlled three ways:
 | --- | --- |
 | Toolbar and controls | **Ours.** The engine ships no UI — its demo viewer is a demo, not a component library |
 | Margins, columns, page size, flow | element attributes: `flow`, `gap`, `margin`, `max-inline-size`, `max-block-size`, `max-column-count` |
-| EPUB font, colour, background | `renderer.setStyles([before, after])` — the after sheet wins with `!important` and survives chapter changes |
+| EPUB font, colour, background | `renderer.setStyles([before, after])` — the after sheet owns the paint with `!important` and survives chapter changes |
 | PDF page | nothing. Canvas; only zoom, plus an optional invert for dark mode |
 
-`setStyles` beats publisher CSS that uses `!important` (verified against a hostile fixture), but
-the drop cap in that same fixture survived, which is the behaviour we want: override the reading
-surface, not the publisher's details.
+`setStyles` beats publisher CSS that uses `!important`, on `html`/`body` and on every descendant:
+a book's pale heading box and dark ink are flattened to the theme's background and ink, while the
+drop cap, borders and images in that same fixture survive — override the reading surface, not the
+publisher's details (ADR-0097).
 
 ### Positions and annotations
 
